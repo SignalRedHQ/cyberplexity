@@ -1,0 +1,233 @@
+rules:
+  - id: cyberplexity.entry.python.flask
+    languages: [python]
+    severity: INFO
+    message: HTTP route declaration; inspect authentication and input handling.
+    pattern: |
+      @$APP.route($PATH, ...)
+      def $HANDLER(...):
+        ...
+  - id: cyberplexity.entry.python.fastapi
+    languages: [python]
+    severity: INFO
+    message: HTTP endpoint declaration; inspect dependencies and authorization.
+    pattern-either:
+      - pattern: |
+          @$APP.get($PATH, ...)
+          def $HANDLER(...):
+            ...
+      - pattern: |
+          @$APP.post($PATH, ...)
+          def $HANDLER(...):
+            ...
+      - pattern: |
+          @$APP.put($PATH, ...)
+          def $HANDLER(...):
+            ...
+      - pattern: |
+          @$APP.delete($PATH, ...)
+          def $HANDLER(...):
+            ...
+  - id: cyberplexity.entry.javascript.express
+    languages: [javascript, typescript]
+    severity: INFO
+    message: HTTP route registration; inspect middleware and handler authorization.
+    patterns:
+      - pattern-either:
+          - pattern: $APP.get($PATH, ..., $HANDLER)
+          - pattern: $APP.post($PATH, ..., $HANDLER)
+          - pattern: $APP.put($PATH, ..., $HANDLER)
+          - pattern: $APP.patch($PATH, ..., $HANDLER)
+          - pattern: $APP.delete($PATH, ..., $HANDLER)
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: '^[''"`/]'
+      - metavariable-regex:
+          metavariable: $APP
+          regex: '^(app|router|fastify|server)$'
+  - id: cyberplexity.entry.go.http
+    languages: [go]
+    severity: INFO
+    message: HTTP route registration; inspect middleware and handler authorization.
+    pattern-either:
+      - pattern: http.HandleFunc($PATH, $HANDLER)
+      - pattern: $ROUTER.GET($PATH, ...)
+      - pattern: $ROUTER.POST($PATH, ...)
+  - id: cyberplexity.entry.java.spring
+    languages: [java]
+    severity: INFO
+    message: Spring route declaration; inspect security annotations and handler policy.
+    pattern-either:
+      - pattern: '@GetMapping($PATH)'
+      - pattern: '@PostMapping($PATH)'
+      - pattern: '@PutMapping($PATH)'
+      - pattern: '@DeleteMapping($PATH)'
+  - id: cyberplexity.entry.rust.router
+    languages: [rust]
+    severity: INFO
+    message: Router path declaration; inspect handler authentication and authorization.
+    patterns:
+      - pattern: $ROUTER.route($PATH, ...)
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: '^"'
+  - id: cyberplexity.role.python.guard
+    languages: [python]
+    severity: INFO
+    message: Role or permission check candidate; inspect the actual policy and call path.
+    pattern-either:
+      - pattern: $USER.role == $ROLE
+      - pattern: $USER.has_permission(...)
+      - pattern: $USER.is_admin
+  - id: cyberplexity.input.javascript.body
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Request body input candidate; trace validation, authorization, and uses.
+    patterns:
+      - pattern: $REQ.body
+      - metavariable-regex:
+          metavariable: $REQ
+          regex: '^(request|req)$'
+  - id: cyberplexity.input.javascript.query
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Request query input candidate; trace validation, authorization, and uses.
+    patterns:
+      - pattern: $REQ.query
+      - metavariable-regex:
+          metavariable: $REQ
+          regex: '^(request|req)$'
+  - id: cyberplexity.input.javascript.params
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Request path parameter candidate; trace validation, authorization, and uses.
+    patterns:
+      - pattern: $REQ.params
+      - metavariable-regex:
+          metavariable: $REQ
+          regex: '^(request|req)$'
+  - id: cyberplexity.input.javascript.headers
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Request header input candidate; trace validation, authorization, and uses.
+    patterns:
+      - pattern: $REQ.headers
+      - metavariable-regex:
+          metavariable: $REQ
+          regex: '^(request|req)$'
+  - id: cyberplexity.role.javascript.guard
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Role or permission check candidate; inspect the actual policy and call path.
+    pattern-either:
+      - pattern: $USER.role === $ROLE
+      - pattern: $USER.hasPermission(...)
+      - pattern: $USER.isAdmin
+      - pattern: $PERMISSIONS.authorizeOwnershipTransfer(...)
+      - pattern: $PERMISSIONS.authorize(...)
+  - id: cyberplexity.role.go.guard
+    languages: [go]
+    severity: INFO
+    message: Role check candidate; inspect the policy and route call path.
+    pattern: $USER.Role == $ROLE
+  - id: cyberplexity.role.go.middleware
+    languages: [go]
+    severity: INFO
+    message: Authorization or account-state middleware candidate; trace through the handler.
+    pattern-either:
+      - pattern: $ROUTER.HandleWithAdminRoles(...)
+      - pattern: $ROUTER.HandleWithAuthFor(...)
+      - pattern: $ROUTER.HandleWithAuth(...)
+  - id: cyberplexity.entry.go.mux
+    languages: [go]
+    severity: INFO
+    message: HTTP mux route registration; inspect the handler and its wrappers.
+    pattern-either:
+      - pattern: $MUX.Handle($PATH, $HANDLER)
+      - pattern: $MUX.HandleFunc($PATH, $HANDLER)
+  - id: cyberplexity.input.go.json
+    languages: [go]
+    severity: INFO
+    message: JSON request decode candidate; trace validation and use.
+    pattern-either:
+      - pattern: json.NewDecoder($REQUEST.Body).Decode(&$PARAMS)
+      - pattern: json.Unmarshal($BODY, &$PARAMS)
+  - id: cyberplexity.asset.go.database
+    languages: [go]
+    severity: INFO
+    message: Database access candidate; identify transaction and ownership checks.
+    pattern-either:
+      - pattern: $DB.QueryContext(...)
+      - pattern: $DB.QueryRowContext(...)
+      - pattern: $DB.ExecContext(...)
+  - id: cyberplexity.sink.go.wallet
+    languages: [go]
+    severity: INFO
+    message: Wallet movement candidate; trace wager debit, payout credit and idempotency.
+    pattern: wallet.RecordMovement(...)
+  - id: cyberplexity.role.rust.guard
+    languages: [rust]
+    severity: INFO
+    message: Role check candidate; inspect the policy and route call path.
+    pattern: $USER.role == $ROLE
+  - id: cyberplexity.asset.python.database
+    languages: [python]
+    severity: INFO
+    message: Database access candidate; identify the data asset and authorization boundary.
+    pattern-either:
+      - pattern: $CURSOR.execute(...)
+      - pattern: $SESSION.query(...)
+  - id: cyberplexity.asset.javascript.database
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Database access candidate; identify the data asset and authorization boundary.
+    pattern-either:
+      - pattern: $DB.query(...)
+      - pattern: $DB.findOne(...)
+      - pattern: $DB.updateOne(...)
+  - id: cyberplexity.sink.python.command
+    languages: [python]
+    severity: INFO
+    message: Command execution sink candidate; trace user-controlled input and validation.
+    pattern-either:
+      - pattern: subprocess.run(...)
+      - pattern: subprocess.Popen(...)
+      - pattern: os.system(...)
+  - id: cyberplexity.sink.javascript.command
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Command execution sink candidate; trace user-controlled input and validation.
+    pattern-either:
+      - pattern: child_process.exec(...)
+      - pattern: exec(...)
+  - id: cyberplexity.sink.javascript.network
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Outbound network request candidate; trace whether the destination is controlled by a lower-trust actor.
+    pattern-either:
+      - pattern: fetch($URL, ...)
+      - pattern: $CLIENT.fetch($URL, ...)
+      - pattern: axios.get($URL, ...)
+      - pattern: axios.post($URL, ...)
+  - id: cyberplexity.flow.python.request_to_command
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: Request input may reach a command execution sink; verify the path and guards.
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.form.get(...)
+    pattern-sinks:
+      - pattern: os.system(...)
+      - pattern: subprocess.run(...)
+  - id: cyberplexity.flow.javascript.request_to_command
+    mode: taint
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Request input may reach a command execution sink; verify the path and guards.
+    pattern-sources:
+      - pattern: $REQ.query.$KEY
+      - pattern: $REQ.body.$KEY
+    pattern-sinks:
+      - pattern: child_process.exec(...)
+      - pattern: exec(...)

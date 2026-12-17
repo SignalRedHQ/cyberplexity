@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>Cyberplexity · Reports</title>
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/aws.css">
+<link rel="stylesheet" href="/assets/viewer.css">
+</head>
+<body>
+<aside>
+<div class="brand"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true"><path d="M18 2 34 11 18 20 2 11Z M2 18 18 27 34 18 M2 25 18 34 34 25 M18 2V20 M10 6.5 26 15.5 M26 6.5 10 15.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg>cyberplexity</div>
+<div class="caps">Workspace</div>
+<nav aria-label="Review sections"></nav>
+<footer><span class="caps">Review scope</span><p id="scope"></p></footer>
+</aside>
+<div class="page">
+<header><div class="crumb"><span id="cube"></span><strong id="project"></strong><span class="slash">/</span><span id="section"></span></div>
+<div class="actions"><label class="viewer-picker-label" for="report-picker">Report</label><select id="report-picker" aria-label="Select report"></select><button id="theme" aria-label="Toggle color theme" title="Toggle color theme"></button><button id="save">Export JSON</button></div></header>
+<main id="content"><div class="hero"><h1>Reports</h1><p>Select a project report above.</p></div></main>
+</div>
+<script id="data" type="application/json"></script>
+<script src="/assets/boot.js"></script>
+</body>
+</html>
