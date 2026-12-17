@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Run durable, repeatable Perplexity source-audit waves over a Cyberplexity baseline.
+
+One process may run for a bounded time or indefinitely. State is saved after each
+area. The source snapshot is pinned; changed code requires a fresh campaign.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+from types import SimpleNamespace
+import sys
+import time
+
+import deep_audit
+
+LENSES = (
+    "authentication, authorization, tenant and object ownership boundaries",
+    "untrusted inputs through parsers, URLs, files, commands and network sinks",
+    "state transitions, idempotency, rollback, transaction boundaries and races",
+    "secrets, credentials, signing, session lifecycle and trust delegation",
+    "business invariants: money, balances, rewards, quotas, payouts and precision where applicable",
+    "cross-service flows, asynchronous jobs, webhooks, callbacks and deployment assumptions",
+)
+LENS_KEYS = ("auth", "input", "state", "secrets", "business", "cross_service")
+LENS_TERMS = (
+    ("auth", "authorization", "permission", "rbac", "tenant", "ownership", "role"),
+    ("input", "ssrf", "injection", "parser", "upload", "file", "url", "command", "deserialization"),
+    ("race", "transaction", "idempotency", "rollback", "state transition", "concurrency"),
+    ("secret", "credential", "signing", "session", "token", "key management"),
+    ("payout", "balance", "reward", "economic", "house", "ev", "expected value", "wallet", "billing", "money", "precision"),
+    ("webhook", "callback", "async", "queue", "job", "cross-service", "deployment"),
+)
+LENS_AREA_TERMS = (
+    ("auth", "identity", "user", "role", "permission", "tenant", "access"),
+    ("route", "api", "handler", "parser", "upload", "proxy", "http", "file"),
+    ("state", "transaction", "store", "db", "database", "queue", "job", "ledger"),
+    ("secret", "auth", "session", "token", "key", "credential"),
+    ("payment", "wallet", "billing", "quota", "reward", "settlement", "payout", "game", "bet", "balance"),
+    ("webhook", "callback", "queue", "job", "integration", "client", "http", "service"),
+)
+GENERIC_PATH_TERMS = {"src", "lib", "app", "apps", "backend", "frontend", "internal", "platform",
+    "service", "services", "module", "modules", "pkg", "packages", "code", "source", "project"}
+
+
+def lens_order(brief, initial_lens=None):
+    if initial_lens:
+        selected = LENS_KEYS.index(initial_lens)
+    else:
+        scores = [sum(bool(re.search(r"(?<![a-z])" + re.escape(term) + r"(?![a-z])", brief.lower()))
+            for term in terms) for terms in LENS_TERMS]
+        selected = max(range(len(scores)), key=lambda index: scores[index]) if max(scores) else 0
+    return [selected] + [index for index in range(len(LENSES)) if index != selected]
+
+
+def recover_interrupted_wave(state):
+    if state.get("status") == "in_progress":
+        state["wave"] = max(0, state["wave"] - 1)
+        state["status"] = "interrupted_wave_recovered"
+
+
+def atomic_json(path, value, indent=2):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    with temp.open("w", encoding="utf-8") as stream:
+        os.chmod(temp, 0o600)
+        json.dump(value, stream, ensure_ascii=False, indent=indent,
+            separators=(",", ":") if indent is None else None)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, path)
+
+
+def source_digest(root, paths):
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(path.encode() + b"\0")
+        try:
+            digest.update((root / path).read_bytes())
+        except OSError:
+            digest.update(b"[unreadable]")
+    return digest.hexdigest()
+
+
+def area_relevance(area, brief, lens_index=None):
+    path_terms = set(re.findall(r"[a-z0-9]+", area["prefix"].lower())) - GENERIC_PATH_TERMS
+    path_terms |= {term[:-1] for term in path_terms if term.endswith("s") and len(term) > 4}
+    brief_terms = set(re.findall(r"[a-z0-9]+", brief.lower())) - GENERIC_PATH_TERMS
+    brief_terms |= {term[:-1] for term in brief_terms if term.endswith("s") and len(term) > 4}
+    lens_terms = set(LENS_AREA_TERMS[lens_index]) if lens_index is not None else set()
+    return (len(path_terms & brief_terms), len(path_terms & lens_terms), area["priority_score"])
+
+
+def schedule(areas, history, count, wave, brief="", lens_index=None, focus_prefix=()):
+    def focused(area):
+        prefix = area["prefix"]
+        return int(any(prefix == focus or prefix.startswith(focus.rstrip("/") + "/")
+            for focus in focus_prefix))
+    if focus_prefix:
+        areas = [area for area in areas if focused(area)]
+    visits = Counter(row["prefix"] for row in history)
+    unseen = [area for area in areas if not visits[area["prefix"]]]
+    unseen.sort(key=lambda area: (-focused(area),
+        *(-value for value in area_relevance(area, brief, lens_index))))
+    recent = {area["prefix"]: [row for row in history if row["prefix"] == area["prefix"]][-1]
+              for area in areas if visits[area["prefix"]]}
+    revisits = sorted((area for area in areas if visits[area["prefix"]]),
+        key=lambda area: (-focused(area), visits[area["prefix"]],
+            *(-value for value in area_relevance(area, brief, lens_index)),
+            -len(recent.get(area["prefix"], {}).get("gaps", [])), area["prefix"]))
+    if focus_prefix and count == 1:
+        # A focused one-area wave is an explicit revisit request, regardless of
+        # the ordinary odd/even unseen-versus-revisit cadence.
+        # An exact area request wins over previously visited descendants.
+        # Otherwise a focus on `src/services` may silently audit
+        # `src/services/auth` instead of the requested parent area.
+        for focus in focus_prefix:
+            exact = next((area for area in areas if area["prefix"] == focus), None)
+            if exact is not None:
+                return [exact]
+        selected = [area for area in revisits if focused(area)] + [area for area in unseen if focused(area)]
+        if selected:
+            return selected[:1]
+    if not revisits or wave == 1:
+        return unseen[:count]
+    if wave == 2 and brief:
+        relevant_unseen = [area for area in unseen if focused(area)
+            or any(area_relevance(area, brief, lens_index)[:2])]
+        chosen = [area for area in revisits if focused(area)][:count]
+        chosen.extend(area for area in relevant_unseen if len(chosen) < max(1, count // 2)
+            or not chosen)
+        present = {area["prefix"] for area in chosen}
+        chosen.extend(area for area in revisits if area["prefix"] not in present and len(chosen) < count)
+        if len(chosen) < count:
+            present = {area["prefix"] for area in chosen}
+            chosen.extend(area for area in unseen if area["prefix"] not in present)
+        return chosen[:count]
+    revisit_slots = 1 if count > 1 else int(wave % 2 == 0)
+    if count >= 4:
+        revisit_slots = max(1, count // (2 if wave == 2 else 4))
+    chosen = unseen[:count-revisit_slots]
+    chosen.extend(revisits[:count-len(chosen)])
+    if len(chosen) < count:
+        present = {area["prefix"] for area in chosen}
+        chosen.extend(area for area in unseen if area["prefix"] not in present)
+        chosen = chosen[:count]
+    return chosen
+
+
+def merge_unique(existing, incoming):
+    seen = {row.get("id") for row in existing}
+    for row in incoming:
+        if row.get("id") not in seen:
+            existing.append(row)
+            seen.add(row.get("id"))
+
+
+def record_candidate_review(state, case, disposition):
+    """Keep one current disposition per candidate while retaining every review."""
+    families = ("source_supported_candidates", "unresolved_hypotheses", "rejected_candidates")
+    if disposition not in families or not case.get("id"):
+        raise ValueError("Invalid candidate review disposition or ID")
+    identifier = case["id"]
+    state.setdefault("candidate_history", []).append({
+        "id": identifier, "disposition": disposition, "case": deepcopy(case)})
+    decisive = ("source_supported_candidates", "rejected_candidates")
+    if disposition == "unresolved_hypotheses":
+        prior = next((row for family in decisive for row in state.get(family, [])
+            if row.get("id") == identifier), None)
+        if prior is not None:
+            prior["latest_inconclusive_review"] = {
+                "state": case.get("state"), "verification": deepcopy(case.get("verification"))}
+            return
+    for family in families:
+        state.setdefault(family, [])[:] = [row for row in state[family]
+            if row.get("id") != identifier]
+    state[disposition].append(case)
+
+
+def render_report(base, state):
+    # Rebuild from the unchanged baseline to avoid accumulating repeated summary text.
+    report = json.loads(json.dumps(base))
+    review = report["security_review"]
+    all_read = {path for area in state["areas"] for path in area.get("tool_summary", {}).get("read_paths", [])}
+    reached = {area["prefix"] for area in state["areas"] if area.get("read_target_met") is True}
+    no_gaps = {area["prefix"] for area in state["areas"] if area.get("state") == "read_target_met_no_recorded_gaps"}
+    attempted = {area["prefix"] for area in state["areas"]}
+    touched = {area["prefix"] for area in state["areas"]
+        if area.get("state") not in ("failed", "not_started")}
+    coverage = {"areas_discovered": len(state["area_catalog"]), "areas_attempted": len(attempted),
+        "areas_touched": len(touched),
+        "areas_reaching_read_target": len(reached), "areas_without_recorded_gaps": len(no_gaps),
+        "source_paths_read": len(all_read),
+        "source_files_in_scope": state["source_files"],
+        "untouched_areas": [area["prefix"] for area in state["area_catalog"] if area["prefix"] not in touched],
+        "runtime_validation": state.get("validation", {}).get("state", "not_run")}
+    review["perplexity_audit"] = {"schema_version": "perplexity-audit-campaign-v1",
+        "state": state["status"], "wave": state["wave"], "source_digest": state["source_digest"],
+        "coverage": coverage, "areas": state["areas"],
+        "source_supported_candidates": state["source_supported_candidates"],
+        "unresolved_hypotheses": state["unresolved_hypotheses"],
+        "rejected_candidates": state["rejected_candidates"],
+        "validation": state.get("validation", {}), "api_events": state["api_events"], "errors": state["errors"]}
+    review.setdefault("coverage", {})["perplexity_source_audit"] = coverage
+    review.setdefault("risk_summary", {})["source_supported_candidates"] = len(state["source_supported_candidates"])
+    existing = {finding.get("id") for finding in review.get("findings", [])}
+    for case in state["source_supported_candidates"]:
+        if case["id"] not in existing:
+            review.setdefault("findings", []).append(deep_audit.format_finding(case))
+            existing.add(case["id"])
+    review["executive_summary"] = (f"Perplexity audit wave {state['wave']} read {len(all_read)}/{state['source_files']} supported source files "
+        f"across {len(touched)}/{len(state['area_catalog'])} areas. It has {len(state['source_supported_candidates'])} "
+        f"source-supported candidates, {len(state['unresolved_hypotheses'])} unresolved leads and "
+        f"{len(state['rejected_candidates'])} rejected leads. Runtime validation: {coverage['runtime_validation']}. "
+        + review.get("executive_summary", ""))
+    def reported_cost(event):
+        cost = (event.get("usage") or {}).get("cost") or {}
+        return cost.get("total_cost") if isinstance(cost, dict) else None
+    campaign_costs = [reported_cost(event) for event in state["api_events"]]
+    campaign_reported = sum(cost for cost in campaign_costs if isinstance(cost, (int, float)))
+    billing = report.setdefault("billing", {})
+    billing["campaign_reported_usd"] = campaign_reported
+    billing["reported_usd"] = (billing.get("reported_usd") or 0) + campaign_reported
+    billing["known_usd"] = (billing.get("known_usd") or 0) + campaign_reported
+    billing["unpriced_requests"] = (billing.get("unpriced_requests") or 0) + sum(
+        not isinstance(cost, (int, float)) for cost in campaign_costs)
+    billing["tokens"] = (billing.get("tokens") or 0) + sum(
+        (event.get("usage") or {}).get("total_tokens", 0) or 0 for event in state["api_events"])
+    billing["network_ms"] = (billing.get("network_ms") or 0) + sum(
+        event.get("elapsed_ms", 0) or 0 for event in state["api_events"])
+    report["generated_at"] = deep_audit.now()
+    return report
+
+
+def run(args):
+    root = args.project.resolve()
+    if not root.is_dir():
+        raise ValueError("Project directory does not exist")
+    if not args.report.is_file():
+        raise ValueError("Baseline Cyberplexity report does not exist")
+    if args.report.resolve() in (args.state.resolve(), args.output.resolve()):
+        raise ValueError("Baseline, campaign state and output must use different files")
+    base_bytes = args.report.read_bytes()
+    base = json.loads(base_bytes)
+    if base.get("schema_version") != 8 or not isinstance(base.get("security_review"), dict):
+        raise ValueError("Expected Cyberplexity schema 8 baseline")
+    paths = deep_audit.source_paths(root)
+    if not paths:
+        raise ValueError("No supported source files")
+    digest = source_digest(root, paths)
+    baseline_hash = hashlib.sha256(base_bytes).hexdigest()
+    brief = args.audit_brief.read_text(encoding="utf-8")[:8192] if args.audit_brief else ""
+    initial_lens = getattr(args, "initial_lens", None)
+    deep_audit.load_env(args.env_file)
+    catalog, _ = deep_audit.choose_areas(paths, brief, base, 100000, args.focus_prefix)
+    if args.state.exists():
+        state = json.loads(args.state.read_text(encoding="utf-8"))
+        if state.get("schema_version") != "audit-campaign-v1" or state.get("project") != str(root):
+            raise ValueError("Campaign state belongs to a different project")
+        if state.get("source_digest") != digest or state.get("baseline_sha256") != baseline_hash:
+            raise ValueError("Source or baseline changed; use a new campaign state and report")
+        recover_interrupted_wave(state)
+        if "lens_order" not in state:
+            state["lens_order"] = lens_order(brief, initial_lens)
+            state["lens_origin_wave"] = state["wave"] + 1
+        elif initial_lens:
+            state["lens_order"] = lens_order(brief, initial_lens)
+            state["lens_origin_wave"] = state["wave"] + 1
+    else:
+        state = {"schema_version": "audit-campaign-v1", "project": str(root),
+            "started_at": deep_audit.now(), "source_digest": digest, "baseline_sha256": baseline_hash,
+            "source_files": len(paths), "area_catalog": catalog, "wave": 0, "status": "initialized",
+            "areas": [], "source_supported_candidates": [], "unresolved_hypotheses": [],
+            "rejected_candidates": [], "api_events": [], "errors": [],
+            "validation": {"state": "not_run"}, "validation_runs": [],
+            "lens_order": lens_order(brief, initial_lens), "lens_origin_wave": 1}
+        atomic_json(args.state, state)
+    deadline = time.monotonic()+args.max_minutes*60 if args.max_minutes else float("inf")
+    calls_at_start = len(state["api_events"])
+    waves_this_run = 0
+    while not args.max_waves or waves_this_run < args.max_waves:
+        if time.monotonic() >= deadline:
+            state["status"] = "paused_time_budget"
+            break
+        if args.max_requests and len(state["api_events"]) - calls_at_start >= args.max_requests:
+            state["status"] = "paused_request_budget"
+            break
+        state["wave"] += 1
+        waves_this_run += 1
+        state["status"] = "in_progress"
+        lens_index = state["lens_order"][(state["wave"]-state["lens_origin_wave"]) % len(LENSES)]
+        lens = LENSES[lens_index]
+        chosen = schedule(catalog, state["areas"], args.areas_per_wave, state["wave"], brief,
+            lens_index, args.focus_prefix)
+        before_reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}
+        before_cases = len(state["source_supported_candidates"])
+        print(f"Wave {state['wave']}: {len(chosen)} areas; lens: {lens}", file=sys.stderr, flush=True)
+        for position, area in enumerate(chosen, 1):
+            if time.monotonic() >= deadline:
+                state["status"] = "paused_time_budget"
+                break
+            remaining_requests = max(0, args.max_requests - (len(state["api_events"])-calls_at_start)) if args.max_requests else 0
+            if args.max_requests and not remaining_requests:
+                state["status"] = "paused_request_budget"
+                break
+            remaining_minutes = max(1, int((deadline-time.monotonic())/60)) if args.max_minutes else args.area_minutes
+            area_minutes = min(args.area_minutes, remaining_minutes)
+            scratch = args.state.with_name(args.state.name + f".area-{os.getpid()}.json")
+            partial = scratch.with_suffix(scratch.suffix + ".partial")
+            if scratch.exists() or partial.exists():
+                raise ValueError(f"Scratch file already exists: {scratch}")
+            options = SimpleNamespace(project=root, report=args.report, output=scratch,
+                audit_brief=args.audit_brief, env_file=args.env_file, model=args.model,
+                max_areas=1, max_minutes=area_minutes, max_tool_calls=args.max_tool_calls,
+                min_files_per_area=args.min_files_per_area, passes_per_area=args.passes_per_area,
+                focus_prefix=[area["prefix"]], resume=False, prior_state=args.state,
+                audit_lens=lens, max_requests=remaining_requests)
+            print(f"  [{position}/{len(chosen)}] {area['prefix']}", file=sys.stderr, flush=True)
+            try:
+                result = deep_audit.audit(options)
+            except deep_audit.BudgetStop as exc:
+                state["status"] = "paused_" + str(exc).lower().replace(" ", "_")
+                break
+            except (OSError, RuntimeError, ValueError) as exc:
+                state["errors"].append(f"{area['prefix']}: {exc}")
+                state["areas"].append({"prefix": area["prefix"], "state": "failed", "gaps": [str(exc)],
+                    "tool_summary": {"read_paths": []}, "wave": state["wave"], "lens": lens})
+                atomic_json(args.state, state)
+                continue
+            finally:
+                if scratch.exists():
+                    scratch.unlink()
+                if partial.exists():
+                    partial.unlink()
+            for record in result["areas"]:
+                record["wave"] = state["wave"]
+                record["lens"] = lens
+                state["areas"].append(record)
+            for key in ("source_supported_candidates", "unresolved_hypotheses", "rejected_candidates"):
+                merge_unique(state[key], result[key])
+            state["api_events"].extend(result["api_events"])
+            state["errors"].extend(result["errors"])
+            state["status"] = "in_progress"
+            atomic_json(args.state, state)
+            atomic_json(args.output, render_report(base, state))
+        if state["status"].startswith("paused_"):
+            break
+        after_reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}
+        state["last_wave_progress"] = {"new_source_files": len(after_reads-before_reads),
+            "new_source_candidates": len(state["source_supported_candidates"])-before_cases}
+        if not any(state["last_wave_progress"].values()):
+            state["stagnant_waves"] = state.get("stagnant_waves", 0)+1
+        else:
+            state["stagnant_waves"] = 0
+        if args.max_stagnant_waves and state["stagnant_waves"] >= args.max_stagnant_waves:
+            state["status"] = "paused_no_progress"
+            break
+        if args.validation != "none" and time.monotonic() < deadline:
+            import audit_validation
+            audit_validation.load_validation_env(args.env_file)
+            validation_seconds = min(args.validation_seconds,
+                max(1, int(deadline-time.monotonic()))) if args.max_minutes else args.validation_seconds
+            selected_engine = args.validation
+            if selected_engine == "auto":
+                selected_engine = ("breachloom" if args.breachloom_payload and args.breachloom_project_id
+                    else "sandbox" if args.github_repo and args.github_ref else "local")
+            if selected_engine == "breachloom":
+                submitted = any(run.get("engine") == "breachloom" and run.get("state") == "submitted"
+                    for run in state.get("validation_runs", []))
+                if submitted:
+                    validation = {"engine": "breachloom", "state": "already_submitted"}
+                elif not (args.breachloom_payload and args.breachloom_project_id and args.breachloom_base_url):
+                    validation = {"engine": "breachloom", "state": "missing_project_or_payload"}
+                else:
+                    validation = audit_validation.breachloom_validation(args.breachloom_base_url,
+                        args.breachloom_project_id, args.breachloom_payload, args.output,
+                        args.breachloom_source_dir)
+            elif selected_engine == "sandbox":
+                if not (args.github_repo and args.github_ref):
+                    validation = {"engine": "perplexity_sandbox", "state": "missing_repo_or_pinned_ref"}
+                elif not audit_validation.pinned_checkout(root, args.github_ref):
+                    validation = {"engine": "perplexity_sandbox", "state": "skipped_source_revision_mismatch",
+                        "reason": "The local checkout must be clean and match the exact GitHub commit"}
+                else:
+                    validation = audit_validation.sandbox_validation(args.github_repo, args.github_ref,
+                        state["source_supported_candidates"], os.environ.get("PERPLEXITY_API_KEY", ""),
+                        args.model, args.github_connector, validation_seconds)
+            else:
+                previous_commands = [run for validation_run in state.get("validation_runs", [])
+                    for run in validation_run.get("runs", []) if isinstance(run.get("command"), list)]
+                validation = audit_validation.local_validation(root, state["source_supported_candidates"],
+                    validation_seconds, args.validation_max_commands, previous_commands)
+            validation["wave"] = state["wave"]
+            state.setdefault("validation_runs", []).append(validation)
+            state["validation"] = validation
+        state["status"] = "wave_complete_continue_available"
+        atomic_json(args.state, state)
+        atomic_json(args.output, render_report(base, state))
+    state["updated_at"] = deep_audit.now()
+    atomic_json(args.state, state)
+    atomic_json(args.output, render_report(base, state))
+    print(f"Campaign {state['status']}: wave {state['wave']}, {len(state['areas'])} area passes, "
+        f"{len(state['source_supported_candidates'])} source candidates, {len(state['api_events'])} API events", file=sys.stderr)
+    return state
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path)
+    parser.add_argument("--report", required=True, type=Path, help="Cyberplexity baseline JSON")
+    parser.add_argument("--state", required=True, type=Path, help="Durable campaign ledger JSON")
+    parser.add_argument("--output", required=True, type=Path, help="Enriched Cyberplexity JSON")
+    parser.add_argument("--audit-brief", type=Path)
+    parser.add_argument("--env-file", type=Path, default=Path(".env"))
+    parser.add_argument("--model", default="anthropic/claude-sonnet-5-5")
+    parser.add_argument("--areas-per-wave", type=int, default=12)
+    parser.add_argument("--max-waves", type=int, default=1, help="0 keeps scheduling waves")
+    parser.add_argument("--max-minutes", type=int, default=60, help="0 has no wall-clock limit")
+    parser.add_argument("--max-requests", type=int, default=0, help="0 has no API request limit")
+    parser.add_argument("--area-minutes", type=int, default=20)
+    parser.add_argument("--max-tool-calls", type=int, default=32)
+    parser.add_argument("--min-files-per-area", type=int, default=8)
+    parser.add_argument("--passes-per-area", type=int, default=3)
+    parser.add_argument("--max-stagnant-waves", type=int, default=2, help="0 disables no-progress pause")
+    parser.add_argument("--focus-prefix", action="append", default=[])
+    parser.add_argument("--initial-lens", choices=LENS_KEYS, help="Start or resume the next wave with this security lens")
+    parser.add_argument("--validation", choices=("auto", "none", "local", "sandbox", "breachloom"), default="auto")
+    parser.add_argument("--validation-seconds", type=int, default=180)
+    parser.add_argument("--validation-max-commands", type=int, default=5)
+    parser.add_argument("--github-repo", help="owner/name for Perplexity Sandbox validation")
+    parser.add_argument("--github-ref", help="Exact 40-character commit matching the local checkout")
+    parser.add_argument("--github-connector", action="store_true", help="Use this API Project's GitHub connector")
+    parser.add_argument("--breachloom-payload", type=Path, help="Reviewed launch payload for authorized web scope")
+    parser.add_argument("--breachloom-project-id")
+    parser.add_argument("--breachloom-base-url")
+    parser.add_argument("--breachloom-source-dir", type=Path)
+    args = parser.parse_args()
+    if (args.areas_per_wave < 1 or args.max_waves < 0 or args.max_minutes < 0 or args.max_requests < 0
+            or not 1 <= args.area_minutes <= 240 or not 4 <= args.max_tool_calls <= 48
+            or not 1 <= args.min_files_per_area <= 48 or not 1 <= args.passes_per_area <= 8
+            or not 1 <= args.validation_seconds <= 3600 or not 1 <= args.validation_max_commands <= 30):
+        parser.error("Invalid budget")
+    try:
+        run(args)
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.exit(2, f"audit_campaign: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

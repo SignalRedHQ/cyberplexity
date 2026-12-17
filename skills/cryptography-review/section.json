@@ -1,0 +1,7 @@
+{
+  "id": "cryptography",
+  "title": "Cryptography review",
+  "description": "Keys, randomness, signatures, tokens and TLS boundaries",
+  "kind": "agent_source_signals",
+  "signal_terms": ["crypto/", "aes.", "hmac.", "sha256.", "rand.read", "signature", "cipher.", "nonce", "privatekey", "tls.config", "jwt"]
+}

@@ -1,0 +1,447 @@
+//! Specialist reviews are selected independently of the core audit. New
+//! sections register here and use the same Agent selection and result shape.
+use crate::{inventory::Source, online::Session};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+pub struct Definition {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub kind: String,
+    pub signal_terms: Vec<String>,
+    pub skill: String,
+}
+
+pub fn load() -> Result<Vec<Definition>, String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");
+    load_from(&root)
+}
+
+fn load_from(root: &Path) -> Result<Vec<Definition>, String> {
+    let mut definitions = vec![];
+    for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let dir = entry.path();
+        if !dir.is_dir() || !dir.join("section.json").is_file() {
+            continue;
+        }
+        let bytes = fs::read(dir.join("section.json")).map_err(|e| e.to_string())?;
+        if bytes.len() > 16 * 1024 {
+            return Err("Specialist section manifest exceeds 16 KB".into());
+        }
+        let manifest: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Specialist section manifest: {e}"))?;
+        let field = |key: &str| {
+            manifest[key]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 120)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Invalid specialist section {key}"))
+        };
+        let id = field("id")?;
+        if !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || !id.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        {
+            return Err(format!("Invalid specialist section id: {id}"));
+        }
+        let kind = field("kind")?;
+        if !matches!(kind.as_str(), "game_economics" | "agent_source_signals") {
+            return Err(format!("Unsupported specialist section kind: {kind}"));
+        }
+        let terms = manifest["signal_terms"]
+            .as_array()
+            .filter(|items| items.len() <= 32)
+            .ok_or("Invalid specialist signal terms")?
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .filter(|term| !term.is_empty() && term.len() <= 60)
+                    .map(|term| term.to_ascii_lowercase())
+                    .ok_or("Invalid specialist signal term")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let skill = fs::read_to_string(dir.join("SKILL.md")).map_err(|e| e.to_string())?;
+        if skill.len() > 16 * 1024 {
+            return Err("Specialist skill exceeds 16 KB".into());
+        }
+        definitions.push(Definition {
+            id,
+            title: field("title")?,
+            description: field("description")?,
+            kind,
+            signal_terms: terms,
+            skill,
+        });
+    }
+    definitions.sort_by(|a, b| a.id.cmp(&b.id));
+    if definitions.windows(2).any(|pair| pair[0].id == pair[1].id) {
+        return Err("Duplicate specialist section id".into());
+    }
+    Ok(definitions)
+}
+
+pub fn signals(root: &Path, files: &[Source], definitions: &[Definition]) -> Value {
+    let mut rows = vec![];
+    let mut per_file = BTreeMap::<String, usize>::new();
+    let aws_manifests = if definitions
+        .iter()
+        .any(|definition| definition.id == "aws-configuration-audit")
+    {
+        aws_manifest_sources(root)
+    } else {
+        vec![]
+    };
+    for file in aws_manifests.iter().chain(files.iter()) {
+        let Some(relative) = file.path.strip_prefix(root).ok().and_then(Path::to_str) else {
+            continue;
+        };
+        if relative.contains("/test/")
+            || relative.contains("/tests/")
+            || relative.contains("_test.")
+        {
+            continue;
+        }
+        let Ok(metadata) = fs::metadata(&file.path) else {
+            continue;
+        };
+        if metadata.len() > 1024 * 1024 {
+            continue;
+        }
+        let Ok(body) = fs::read_to_string(&file.path) else {
+            continue;
+        };
+        for (number, line) in body.lines().enumerate() {
+            if ["//", "#", "*", "--"]
+                .iter()
+                .any(|prefix| line.trim_start().starts_with(prefix))
+            {
+                continue;
+            }
+            let lower = line.to_ascii_lowercase();
+            for definition in definitions {
+                if rows
+                    .iter()
+                    .filter(|row: &&Value| row["section"] == definition.id)
+                    .count()
+                    >= 24
+                {
+                    continue;
+                }
+                let key = format!("{}:{relative}", definition.id);
+                if per_file.get(&key).copied().unwrap_or(0) >= 2 {
+                    continue;
+                }
+                if let Some(term) = definition
+                    .signal_terms
+                    .iter()
+                    .find(|term| lower.contains(term.as_str()))
+                {
+                    let index = rows.len() + 1;
+                    rows.push(json!({"id":format!("S-{index}"),"section":definition.id,
+                        "path":relative,"line":number+1,"matched_term":term,"language":file.language}));
+                    *per_file.entry(key).or_default() += 1;
+                }
+            }
+            if rows.len() >= 24 * definitions.len() {
+                break;
+            }
+        }
+        if rows.len() >= 24 * definitions.len() {
+            break;
+        }
+    }
+    json!(rows)
+}
+
+fn aws_manifest_sources(root: &Path) -> Vec<Source> {
+    let mut sources = vec![];
+    for entry in walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !matches!(
+                    entry.file_name().to_str(),
+                    Some(
+                        ".git"
+                            | "target"
+                            | "node_modules"
+                            | "vendor"
+                            | "dist"
+                            | "build"
+                            | ".terraform"
+                            | ".venv"
+                    )
+                )
+        })
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() || sources.len() >= 1000 {
+            continue;
+        }
+        let path = entry.path();
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        if !matches!(extension, "yaml" | "yml" | "json")
+            || entry
+                .metadata()
+                .map_or(true, |metadata| metadata.len() > 1024 * 1024)
+        {
+            continue;
+        }
+        let Ok(body) = fs::read_to_string(path) else {
+            continue;
+        };
+        let lower = body.to_ascii_lowercase();
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        if lower.contains("aws::")
+            || lower.contains("aws-actions/configure-aws-credentials")
+            || name.ends_with(".tf.json")
+            || (name.starts_with("serverless.")
+                && (lower.contains("provider: aws") || lower.contains("name: aws")))
+        {
+            sources.push(Source {
+                path: path.to_owned(),
+                language: "AWS configuration",
+            });
+        }
+    }
+    sources
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select(
+    api: &mut Session,
+    root: &Path,
+    files: &[Source],
+    stack: &Value,
+    brief: Option<&str>,
+    forced: &[String],
+    skipped: &[String],
+    definitions: &[Definition],
+) -> Result<Value, String> {
+    for id in forced.iter().chain(skipped) {
+        if !definitions.iter().any(|definition| definition.id == *id) {
+            return Err(format!("Unknown specialist section: {id}"));
+        }
+    }
+    let forced = forced.iter().cloned().collect::<BTreeSet<_>>();
+    let skipped = skipped.iter().cloned().collect::<BTreeSet<_>>();
+    if let Some(id) = forced.intersection(&skipped).next() {
+        return Err(format!(
+            "Specialist section is both forced and skipped: {id}"
+        ));
+    }
+    let signals = if api.active()
+        || definitions.iter().any(|definition| {
+            forced.contains(&definition.id) && definition.kind == "agent_source_signals"
+        }) {
+        signals(root, files, definitions)
+    } else {
+        json!([])
+    };
+    let choices = if api.active() {
+        api.select_special_sections(stack, brief, &signals, definitions)
+    } else {
+        None
+    };
+    let decisions = choices
+        .as_ref()
+        .and_then(|value| value["decisions"].as_array());
+    let sections = definitions.iter().map(|definition| {
+        let decision = decisions.into_iter().flatten().find(|row|row["id"] == definition.id);
+        let valid_signals = signals.as_array().into_iter().flatten()
+            .filter(|row|row["section"] == definition.id)
+            .filter_map(|row|row["id"].as_str()).collect::<BTreeSet<_>>();
+        let agent_active = decision.is_some_and(|row|row["activate"] == true
+            && row["evidence_ids"].as_array().is_some_and(|ids|!ids.is_empty()
+                && ids.iter().all(|id|id.as_str().is_some_and(|id|valid_signals.contains(id)))));
+        let (active, activation) = if skipped.contains(definition.id.as_str()) {(false,"skipped")}
+            else if forced.contains(definition.id.as_str()) {(true,"forced")}
+            else if agent_active {(true,"agent_selected")}
+            else {(false,"not_selected")};
+        json!({"id":definition.id,"title":definition.title,"description":definition.description,
+            "kind":definition.kind,
+            "active":active,"activation":activation,
+            "reason":if activation == "forced" {"Forced by CLI input"} else if activation == "skipped" {"Skipped by CLI option"}
+                else if decision.is_some_and(|row|row["activate"] == true) && !agent_active {
+                    "Agent selection lacked matching source signal IDs"
+                } else {decision.and_then(|row|row["reason"].as_str()).unwrap_or("No supporting decision returned")},
+            "evidence_ids":decision.map(|row|row["evidence_ids"].clone()).unwrap_or_else(||json!([]))})
+    }).collect::<Vec<_>>();
+    Ok(json!({"schema_version":"special-sections-v1",
+        "state":if api.active() {if choices.is_some() {"agent_decided"} else {"agent_unavailable"}} else {"explicit_only"},
+        "signals":signals,"sections":sections}))
+}
+
+pub fn active(selection: &Value, id: &str) -> bool {
+    selection["sections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["id"] == id && row["active"] == true)
+}
+
+fn ground_review(raw: Value, evidence: &[Value]) -> Value {
+    let ids = evidence
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect::<BTreeSet<_>>();
+    let checks = raw["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(12)
+        .filter(|check| {
+            check["question"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s.len() <= 400)
+                && check["validation_step"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && s.len() <= 400)
+                && check["evidence_ids"].as_array().is_some_and(|refs| {
+                    !refs.is_empty()
+                        && refs
+                            .iter()
+                            .all(|id| id.as_str().is_some_and(|id| ids.contains(id)))
+                })
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    json!({"summary":raw["summary"].as_str().unwrap_or("").chars().take(800).collect::<String>(),
+        "checks":checks,"gaps":raw["gaps"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).take(12).map(|s|s.chars().take(300).collect::<String>())
+            .collect::<Vec<_>>()})
+}
+
+pub fn game_review(api: &mut Session, economy: &Value, definition: &Definition) -> Option<Value> {
+    let evidence = economy["games"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(60)
+        .enumerate()
+        .map(|(index, game)| {
+            json!({"id":format!("G-{}",index+1),
+            "name":game["name"],"status":game["status"],"gap":game["source_gap"],
+            "base_model":game["source_scenarios"].as_object().map(|_|json!({
+                "variants":game["source_scenarios"]["variants"].as_array().map_or(0,Vec::len),
+                "minimum_gross_return_ratio":game["source_scenarios"]["minimum_gross_return_ratio"],
+                "maximum_gross_return_ratio":game["source_scenarios"]["maximum_gross_return_ratio"],
+                "limitations":game["source_scenarios"]["limitations"]})),
+            "declared_ev":game["ev"]})
+        })
+        .collect::<Vec<_>>();
+    if evidence.is_empty() {
+        return None;
+    }
+    api.review_special_section(&definition.id, &definition.skill, &json!(evidence))
+        .map(|raw| ground_review(raw, &evidence))
+}
+
+pub fn source_review(api: &mut Session, selection: &Value, definition: &Definition) -> Value {
+    let evidence = selection["signals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["section"] == definition.id)
+        .cloned()
+        .collect::<Vec<_>>();
+    let agent_review = if api.active() && !evidence.is_empty() {
+        api.review_special_section(&definition.id, &definition.skill, &json!(evidence))
+            .map(|raw| ground_review(raw, &evidence))
+    } else {
+        None
+    };
+    json!({"id":definition.id,"title":definition.title,
+        "state":if evidence.is_empty() {"no_source_signals"} else if agent_review.is_some() {"agent_reviewed_source_signals"} else {"source_signals_only"},
+        "summary":agent_review.as_ref().and_then(|row|row["summary"].as_str())
+            .unwrap_or("Source signals require specialist implementation review."),
+        "evidence":evidence,"checks":agent_review.as_ref().map(|row|row["checks"].clone()).unwrap_or_else(||json!([])),
+        "gaps":agent_review.as_ref().map(|row|row["gaps"].clone()).unwrap_or_else(||json!(["No specialist Agent interpretation was available."]))})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn specialist_packs_load_from_manifests() {
+        let definitions = load().unwrap();
+        assert!(definitions
+            .iter()
+            .any(|definition| definition.id == "game-economics"));
+        assert!(definitions
+            .iter()
+            .any(|definition| definition.id == "cryptography"));
+        assert!(definitions
+            .iter()
+            .any(|definition| definition.id == "aws-configuration-audit"));
+    }
+
+    #[test]
+    fn aws_pack_discovers_cloudformation_without_general_yaml_inventory() {
+        let temp = std::env::temp_dir().join(format!(
+            "cyberplexity-aws-section-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp).unwrap();
+        fs::write(
+            temp.join("stack.yaml"),
+            "Resources:\n  Data:\n    Type: AWS::S3::Bucket\n",
+        )
+        .unwrap();
+        let definitions = load().unwrap();
+        let found = signals(&temp, &[], &definitions);
+        assert!(found
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["section"] == "aws-configuration-audit"
+                && row["path"] == "stack.yaml"
+                && row["matched_term"] == "aws::"));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn arbitrary_source_signal_pack_loads_without_core_changes() {
+        let temp = std::env::temp_dir().join(format!(
+            "cyberplexity-pack-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let pack = temp.join("example-review");
+        fs::create_dir(&temp).unwrap();
+        fs::create_dir(&pack).unwrap();
+        fs::write(pack.join("section.json"),
+            r#"{"id":"example-review","title":"Example review","description":"Example boundary","kind":"agent_source_signals","signal_terms":["example_api("]}"#).unwrap();
+        fs::write(
+            pack.join("SKILL.md"),
+            "Review the observed example boundary.",
+        )
+        .unwrap();
+        let definitions = load_from(&temp).unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].id, "example-review");
+        assert_eq!(definitions[0].signal_terms, ["example_api("]);
+        fs::remove_dir_all(temp).unwrap();
+    }
+}

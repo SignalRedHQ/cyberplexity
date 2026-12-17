@@ -1,0 +1,106 @@
+function workflowFacts(){
+ const trace=d.trace||[],review=d.security_review||{},source=latestSourceAudit(review);
+ const auditEvents=[review.perplexity_audit,...(review.audit_addenda||[])].filter(Boolean).flatMap(run=>run.api_events||[]);
+ const byComponent=name=>trace.filter(call=>call.component===name);
+ const current=review.breachloom_validation?.findings||[],related=review.breachloom_validation?.related_project_findings||[];
+ const candidates=auditRows(review,'source_supported_candidates');
+ const links=new Set((r.references||[]).map(item=>item.url).filter(Boolean));
+ const candidateUrls=candidate=>new Set((candidate.references||[]).flatMap(ref=>[ref.url,ref.source_url]).filter(Boolean));
+ const linked=candidates.filter(candidate=>[...candidateUrls(candidate)].some(url=>links.has(url)));
+ return {trace,auditEvents,byComponent,review,source,current,related,candidates,linked,
+  search:byComponent('Search'),context:byComponent('Context'),embeddings:byComponent('Embeddings'),
+  decisions:byComponent('Decisions'),agent:byComponent('Agent'),orchestrator:byComponent('Orchestrator'),
+  contextAccepted:r.context?.accepted,sourceCount:(r.references||[]).length,
+  indexed:r.index?.indexed,knownCost:d.billing?.known_usd,unpriced:d.billing?.unpriced_requests||0};
+}
+function workflowCards(f){
+ if(isAws){
+  const research=d.aws_audit.public_methodology||{},queries=research.queries||[],results=research.results||[];
+  const unrecorded='API calls not recorded';
+  return [
+   {id:'local',owner:'Cyberplexity',name:'Local harness',calls:null,metric:`${Object.keys(d.aws_audit.accounts).length} accounts`,result:'Read-only AWS evidence projected into this report'},
+   {id:'search',owner:'Perplexity',name:'Search',calls:null,metric:`${queries.length} queries`,result:`${results.length} public methodology results supplied`,note:'Search API call trace not recorded'},
+   {id:'context',owner:'Perplexity',name:'Context',calls:null,metric:'Unrecorded',result:unrecorded},
+   {id:'embeddings',owner:'Perplexity',name:'Embeddings',calls:null,metric:'Unrecorded',result:unrecorded},
+   {id:'decisions',owner:'Perplexity',name:'Decisions',calls:null,metric:'Unrecorded',result:unrecorded},
+   {id:'orchestrator',owner:'Perplexity',name:'Orchestrator',calls:null,metric:'Unrecorded',result:unrecorded},
+   {id:'agent',owner:'Perplexity',name:'Agent',calls:null,metric:'Unrecorded',result:unrecorded}
+  ];
+ }
+ const currentCounts=Object.fromEntries(['confirmed','proposed','rejected'].map(status=>[status,f.current.filter(item=>item.status===status).length]));
+ const sampled=f.source?.coverage?.areas_touched,total=knownAreaTotal(f.source?.coverage?.areas_discovered,sampled||0);
+ const cards=[
+  {id:'local',owner:'Cyberplexity',name:'Local harness',calls:null,metric:total===null?`${fmt(sampled||0)} areas`:`${fmt(sampled||0)}/${fmt(total)} areas`,result:'Source paths sampled',note:'Local execution'},
+  {id:'search',owner:'Perplexity',name:'Search',calls:f.search.length,result:`${f.sourceCount} ${f.sourceCount===1?'source':'sources'} retained`},
+  {id:'context',owner:'Perplexity',name:'Context',calls:f.context.length,result:f.contextAccepted==null?'Acceptance unknown':`${f.contextAccepted} passages accepted`},
+  {id:'embeddings',owner:'Perplexity',name:'Embeddings',calls:f.embeddings.length,result:f.indexed==null?'Index size unknown':`${fmt(f.indexed)} code windows`},
+  {id:'decisions',owner:'Perplexity',name:'Decisions',calls:f.decisions.length,result:`${f.decisions.length} review decisions`},
+  {id:'orchestrator',owner:'Perplexity',name:'Orchestrator',calls:f.orchestrator.length,result:`${f.orchestrator.length} review ${f.orchestrator.length===1?'pass':'passes'}`},
+  {id:'agent',owner:'Perplexity',name:'Agent',calls:f.agent.length+f.auditEvents.length,result:`${fmt(f.candidates.length)} source leads`,note:`${fmt(f.auditEvents.length)} source-wave calls`}
+ ];
+ if(f.review.breachloom_validation)cards.push({id:'breachloom',owner:'SignalRed Breachloom',name:'Validation',calls:null,metric:`${f.related.filter(item=>item.status==='confirmed').length+currentCounts.confirmed} confirmed`,result:`${f.related.filter(item=>item.status==='confirmed').length} in other same-host assessments`,note:`Here: ${currentCounts.proposed} proposed · ${currentCounts.rejected} rejected · calls unrecorded`});
+ return cards;
+}
+function workflowCard(card){
+ const count=card.calls==null?card.metric:`${fmt(card.calls)} ${card.calls===1?'call':'calls'}`;
+ return `<article class="flow-node flow-node-${card.id}"><div class="flow-node-top"><span>${esc(card.owner)}</span></div><h3>${esc(card.name)}</h3><strong>${esc(count||'—')}</strong><p>${esc(card.result)}</p>${card.note?`<small>${esc(card.note)}</small>`:''}</article>`;
+}
+function perplexityOverview(){
+ if(!hasWorkflow)return '';
+ const f=workflowFacts(),cards=workflowCards(f);
+ const withBreachloom=cards.some(card=>card.id==='breachloom');
+ return `<section class="flow-feature" aria-label="Tool activity"><div class="flow-map ${withBreachloom?'':'no-breachloom'}">${cards.map(workflowCard).join('')}</div></section>`;
+}
+function workflowUsage(f){
+ const rows=[['Search',f.search,'Public source discovery'],['Context',f.context,'Page retrieval and relevance gate'],['Embeddings',f.embeddings,'Code-window indexing and retrieval'],['Decisions',f.decisions,'Check selection and routing'],['Agent',f.agent,'Planning, synthesis and repository investigation'],['Agent · source waves',f.auditEvents,'Area-by-area source audit'],['Orchestrator',f.orchestrator,'Baseline review guidance']];
+ const max=Math.max(1,...rows.map(([,events])=>events.length));
+ return `<div class="flow-usage">${rows.map(([name,events,purpose])=>{
+  const cost=events.reduce((sum,event)=>sum+Number(event.cost_usd??event.usage?.cost?.total_cost??0),0);
+  const price=cost>0&&cost<0.0001?'<$0.0001':cost?'$'+cost.toFixed(cost>=1?2:4):'—';
+  return `<div class="flow-usage-row"><div><b>${esc(name)}</b><small>${esc(purpose)}</small></div><div class="flow-usage-track"><i style="width:${100*events.length/max}%"></i></div><strong>${fmt(events.length)} ${events.length===1?'call':'calls'}</strong><span>${price}</span></div>`;
+ }).join('')}</div><p class="sub">Call bars share a linear scale. Costs are recorded API charges, excluding local scanner execution and Breachloom. The combined report may contain trace entries from earlier passes; source-wave calls are shown separately.</p>`;
+}
+function workflowSources(f){
+ const batches=r.batches||[];
+ const tableRows=batches.map(batch=>[esc(batch.query),esc((batch.named_source_domains||[]).join(', ')||'Unrestricted'),fmt(batch.received),fmt(batch.added)]);
+ const sources=(r.references||[]).slice(0,8).map(source=>{
+  let href='';try{const parsed=new URL(source.url);if(['http:','https:'].includes(parsed.protocol))href=parsed.href;}catch{}
+  const title=esc(source.title||source.url||'Untitled source');
+  return `<li>${href?`<a href="${esc(href)}" target="_blank" rel="noreferrer noopener">${title} ↗</a>`:title}<small>${esc(source.source_kind||'reference')}</small></li>`;
+ }).join('');
+ const gate=f.contextAccepted==null?'Context acceptance was not recorded.':`${fmt(f.contextAccepted)} passages accepted by Context from ${fmt(r.context?.candidates||0)} candidates.`;
+ const attribution=f.linked.length?`${f.linked.length} source leads contain exact retained Search URLs in their references.`:'No source lead has an exact retained Search URL in its recorded references. The discovery may have shaped questions, but this export cannot prove it caused a finding.';
+ return panel('Search → Context evidence gate',`<p class="flow-section-intro">Search narrows the public question space; Context decides which fetched pages can enter the Agent’s evidence set. <b>${esc(gate)}</b></p>${batches.length?table(['Targeted query','Domain','Results','Retained'],tableRows):blank('No targeted Search batches recorded.')}<div class="flow-source-foot"><div><h3>Retained sources</h3>${sources?`<ul>${sources}</ul>`:blank('No source retained.')}</div><div><h3>Attribution check</h3><p>${esc(attribution)}</p></div></div>`);
+}
+function workflowOutcomes(f){
+ const sourceRows=f.candidates.slice(0,6).map(candidate=>{
+  const ref=candidate.references?.[0];const loc=ref?.path?`${ref.path}:${ref.line||''}`:'Source location not recorded';
+  const verdict=f.current.find(item=>[...(item.case_ids||[]),...(item.signal_ids||[])].includes(candidate.id));
+  return `<article class="flow-lead"><div><span class="flow-lead-id">${esc(candidate.id)}</span><h3>${esc(candidate.title||'Untitled source lead')}</h3><p>${esc(loc)}</p></div><span class="flow-lead-state">${esc(verdict?`Breachloom: ${verdict.status}`:'Runtime unverified')}</span></article>`;
+ }).join('');
+ const confirmed=f.current.filter(item=>item.status==='confirmed').length,rejected=f.current.filter(item=>item.status==='rejected').length,proposed=f.current.filter(item=>item.status==='proposed').length;
+ return panel('Where insights appeared',`<p class="flow-section-intro">The Agent source campaign produced ${fmt(f.candidates.length)} source-supported leads with line references. Breachloom returned ${confirmed} confirmed, ${rejected} rejected and ${proposed} proposed verdicts for this assessment. ${fmt(f.related.length)} confirmed findings in other same-host assessments have separate provenance.</p>${sourceRows||blank('No source-supported lead recorded.')}<a class="more" href="#bugs">Review findings and proof →</a>`);
+}
+function perplexityWorkflow(){
+ const f=workflowFacts();
+ if(isAws){
+  const research=d.aws_audit.public_methodology||{},queries=research.queries||[];
+  return `${perplexityOverview()}${panel('Recorded workflow evidence',`<p>Cyberplexity projected read-only AWS configuration, identity and boundary evidence into ${fmt(d.aws_audit.findings.length)} findings. The supplied public methodology contains ${fmt(queries.length)} queries. Perplexity API event traces were not retained, so the tool cards distinguish documented research from unrecorded tool calls.</p>${queries.length?table(['Public methodology query'],queries.map(query=>[esc(query)])):''}`)}`;
+ }
+ return `<div class="flow-page-intro"><p>Every number below comes from the saved report’s API events or evidence registry. A tool’s output is attributed to a finding only when the report records that link.</p></div>${perplexityOverview()}${panel('API usage by component',workflowUsage(f))}${workflowSources(f)}${workflowOutcomes(f)}`;
+}
+function riskOverview(review){
+ const validation=review.breachloom_validation||{},current=validation.findings||[],related=validation.related_project_findings||[];
+ const verdictIds=new Set(current.flatMap(item=>[...(item.case_ids||[]),...(item.signal_ids||[])]));
+ const rows=[...current.filter(item=>item.status==='confirmed').map(item=>({...item,_scope:'Confirmed · this assessment'})),
+  ...related.filter(item=>item.status==='confirmed').map(item=>({...item,_scope:'Confirmed · other same-host assessment'})),
+  ...current.filter(item=>item.status==='proposed').map(item=>({...item,_scope:'Proposed · this assessment'})),
+  ...auditRows(review,'source_supported_candidates').filter(item=>!verdictIds.has(item.id)).map(item=>({...item,_scope:'Source lead · runtime unverified'}))];
+ const order={critical:0,high:1,medium:2,low:3,info:4};
+ rows.sort((a,b)=>(order[a.severity]??5)-(order[b.severity]??5)||a._scope.localeCompare(b._scope));
+ if(!rows.length)return '';
+ const visible=rows.slice(0,10);
+ const list=visible.map(item=>`<a class="risk-row" href="#bugs"><span class="risk-sev ${esc(item.severity||'unknown')}">${esc(item.severity||'unknown')}</span><span class="risk-title">${esc(item.title||'Untitled finding')}</span><span class="risk-scope">${esc(item._scope)}</span></a>`).join('');
+ const rejected=current.filter(item=>item.status==='rejected').length;
+ return `<section class="risk-overview"><div class="row"><div><p class="flow-eyebrow">RISK REGISTER</p><h2>Vulnerabilities by risk</h2></div><a class="more" href="#bugs">All evidence →</a></div><p class="sub">Confirmed findings from other same-host assessments are labeled separately. Source leads and proposed verdicts remain unverified. ${rejected} rejected ${rejected===1?'lead':'leads'} excluded.</p><div class="risk-list">${list}</div>${rows.length>visible.length?`<p class="sub">Showing ${visible.length} of ${rows.length}; open Findings & hypotheses for the full registry.</p>`:''}</section>`;
+}

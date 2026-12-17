@@ -1,0 +1,69 @@
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/signalred-dark.png" />
+    <img src="assets/signalred.png" alt="SignalRed" width="220" />
+  </picture>
+  &nbsp;&nbsp;&nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/cyberplexity-dark.svg" />
+    <img src="assets/cyberplexity.svg" alt="Cyberplexity" width="260" />
+  </picture>
+</div>
+
+# Cyberplexity
+
+Cyberplexity is a [SignalRed](https://www.signalred.io/) security audit harness for source repositories. It combines scanners, source tracing, public research, and specialist reviews in one evidence-backed JSON report and local viewer.
+
+## Why it exists
+
+Static tools can find useful signals but often leave the harder work to the reviewer: searching a large codebase, indexing the relevant paths, connecting a signal to an actor and asset, and triaging false positives. Cyberplexity uses Perplexity's research and agent stack to do that work systematically. It records which source was read, what remains untested, and whether a claim is a scanner signal, source-supported hypothesis, or validated finding.
+
+| Perplexity tool | Use in Cyberplexity |
+| --- | --- |
+| [Search](https://docs.perplexity.ai/docs/search/quickstart) | Find public advisories, documentation, disclosures, and comparable product failures that suggest checks. |
+| [Context](https://docs.perplexity.ai/docs/context/quickstart) | Retrieve and inspect the actual pages behind selected links before citing them. |
+| [Embeddings](https://docs.perplexity.ai/docs/embeddings/quickstart) | Optionally rank local source regions against review questions; the local index keeps paths and evidence IDs. |
+| [Decisions](https://docs.perplexity.ai/docs/decisions/decisions) | Score which policy and quality observations merit human review. |
+| [Orchestrator](https://docs.perplexity.ai/docs/orchestrator/quickstart) | Route evidence summaries to an appropriate model for action planning. |
+| [Agent](https://docs.perplexity.ai/docs/agent-api/quickstart) | Read bounded source, build threat and role models, challenge hypotheses, and run iterative audit waves. |
+
+Perplexity Agent and Orchestrator are analysis teammates, not a red team service, they refuse pentesting requests. Source review also cannot establish behavior on a deployed system.
+
+[SignalRed Breachloom](https://www.signalred.io/autonomous-pentest) is an optional paid service built for authorized black box and gray box testing of complex applications and APIs. It tracks coverage from captured evidence, reports gaps, independently validates findings, and adds expert review.
+Cyberplexity gives Breachloom a deeper white box starting point: architecture, roles, data flows, source evidence, and testable attack hypotheses. Breachloom's live results can then be imported into the same report without relabeling static leads as proof.
+
+![Cyberplexity workflow dashboard](assets/workflow.png)
+
+*The dashboard shows tool activity, source coverage, and the separate live-validation stage.*
+
+## Quick start
+
+The core harness can run end to end with **your own `PERPLEXITY_API_KEY`**. A Breachloom key or SignalRed account is **not required** for source analysis and reporting. Scanner CLIs are optional inputs; missing tools and skipped scopes are recorded as gaps.
+
+```bash
+cargo build --release
+mkdir -p reports/example
+./target/release/cyberplexity /path/to/repository > reports/example/review.json
+python3 scripts/view_reports.py
+```
+
+Open `http://127.0.0.1:8765/` and select a JSON report. The command above is an offline baseline. For Perplexity research and iterative source-audit waves, set `PERPLEXITY_API_KEY` and run:
+
+```bash
+./target/release/cyberplexity /path/to/repository --full \
+  > reports/example/full.json
+```
+
+Add `--threat-analysis` when Semgrep is installed to run the bundled threat queries and Agent threat-modeling stage. `--embed-source` enables source-window retrieval through Embeddings. See `--help` for budgets, scanner imports, and specialist overrides.
+
+The whole workflow can also run inside [Perplexity Computer](docs/perplexity-computer.md) using the packaged Computer skill, or in Perplexity Agent Sandbox using a pinned checkout and the remote runner. Those routes can execute Semgrep, available npm/pnpm and Rust dependency audits, Snyk when configured, and CodeQL when its use is permitted. Each scanner gets a scope and execution receipt; unavailable tools do not count as completed scans.
+
+## Review roles and skills
+
+The [Computer audit skill](skills/cyberplexity-computer/SKILL.md) coordinates the general source review. Its [remote test runner](skills/cyberplexity-remote-test/SKILL.md) handles SAST and SCA execution and receipts; these are workflow stages, not separate empty skill stubs. The dedicated [threat-modeling skill](skills/threat-modeling/SKILL.md) guides actor, asset, role, boundary, flow, and invariant analysis. [Cryptography](skills/cryptography-review/SKILL.md), [game economics](skills/game-economics/SKILL.md), and [AWS configuration](skills/aws-configuration-audit/SKILL.md) are specialist packs selected from evidence or forced with `--section ID`. Use `--skip-section ID` to suppress one. All sections feed the same report and dashboard.
+
+## Optional live validation
+
+Breachloom requires a separate key and paid engagement. [Request access through the SignalRed pentest form](https://www.signalred.io/autonomous-pentest). The [handoff skill](skills/cyberplexity-report/SKILL.md#calling-breachloom) documents pentest, finding validation, and post-remediation retest modes. Keep live testing inside an approved scope; static hypotheses remain unverified until runtime evidence supports them.
+
+Reports, credentials, caches, and build output stay outside Git. See [report structure](docs/report-structure.md) for the evidence model.

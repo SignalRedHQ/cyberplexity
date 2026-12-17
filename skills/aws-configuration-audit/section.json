@@ -1,0 +1,26 @@
+{
+  "id": "aws-configuration-audit",
+  "title": "AWS configuration security",
+  "description": "AWS IaC and deployed identity, exposure, data protection and monitoring controls",
+  "kind": "agent_source_signals",
+  "signal_terms": [
+    "resource \"aws_",
+    "data \"aws_",
+    "aws_iam_",
+    "aws_s3_",
+    "aws_security_group",
+    "aws_kms_",
+    "aws::",
+    "aws-cdk-lib",
+    "@aws-cdk/",
+    "from aws_cdk import",
+    "@pulumi/aws",
+    "pulumi_aws",
+    "aws_cloudformation_stack",
+    "assumerolepolicy",
+    "aws-actions/configure-aws-credentials",
+    "provider: aws",
+    "name: aws",
+    "arn:aws:"
+  ]
+}

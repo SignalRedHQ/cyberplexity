@@ -1,0 +1,38 @@
+use serde_json::Value;
+use std::{fs, path::Path};
+
+pub fn render(data: &Value) -> String {
+    let payload = data
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026");
+    include_str!("../ui/index.html")
+        .replace(
+            "/*STYLE*/",
+            &format!(
+                "{}\n{}",
+                include_str!("../ui/style.css"),
+                include_str!("../ui/aws_audit.css")
+            ),
+        )
+        .replace("/*APP*/", include_str!("../ui/app.js"))
+        .replace("/*TRACE*/", include_str!("../ui/trace.js"))
+        .replace("/*BUGS*/", include_str!("../ui/bugs.js"))
+        .replace("/*QUALITY*/", include_str!("../ui/quality.js"))
+        .replace("/*ECONOMY*/", include_str!("../ui/economy.js"))
+        .replace("/*CONTEXT*/", include_str!("../ui/context.js"))
+        .replace("/*WORKFLOW*/", include_str!("../ui/workflow.js"))
+        .replace("/*AWS*/", include_str!("../ui/aws_sections.js"))
+        .replacen("REPORT_JSON", &payload, 1)
+}
+
+pub fn write(path: &Path, report: &Value) -> Result<(), String> {
+    if path.extension().is_none_or(|ext| ext != "html") {
+        return Err("Dashboard path must end in .html".into());
+    }
+    if path.is_symlink() {
+        return Err("Dashboard destination cannot be a symbolic link".into());
+    }
+    fs::write(path, render(report)).map_err(|e| format!("Writing dashboard: {e}"))
+}

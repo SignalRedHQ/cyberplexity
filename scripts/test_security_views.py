@@ -1,0 +1,137 @@
+import json
+import unittest
+
+from security_views import render
+
+
+class SecurityViewsTest(unittest.TestCase):
+    def test_chat_uses_latest_enumerated_coverage_and_runtime_count(self):
+        review = {"schema_version": "security-review-v2",
+            "snapshot": {"project": "sample", "generated_at": "2026-12-16T00:00:00Z"},
+            "executive_summary": "Review pending.",
+            "risk_summary": {"unverified_by_reported_severity": {}},
+            "scope": {"unreadable_files": 0}, "findings": [],
+            "perplexity_audit": {"source_supported_candidates": [{"id": "C1",
+                "title": "Candidate", "entry_to_effect": "POST /items", "next_test": "Check role"}],
+                "coverage": {"areas_touched": 7, "areas_discovered": None,
+                    "source_paths_mentioned_in_sandbox": 21, "source_files_in_scope": 9662}},
+            "audit_addenda": [{"source_files": 8720,
+                "coverage": {"areas_touched": 18, "areas_discovered": 316,
+                    "source_paths_mentioned_in_sandbox": 37}}],
+            "scanner_execution_addenda": [{"scanner_execution": {"scanner_scopes": [
+                {"tool": "npm audit", "state": "nonzero_exit", "json_valid": True},
+                {"tool": "codeql", "language": "javascript-typescript", "state": "analysis_failed"}]}}]}
+        chat = render(review, "chat")
+        self.assertIn("1 source-supported candidates; 0 runtime-confirmed", chat)
+        self.assertIn("18/316 areas and observed 37/8720 source paths", chat)
+        self.assertIn("latest pinned static rerun 1/2 valid scanner scopes; CodeQL javascript-typescript analysis_failed", chat)
+        self.assertNotIn("21/9662", chat)
+
+    def test_large_contract_and_case_inventory_is_bounded_in_markdown(self):
+        operations = [{"id": f"A-{i}", "method": "GET", "path": f"/items/{i}",
+            "file": "openapi.json", "auth_declaration": "declared", "inputs": [],
+            "match_state": "route_match"} for i in range(200)]
+        operations[-1].update({"id": "A-focus", "method": "POST", "path": "/auth/private"})
+        cases = [{"id": f"C-{i}", "method": "GET", "path": f"/items/{i}",
+            "evidence_association": "contract_only", "guard_ids": [], "input_ids": [],
+            "flow_ids": [], "scanner_leads": [], "attack_ideas": [], "unknowns": []}
+            for i in range(200)]
+        review = {"schema_version": "security-review-v2",
+            "snapshot": {"project": "sample", "generated_at": "2026-12-14T00:00:00Z"},
+            "executive_summary": "Review pending.", "risk_summary": {"unverified_by_reported_severity": {}},
+            "scope": {"source_files_checked": 1, "files_parsed": 1, "unreadable_files": 0, "imported_reports": []},
+            "coverage": {"runtime": {"state": "not_performed"}}, "findings": [],
+            "next_actions": [], "limitations": [],
+            "api_specs": {"files": [{"file": "openapi.json", "operations": 200}], "operations": operations},
+            "threat_model": {"engine": {"name": "semgrep", "scanned_files": 1},
+                "entry_points": [], "inputs": [], "sinks": [], "data_assets": [], "data_flows": [],
+                "role_model": {"guard_indicators": []}, "audit_cases": cases,
+                "agent_analysis": {"summary": "Focus auth", "actors": [], "assets": [],
+                    "invariants": [], "attack_ideas": [{"statement": "Check auth", "basis_ids": ["A-focus"],
+                        "validation_step": "Test access"}]}}}
+        technical = render(review, "technical")
+        self.assertIn("POST /auth/private", technical)
+        self.assertIn("175 additional operations", technical)
+        self.assertIn("175 additional route cases", technical)
+        self.assertLess(len(technical.split()), 3000)
+
+    def test_audience_projection_keeps_one_case_and_redacts_executive(self):
+        review = {
+            "schema_version": "security-review-v2",
+            "snapshot": {"project": "sample", "generated_at": "2026-12-14T00:00:00Z"},
+            "executive_summary": "One unverified signal.",
+            "risk_summary": {"unverified_by_reported_severity": {"medium": 1}},
+            "scope": {"source_files_checked": 2, "files_parsed": 2, "unreadable_files": 0, "imported_reports": [{}]},
+            "coverage": {"runtime": {"state": "not_performed"}},
+            "findings": [{
+                "id": "S-stable", "category": "sast", "title": "private scanner message",
+                "severity": "medium", "reported_severity": "WARNING", "impact": "not_established",
+                "validation": {"state": "not_tested"}, "location": {"file": "private/path.py", "line": 8},
+                "validation_step": "Trace input.", "remediation": "Pending validation.",
+                "evidence": [{"id": "E1", "tool": "semgrep", "rule": "rule", "message": "secret detail",
+                              "location": {"file": "private/path.py", "line": 8}}],
+            }],
+            "next_actions": ["Validate the signal."], "limitations": ["No runtime test."],
+            "manual_runtime_review": {"finding_id": "finding-1", "classification": "SSRF"},
+            "perplexity_audit": {"source_supported_candidates": [{"id": "C1",
+                "title": "Source candidate", "severity": "medium", "entry_to_effect": ["POST /items", "service call"],
+                "next_validation": "Test a second account"}, {"id": "C2", "title": "Higher priority candidate",
+                "severity": "high", "entry_to_effect": ["POST /admin"],
+                "next_validation": "Test admin boundary"}], "coverage": {}},
+            "research": {"targeted_refreshes": [{"queries": ["HackerOne access bypass report"],
+                "context": {"accepted": 1, "requested": 1, "pages": [{"accepted": True,
+                    "title": "Public report", "url": "https://hackerone.com/reports/123",
+                    "source_kind": "disclosed_case", "passage": "A related trust boundary was crossed."}]}}]},
+            "breachloom_validation": {"audit_id": "audit-1", "audit_status": "completed", "partial": False,
+                "unlinked_findings": 0, "findings": [{"id": "finding-1", "title": "Confirmed access issue",
+                    "description": "runtime proof detail", "status": "confirmed", "case_ids": ["C-1"],
+                    "signal_ids": ["S-stable"], "proof_present": True}]},
+            "api_specs": {"files": [{"file": "openapi.yaml"}], "operations": [{"id": "A-1", "method": "GET",
+                "path": "/private/users/{id}", "file": "openapi.yaml", "auth_declaration": "declared", "match_state": "route_match"}]},
+            "threat_model": {"engine": {"scanned_files": 2, "name": "semgrep"},
+                "entry_points": [{"route": "/private/users/{id}", "location": {"file": "private/path.py", "line": 3}, "handler": "get_user"}],
+                "role_model": {"guard_indicators": []}, "data_assets": [],
+                "data_flows": [{"id": "T-1", "flow_trace": {"source": "request.args.get('private')", "sink": "os.system(x)"},
+                    "location": {"file": "private/path.py", "line": 8}}],
+                "agent_analysis": {"summary": "Review role invariant", "invariants": [{"statement": "Only owners read records",
+                    "basis_ids": ["A-1"], "validation_step": "Test two accounts"}],
+                    "attack_ideas": [{"statement": "An owner check may be skipped", "basis_ids": ["A-1"],
+                        "validation_step": "Compare owner and non-owner access"}]}},
+        }
+        review["threat_model"]["source_trace"] = {"traces": [{"idea_index": 0,
+            "assessment": "candidate_bypass", "assessment_reason": "Checked lines support a static lead",
+            "flow": "Caller to sink", "guard": "Conditional validation",
+            "bypass_condition": "Caller selects trusted origin", "next_check": "Retest on target",
+            "references": [{"path": "private/path.py", "line": 8, "source_line": "if not trusted: validate(url)"}],
+            "references_rejected": 0}]}
+        technical = render(review, "technical")
+        executive = render(review, "executive")
+        chat = render(review, "chat")
+        partner = json.loads(render(review, "partner"))
+        self.assertIn("secret detail", technical)
+        self.assertIn("Only owners read records", technical)
+        self.assertIn("request.args.get", technical)
+        self.assertIn("Caller selects trusted origin", technical)
+        self.assertIn("Focused public write-up research", technical)
+        self.assertIn("1 Context-checked public write-ups", chat)
+        self.assertIn("Source trace: candidate bypass", chat)
+        self.assertIn("Agent source traces: candidate bypass 1", executive)
+        self.assertIn("runtime proof detail", technical)
+        self.assertIn("SSRF · Confirmed access issue", executive)
+        self.assertIn("SSRF · Confirmed access issue", chat)
+        self.assertLess(executive.index("Confirmed access issue"), executive.index("Static threat model"))
+        self.assertLess(technical.index("Confirmed access issue"), technical.index("Repository API contracts"))
+        self.assertIn("1 confirmed and 0 proposed findings", chat)
+        self.assertNotIn("secret detail", executive)
+        self.assertNotIn("runtime proof detail", executive)
+        self.assertNotIn("/private/users", executive)
+        self.assertNotIn("private/path.py", executive)
+        self.assertNotIn("private scanner message", executive)
+        self.assertIn("S-stable", chat)
+        self.assertIn("Entry: POST /items (+1 steps) Next test: Test a second account", chat)
+        self.assertLess(chat.index("C2 · source-supported"), chat.index("C1 · source-supported"))
+        self.assertEqual(partner, review)
+
+
+if __name__ == "__main__":
+    unittest.main()
