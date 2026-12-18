@@ -82,6 +82,19 @@ class AuditEvidenceTests(unittest.TestCase):
             exact, _ = deep_audit.choose_areas(paths, "", {}, 1, ["pkg/core"])
             self.assertEqual(exact[0]["prefix"], "pkg/core")
 
+    def test_reference_line_drift_is_corrected_but_quotes_stay_exact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "a.py").write_text("\n".join(f"value_{n} = {n}" for n in range(1, 41)) + "\n")
+            inspector = deep_audit.Inspector(root, ["a.py"], 4)
+            inspector.call("read_project_code", {"path": "a.py", "start_line": 1, "line_count": 20})
+            ref = lambda line, quote: inspector.reference({"path": "a.py", "line": line, "quote": quote, "role": "r"})
+            self.assertEqual(ref(10, "value_10 = 10")["line"], 10)
+            self.assertEqual(ref(7, "  value_10 = 10 ")["line"], 10)
+            self.assertIsNone(ref(1, "value_10 = 10"))
+            self.assertIsNone(ref(10, "value_10 = 11"))
+            self.assertIsNone(ref(19, "value_22 = 22"))
+
     def test_design_intent_decides_a_challenged_candidate(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -115,6 +128,8 @@ class AuditEvidenceTests(unittest.TestCase):
             features = {"docs", "embeddings"}
             def doc_passages(self, question, limit, chars):
                 return [{"path": "SECURITY.md", "text": "admins are trusted"}]
+            def counter_evidence(self, case, inspector):
+                return [{"path": "args.py", "first_line": 3, "code": "3: raise"}] if case["id"] == "P-1" else []
             def cited_code(self, case, inspector):
                 return [{"path": ref["path"], "cited_line": ref["line"], "code": "1: x"} for ref in case["references"]]
         cases = [{"id": "P-1", "title": "A", "violating_condition": "a", "source_reads": {"big": 1}, "area": "x",
@@ -124,6 +139,8 @@ class AuditEvidenceTests(unittest.TestCase):
         blocks = json.loads(prompt.split("Candidates:\n", 1)[1])
         self.assertEqual([len(block["cited_code_already_read"]) for block in blocks], [1, 0])
         self.assertNotIn("source_reads", blocks[0]["candidate"])
+        self.assertEqual(blocks[0]["code_where_the_enabling_switch_meets_the_claimed_missing_control"][0]["path"], "args.py")
+        self.assertNotIn("code_where_the_enabling_switch_meets_the_claimed_missing_control", blocks[1])
         self.assertEqual(blocks[0]["public_pages_about_this_behavior"], [{"url": "https://e.example"}])
         self.assertNotIn("public_pages_about_this_behavior", blocks[1])
         verdict = schema["properties"]["verdicts"]["items"]

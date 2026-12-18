@@ -171,6 +171,32 @@ class CampaignTests(unittest.TestCase):
             (root / "one.go").write_text("package two\n")
             self.assertNotEqual(first, audit_campaign.source_digest(root, ["one.go"]))
 
+    def test_final_review_overturns_disproved_and_by_design_candidates(self):
+        cases = [{"id": f"P-{n}", "area": "pkg", "state": "source_supported_candidate"} for n in range(1, 6)]
+        cases[4]["final_review"] = {"verdict": "supported"}
+        state = {"source_supported_candidates": list(cases), "unresolved_hypotheses": [], "rejected_candidates": [],
+            "api_events": []}
+        refs = [{"path": "a.py", "line": 1, "quote": "x", "role": "r"}]
+        verdicts = {"P-1": ({"verdict": "supported", "design_intent": "not_documented"}, refs),
+            "P-2": ({"verdict": "rejected", "reason": "startup refuses it"}, refs),
+            "P-3": ({"verdict": "supported", "design_intent": "documented_as_intended"}, refs),
+            "P-4": ({"verdict": "rejected", "reason": "no quote to show it"}, [])}
+        seen = []
+        def fake(case, agent, toolkit, root, paths):
+            seen.append(case["id"])
+            verdict, grounded = verdicts[case["id"]]
+            return verdict, grounded, {"tool_calls": 1}
+        args = SimpleNamespace(model="m", parallel_areas=2)
+        with patch.object(audit_campaign.deep_audit, "final_review", side_effect=fake):
+            audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"))
+        self.assertEqual(sorted(seen), ["P-1", "P-2", "P-3", "P-4"])
+        self.assertEqual([case["id"] for case in state["source_supported_candidates"]], ["P-1", "P-4", "P-5"])
+        self.assertEqual({case["id"]: case["state"] for case in state["rejected_candidates"]},
+            {"P-2": "rejected_on_final_review", "P-3": "rejected_on_final_review"})
+        self.assertEqual(cases[3]["final_review"]["verdict"], "rejected")
+        with patch.object(audit_campaign.deep_audit, "final_review", side_effect=AssertionError("reviewed twice")):
+            audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"))
+
 
 if __name__ == "__main__":
     unittest.main()

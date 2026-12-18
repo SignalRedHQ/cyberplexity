@@ -210,6 +210,23 @@ class ToolkitTest(unittest.TestCase):
         search = next(body for path, _, body in kit.calls if path == "search")
         self.assertTrue(all(query.startswith(self.root.name) for query in search["query"]))
 
+    def test_counter_evidence_finds_where_switch_meets_control(self):
+        (self.root / "app/args.py").write_text("def check(cfg):\n    if cfg.fast_port is not None:\n        if cfg.access_key:\n"
+            "            raise ValueError('--fast-port is incompatible with --access-key')\n")
+        (self.root / "app/other.py").write_text("FAST_PORT = 1\n" * 30 + "ACCESS_KEY = None\n")
+        self.paths += ["app/args.py", "app/other.py"]
+        kit = self.toolkit({"routing"})
+        inspector = deep_audit.Inspector(self.root, self.paths, 4)
+        reply = {"choices": [{"message": {"content": "Line 1: --fast-port, FAST_PORT\nLine 2: access_key"}}]}
+        with patch.object(kit, "post", return_value=reply):
+            found = kit.counter_evidence({"title": "fast port has no key check"}, inspector)
+        self.assertEqual([row["path"] for row in found], ["app/args.py"])
+        self.assertIn("incompatible", found[0]["code"])
+        self.assertIn("app/args.py", inspector.read_spans)
+        with patch.object(kit, "post", return_value={"choices": [{"message": {"content": "no idea"}}]}):
+            self.assertEqual(kit.counter_evidence({"title": "x"}, inspector), [])
+        self.assertEqual(self.toolkit(set()).counter_evidence({"title": "x"}), [])
+
     def test_attack_chains_use_only_recorded_candidates(self):
         kit = self.toolkit({"routing"})
         supported = [{"id": "P-1", "title": "A"}, {"id": "P-2", "title": "B"}, {"id": "P-3", "title": "C"}]

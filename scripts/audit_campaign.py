@@ -218,6 +218,33 @@ def merge_area(state, finished, lens):
     return True
 
 
+def final_review(args, state, toolkit, root, paths, deadline):
+    """Give every supported candidate one more independent attempt at disproof before it is reported."""
+    waiting = [case for case in state["source_supported_candidates"] if "final_review" not in case]
+    if not waiting or time.monotonic() >= deadline:
+        return
+    agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline)
+    def review(case):
+        try:
+            verdict, refs, reads = deep_audit.final_review(case, agent, toolkit, root, paths)
+        except (RuntimeError, ValueError, TimeoutError, deep_audit.BudgetStop) as exc:
+            return case, {"verdict": "not_completed", "reason": str(exc)}
+        return case, {"verdict": verdict.get("verdict", "unresolved"), "reason": deep_audit.trimmed(verdict.get("reason"), 900),
+            "design_intent": verdict.get("design_intent"), "design_reference": deep_audit.trimmed(verdict.get("design_reference"), 200),
+            "references": refs, "tool_summary": reads}
+    with ThreadPoolExecutor(max_workers=max(1, min(getattr(args, "parallel_areas", 1), len(waiting)))) as pool:
+        for case, result in pool.map(review, waiting):
+            case["final_review"] = result
+            overturned = (result["verdict"] == "rejected" and result.get("references")) or result.get("design_intent") in deep_audit.BY_DESIGN
+            if overturned:
+                case["state"] = "rejected_on_final_review"
+                record_candidate_review(state, case, "rejected_candidates")
+            elif result["verdict"] == "unresolved":
+                case["state"] = "unresolved_on_final_review"
+                record_candidate_review(state, case, "unresolved_hypotheses")
+    state["api_events"].extend(agent.events)
+
+
 def impact_sentence(impact):
     """One plain sentence on what the Perplexity context tools did in this campaign."""
     if not impact["features"]:
@@ -364,7 +391,7 @@ def run(args):
             state["documented_security_model"] = toolkit.security_model or None
     absorb_tool_events()
     waves_this_run = 0
-    while not args.max_waves or waves_this_run < args.max_waves:
+    while not getattr(args, "review_only", False) and (not args.max_waves or waves_this_run < args.max_waves):
         if time.monotonic() >= deadline:
             state["status"] = "paused_time_budget"
             break
@@ -490,6 +517,10 @@ def run(args):
         state["status"] = "wave_complete_continue_available"
         atomic_json(args.state, state)
         atomic_json(args.output, render_report(base, state))
+    if toolkit and not getattr(args, "skip_final_review", False):
+        final_review(args, state, toolkit, root, paths, deadline)
+        absorb_tool_events()
+        atomic_json(args.state, state)
     if toolkit and len(state["source_supported_candidates"]) != state.get("chained_candidates"):
         state["attack_chains"] = audit_context.attack_chains(toolkit, state["source_supported_candidates"])
         state["chained_candidates"] = len(state["source_supported_candidates"])
@@ -538,6 +569,10 @@ def main():
     parser.add_argument("--scout-model", help="Cheaper discovery model for areas the Orchestrator routes as routine")
     parser.add_argument("--parallel-areas", type=int, default=4, help="Areas audited at once within a wave")
     parser.add_argument("--tool-cache", type=Path, help="Folder for the reusable embedding index")
+    parser.add_argument("--review-only", action="store_true",
+        help="Run no new wave: give the supported candidates of an existing campaign their final review")
+    parser.add_argument("--skip-final-review", action="store_true",
+        help="Skip the last independent attempt to disprove each supported candidate")
     args = parser.parse_args()
     if (args.areas_per_wave < 1 or args.max_waves < 0 or args.max_minutes < 0 or args.max_requests < 0
             or not 1 <= args.area_minutes <= 240 or not 4 <= args.max_tool_calls <= 48
