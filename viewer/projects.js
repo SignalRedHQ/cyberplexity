@@ -54,17 +54,32 @@ function projectView(catalog,params,picker,content){
   return true;
  }
  picker.value='project:'+current.name;
- const reports=rows.filter(row=>row.project===current.name);
+ const reports=rows.filter(row=>row.project===current.name&&!row.run);
  if(current.order==='alphabetical')reports.sort((a,b)=>a.label.localeCompare(b.label));
  add('h1',current.name);
  add('p',current.repository);
  add('code','reports/'+current.name+'/');
+ add('button','▶ Run review').onclick=()=>get('new-run').click();
  add('h2',reports.length?'Saved reports':'No saved reports yet');
- if(!reports.length)add('p','Place a schema 8 checkpoint report or final report (.json or .json.gz) in this folder, then refresh the list.');
+ if(!reports.length)add('p','Run a review, or place a schema 8 checkpoint or final report (.json or .json.gz) in this folder and refresh the list.');
  for(const row of reports){
   const link=add('a',row.label+' ↗');
   link.href='/?report='+encodeURIComponent(row.path);
+  if(row.source_campaign_state)add('small','Source campaign · '+row.source_campaign_state.replaceAll('_',' '));
+  if(row.kind==='Source review')add('small',row.breachloom_attached?'Breachloom results attached · '+(row.breachloom_status||'status unknown'):'Breachloom results not attached to this report');
  }
  add('button','Refresh list').onclick=()=>location.reload();
+ fetch('/api/runs',{cache:'no-store'}).then(response=>response.json()).then(data=>{
+  const runs=(data.runs||[]).filter(run=>run.project===current.name);
+  if(!runs.length)return;
+  add('h2','Runs');
+  for(const run of runs){
+   const text=run.name+' · '+run.mode+' · '+(run.status==='finished'?'Local process finished':run.status)+' · '+new Date(run.started*1000).toLocaleString();
+   const openable=rows.some(row=>row.path===run.report);
+   const line=add(openable?'a':'span',text+(openable?' ↗':''));
+   if(openable)line.href='/?report='+encodeURIComponent(run.report);
+   if(run.log)add('pre',run.log).className='run-log';
+  }
+ }).catch(()=>{});
  return true;
 }

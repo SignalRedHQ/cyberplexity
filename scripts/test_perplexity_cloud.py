@@ -518,10 +518,10 @@ class CloudEvidenceTests(unittest.TestCase):
 
     def test_analogy_search_targets_writeups_and_supplies_results_to_audit(self):
         area = {"prefix": "src/routes/mcp-gateway", "sample_paths": ["src/routes/mcp-gateway/index.ts"]}
-        queries = perplexity_cloud.analogy_queries(area, "authorization", ["LiteLLM"])
+        queries = perplexity_cloud.analogy_queries(area, "authorization", ["ComparablePeer"])
         self.assertIn(["hackerone.com/reports"], [domains for _, domains in queries])
         self.assertIn(["bugcrowd.com/disclosures"], [domains for _, domains in queries])
-        self.assertTrue(any("LiteLLM" in query for query, _ in queries))
+        self.assertTrue(any("ComparablePeer" in query for query, _ in queries))
         self.assertFalse(any("site:" in query for query, _ in queries))
         prompt = perplexity_cloud.audit_prompt("owner/repo", "a" * 40, area,
             "review gateway", "authorization", [], True, [], [{"url": "https://hackerone.com/reports/123"}])

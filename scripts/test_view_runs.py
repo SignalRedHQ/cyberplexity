@@ -1,0 +1,153 @@
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import view_runs
+
+
+def wait_for(check, seconds=10):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name).resolve()
+        self.reports, self.source = root / "reports", root / "source"
+        (self.reports / "example").mkdir(parents=True)
+        self.source.mkdir()
+        self.projects = [{"name": "example", "repository": str(self.source), "order": "newest"}]
+        self.binary = root / "cyberplexity"
+        patcher = patch.object(view_runs, "BINARY", self.binary)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(view_runs.RUNS.clear)
+
+    def fake(self, body):
+        self.binary.write_text("#!/bin/sh\n" + body)
+        self.binary.chmod(0o700)
+
+    def launch(self, **request):
+        return view_runs.launch({"project": "example", "scan": False, **request}, self.reports,
+                                self.projects, lambda raw: None)
+
+    def test_arguments_follow_the_option_schema(self):
+        options = view_runs.schema()["options"]
+        evidence = self.source / "scan.json"
+        evidence.write_text("{}")
+        argv = view_runs.arguments("full", {
+            "threat-analysis": True, "audit-max-minutes": 60, "audit-max-waves": 2,
+            "audit-validation": "none", "semgrep": [str(evidence)], "sbom": True,
+            "include-extension": ["tpl", "-x"], "audit-quick": False}, Path("/r/p/run"), lambda raw: None, options)
+        self.assertEqual(argv, ["--threat-analysis", "--audit-max-waves=2", "--audit-validation=none",
+                                f"--semgrep={evidence}", "--include-extension=tpl", "--include-extension=-x",
+                                "--sbom=/r/p/run.sbom.json"])
+        for mode, values in (("agent", {"audit-quick": True}), ("offline", {"nope": True}),
+                             ("full", {"audit-max-waves": True}), ("full", {"semgrep": ["relative.json"]}),
+                             ("full", {"audit-initial-lens": "other"}), ("full", {"game": "one"}),
+                             ("offline", {"project-description": "two\nlines"}),
+                             ("offline", {"dashboard-from-report": "example/missing.json"})):
+            with self.assertRaises(ValueError, msg=values):
+                view_runs.arguments(mode, values, Path("/r/p/run"), lambda raw: None, options)
+
+    def test_every_cli_flag_has_a_control(self):
+        cli = (view_runs.ROOT / "src/cli.rs").read_text()
+        flags = set()
+        for field in __import__("re").findall(r"^\s+(?:pub )?(\w+): (?:Option<|Vec<|bool|u8|u32|String)", cli, flags=8):
+            flags.add(field.replace("_", "-"))
+        handled = {spec["flag"] for spec in view_runs.OPTIONS} | set(view_runs.MODES) | {"audit-brief"}
+        self.assertEqual(flags - handled, set())
+
+    def test_launch_records_a_finished_run(self):
+        self.fake('echo "$@" >&2\necho \'{"schema_version": 8}\'\n')
+        result = self.launch(mode="agent", name="first", instructions="Check payouts.",
+                             options={"search-batches": 2})
+        self.assertEqual(result["report"], "example/first.json")
+        run = view_runs.RUNS["example/first.json"]
+        self.assertTrue(wait_for(lambda: run.record["status"] != "running"))
+        self.assertEqual(run.record["status"], "finished")
+        folder = self.reports / "example"
+        self.assertEqual((folder / "first.brief.txt").read_text(), "Check payouts.")
+        self.assertEqual(json.loads((folder / "first.json").read_text()), {"schema_version": 8})
+        self.assertEqual((folder / "first.stderr.txt").read_text().split(),
+                         [str(self.source), "--agent", f"--audit-brief={folder / 'first.brief.txt'}",
+                          "--search-batches=2"])
+        row = view_runs.list_runs(self.reports)[0]
+        self.assertEqual((row["name"], row["status"], row["exit"], row["live"]), ("first", "finished", 0, True))
+        self.assertTrue(view_runs.settled("example/first.json"))
+        with self.assertRaises(FileExistsError):
+            self.launch(name="first")
+        for request in ({"name": "../x"}, {"mode": "other"}, {"project": "missing"},
+                        {"instructions": "x" * 9000}, {"extra": 1}):
+            with self.assertRaises(ValueError, msg=request):
+                self.launch(**request)
+
+    def test_failed_and_stopped_runs(self):
+        self.fake("echo 'bad flag' >&2\nexit 2\n")
+        self.launch(name="broken")
+        broken = view_runs.RUNS["example/broken.json"]
+        self.assertTrue(wait_for(lambda: broken.record["status"] != "running"))
+        row = next(row for row in view_runs.list_runs(self.reports) if row["name"] == "broken")
+        self.assertEqual((row["status"], row["exit"], row["log"]), ("failed", 2, "bad flag\n"))
+        with self.assertRaises(ValueError):
+            view_runs.stop({"report": "example/broken.json"})
+        with self.assertRaises(ValueError):
+            view_runs.stop({"report": "example/unknown.json"})
+
+        self.fake("sleep 30 &\nwait\n")
+        self.launch(name="slow")
+        with self.assertRaises(ValueError):
+            self.launch(name="second")
+        slow = view_runs.RUNS["example/slow.json"]
+        self.assertTrue(wait_for(lambda: slow.process is not None))
+        pid = slow.process.pid
+        self.assertEqual(view_runs.stop({"report": "example/slow.json"})["status"], "stopping")
+        self.assertTrue(wait_for(lambda: slow.record["status"] != "running"))
+        self.assertEqual(slow.record["status"], "stopped")
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(pid, 0)
+        saved = json.loads((self.reports / "example" / "slow.run").read_text())
+        self.assertEqual(saved["status"], "stopped")
+
+    def test_scanner_step_feeds_the_binary_and_the_report(self):
+        self.fake('echo "$@" >&2\necho \'{"schema_version": 8, "security_review": {}}\'\n')
+        (self.source / "package-lock.json").write_text("{}")
+        tools = self.reports.parent / "bin"
+        tools.mkdir()
+        (tools / "npm").write_text('#!/bin/sh\necho \'{"vulnerabilities": {}}\'\n')
+        (tools / "npm").chmod(0o700)
+        with patch.dict(os.environ, {"PATH": f"{tools}:/usr/bin:/bin", "CYBERPLEXITY_CODEQL_ELIGIBLE": "1"}):
+            self.launch(name="scanned", scan=True)
+            run = view_runs.RUNS["example/scanned.json"]
+            self.assertEqual(view_runs.progress(run.watch)["tools"], ["Dependency and code scanners"])
+            self.assertTrue(wait_for(lambda: run.ended, 30))
+        folder = self.reports / "example"
+        self.assertEqual(run.record["status"], "finished")
+        self.assertIn(f"--npm-audit={folder / 'scanned.scans' / 'npm-audit-0.json'}", run.record["command"])
+        scopes = json.loads((folder / "scanned.json").read_text())["security_review"]["scanner_execution"]["scanner_scopes"]
+        self.assertEqual([(row["tool"], row["state"]) for row in scopes if row["tool"] == "npm audit"],
+                         [("npm audit", "completed")])
+        self.assertNotIn("completed", [row["state"] for row in scopes if row["tool"] != "npm audit"])
+        self.assertIn("[scanners] npm audit package-lock.json: completed", (folder / "scanned.stderr.txt").read_text())
+
+    def test_restore_closes_records_of_lost_runs(self):
+        record = {"project": "example", "name": "old", "mode": "full", "pid": 2 ** 22 - 3,
+                  "started": 1, "status": "running", "exit": None, "command": []}
+        (self.reports / "example" / "old.run").write_text(json.dumps(record))
+        view_runs.restore(self.reports)
+        self.assertEqual(view_runs.list_runs(self.reports)[0]["status"], "failed")
+        self.assertEqual(view_runs.RUNS, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

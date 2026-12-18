@@ -24,7 +24,7 @@ live target unless the user supplied authorization and scope.
    Stop if its manifest check fails. For a public GitHub repository run
    `python3 run_static.py source.zip OWNER/REPO COMMIT OUTPUT_DIRECTORY [MAX_LOCKFILES_PER_MANAGER] [MAX_CODEQL_LANGUAGES] [MAX_CODEQL_SCOPES_PER_LANGUAGE]`. It
    clones the exact commit in the sandbox, installs missing Rust and Semgrep,
-   builds the harness, runs available npm and pnpm audits, and writes
+   builds the harness, runs applicable discovered dependency audits, and writes
    `baseline.json` and `dashboard.html`. The lockfile limit defaults to six
    per manager; `0` runs all discovered lockfiles.
    For source already present in Computer, use

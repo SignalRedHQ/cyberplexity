@@ -15,29 +15,58 @@
 #live-bar::-webkit-progress-bar{background:var(--side)}
 #live-bar::-webkit-progress-value{background:var(--accent);border-radius:8px}
 #live-saved{display:inline-block;color:var(--accent);background:var(--tint);padding:6px 10px;border-radius:7px;margin-top:11px;font-size:12px;font-weight:600;overflow-wrap:anywhere}
+#live-spend{color:var(--ink);font-size:14px}
 @media(max-width:620px){#monitor{padding:14px}.live-top{gap:9px}#monitor button{padding:6px 8px}.live-stats{font-size:12px}#live-time{font-size:14px}}
 .primary-project{background:var(--accent);color:var(--paper);font-weight:650;padding:10px 16px}
 .primary-project:hover{background:var(--ink);color:var(--paper)}
-#project-dialog{width:min(480px,92vw);padding:0;border:1px solid var(--line);border-radius:20px;background:var(--paper);color:var(--ink);box-shadow:0 20px 80px #10232133}
-#project-dialog::backdrop{background:#11242666;backdrop-filter:blur(3px)}
-#project-form{padding:26px;display:grid;gap:16px}
-#project-form h2,#project-form p{margin:0}
-#project-form p,.project-home p{color:var(--muted);font-size:14px}
-#project-form label{display:grid;gap:6px;font-weight:600;font-size:13px}
-#project-form input,#project-form select{width:100%;min-width:0;padding:11px;border:1px solid var(--line);background:var(--bg);border-radius:9px;font-weight:400;font-size:14px}
-#project-form input:focus,#project-form select:focus{outline:2px solid var(--accent)}
-#project-form .actions{justify-content:flex-end}
-#project-form #project-error{color:var(--warn)}
-#project-error:empty{display:none}
+:is(#project-dialog,#run-dialog){width:min(480px,92vw);padding:0;border:1px solid var(--line);border-radius:20px;background:var(--paper);color:var(--ink);box-shadow:0 20px 80px #10232133}
+:is(#project-dialog,#run-dialog)::backdrop{background:#11242666;backdrop-filter:blur(3px)}
+:is(#project-form,#run-form){padding:26px;display:grid;gap:16px}
+:is(#project-form,#run-form) h2,:is(#project-form,#run-form) p{margin:0}
+:is(#project-form,#run-form) p,.project-home p{color:var(--muted);font-size:14px}
+:is(#project-form,#run-form) label{display:grid;gap:6px;font-weight:600;font-size:13px}
+:is(#project-form,#run-form) input,:is(#project-form,#run-form) select{width:100%;min-width:0;padding:11px;border:1px solid var(--line);background:var(--bg);border-radius:9px;font-weight:400;font-size:14px}
+:is(#project-form,#run-form) input:focus,:is(#project-form,#run-form) select:focus{outline:2px solid var(--accent)}
+:is(#project-form,#run-form) .actions{justify-content:flex-end}
+:is(#project-form,#run-form) :is(#project-error,#run-error){color:var(--warn)}
+:is(#project-error,#run-error):empty{display:none}
 #folder-preview{margin-top:-12px;font:12px ui-monospace,monospace;overflow-wrap:anywhere}
 .project-home{display:grid;justify-items:start;gap:12px;overflow-wrap:anywhere}
 .project-home h2{margin-top:18px}
 .project-home code,.project-home button{padding:8px 12px;border-radius:8px;background:var(--tint);color:var(--accent)}
 .actions button[hidden]{display:none}
-@media(max-width:600px){#project-form{padding:18px}#project-form>*{min-width:0}}
-#project-form .actions{position:static}
+@media(max-width:600px){:is(#project-form,#run-form){padding:18px}:is(#project-form,#run-form)>*{min-width:0}}
+:is(#project-form,#run-form) .actions{position:static}
 @media(max-width:920px){
  header{flex-wrap:wrap}
  header .actions{position:static;justify-content:flex-start;flex-wrap:wrap;max-width:100%}
  #new-project{align-self:flex-start}
 }
+.run-project{border:1px solid var(--accent);color:var(--accent);font-weight:650;padding:9px 16px}
+#new-run[hidden],#run-form [hidden]{display:none!important}
+#run-dialog{width:min(760px,94vw);max-height:92vh}
+#run-form textarea{width:100%;min-width:0;padding:11px;border:1px solid var(--line);background:var(--bg);border-radius:9px;font:400 14px/1.45 inherit;color:inherit;resize:vertical}
+#run-form textarea:focus{outline:2px solid var(--accent)}
+#run-form small{font-weight:400;color:var(--muted);overflow-wrap:anywhere}
+#run-form label.check{grid-template-columns:auto 1fr;align-items:start;gap:4px 9px;font-weight:500}
+#run-form label.check input{width:auto;margin:3px 0 0;accent-color:var(--accent)}
+#run-form label.check small{grid-column:2}
+#run-form .off{opacity:.45}
+.run-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px 18px;align-items:start}
+#run-form fieldset{border:1px solid var(--line);border-radius:9px;padding:8px 12px;display:grid;gap:6px;min-width:0}
+#run-form legend{font-size:13px;font-weight:600;padding:0 4px}
+#run-form summary{cursor:pointer;font-weight:650;font-size:14px}
+#run-advanced{border-top:1px solid var(--line);padding-top:14px}
+#run-groups{display:grid;gap:10px;margin-top:12px}
+.run-group{border:1px solid var(--line);border-radius:11px;padding:10px 14px;background:var(--bg)}
+.run-group[open] summary{margin-bottom:12px}
+#run-dialog #run-form .actions{position:sticky;bottom:0;margin:0 -26px -26px;padding:14px 26px;background:var(--paper);border-top:1px solid var(--line)}
+#run-form #run-note{display:grid;gap:6px;font-size:13px}
+#run-note:empty{display:none}
+#live-stop{color:var(--warn)}
+#live-logbox{margin-top:12px}
+#live-logbox summary{cursor:pointer;font-weight:600}
+#live-command{display:block;margin:8px 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+#live-log,.run-log{max-height:260px;overflow:auto;margin:0;padding:10px 12px;border-radius:9px;background:var(--side);font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.run-log{width:100%}
+#monitor button[hidden]{display:none}

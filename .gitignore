@@ -8,6 +8,7 @@
 /.venv/
 /.env
 /.env.*
+!/.env.example
 /.cyberplexity-skills.*
 /*.html
 /*.json

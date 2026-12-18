@@ -113,13 +113,16 @@ fn select(sources: &[Value], stack: &Value, limit: usize) -> Vec<Value> {
     selected
 }
 
-fn options(queries: &[String]) -> Value {
+fn options(queries: &[String], project_description: Option<&str>) -> Value {
     let topics = queries.join(" | ").chars().take(750).collect::<String>();
+    let relevance = project_description.filter(|s| !s.trim().is_empty())
+        .map(|description| format!("Does the page document behavior or verification guidance relevant to this project's role ({description}) and at least one of these topics? {topics} A comparable product with a different role is not relevant merely because both use AI or the same language."))
+        .unwrap_or_else(|| format!("Does the page document behavior or verification guidance for at least one of these observed-technology topics? {topics}"));
     json!({
         "formats":["highlights"],
         "highlights":{"query":format!("Find documentation and verification guidance for: {topics}"),"max_tokens_per_url":350},
         "criteria":{
-            "relevant":{"type":"noul","instructions":format!("Does the page document behavior or verification guidance for at least one of these topics? {topics}")},
+            "relevant":{"type":"noul","instructions":relevance},
             "authority":{"type":"noul","instructions":"Is this an authoritative advisory or official technical document, an original publicly disclosed case, or a clearly sourced technical reference? Discount marketing and unsupported claims."},
             "verification":{"type":"noul","instructions":"Does the page include concrete examples, tests or measurable expected behavior?"}
         }
@@ -245,7 +248,7 @@ pub fn collect(
     mut post: impl FnMut(Value) -> Value,
 ) -> Run {
     let candidates = select(sources, stack, limit.into());
-    let options = options(queries);
+    let options = options(queries, stack["project_description"].as_str());
     let now = Utc::now().timestamp();
     let cached = cache
         .filter(|_| !refresh)
@@ -330,7 +333,29 @@ pub fn report_schema() -> Value {
         "additionalProperties":false,"required":["summary","recommendations"]}}})
 }
 
-pub fn attach(plan: &mut Value, raw: &str) -> Result<(), String> {
+fn version_change(action: &str) -> bool {
+    action
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "upgrade" | "update" | "bump" | "pin" | "install" | "downgrade"
+            )
+        })
+}
+
+fn declared_package(stack: &Value, package: &str) -> bool {
+    let normalized = package.to_ascii_lowercase().replace('_', "-");
+    stack["manifests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|manifest| manifest["components"].as_array().into_iter().flatten())
+        .filter_map(|component| component["name"].as_str())
+        .any(|name| name.to_ascii_lowercase().replace('_', "-") == normalized)
+}
+
+pub fn attach(plan: &mut Value, raw: &str, stack: &Value) -> Result<(), String> {
     let doc: Value = serde_json::from_str(raw).map_err(|_| "Invalid Agent review JSON")?;
     let summary = doc["summary"]
         .as_str()
@@ -340,6 +365,7 @@ pub fn attach(plan: &mut Value, raw: &str) -> Result<(), String> {
         .as_array()
         .ok_or("Missing recommendations")?;
     let mut recommendations = vec![];
+    let mut rejected = vec![];
     for item in actions.iter().take(3) {
         let action = item["action"]
             .as_str()
@@ -354,6 +380,25 @@ pub fn attach(plan: &mut Value, raw: &str) -> Result<(), String> {
             .into_iter()
             .flatten()
             .find(|r| r["id"] == item["reference"]);
+        if version_change(action) {
+            let package = reference.and_then(|r| r["package"].as_str());
+            let supported = package.is_some_and(|name| {
+                declared_package(stack, name)
+                    && action
+                        .split(|c: char| !c.is_ascii_alphanumeric() && !"-_./@+".contains(c))
+                        .any(|token| {
+                            token
+                                .trim_end_matches('.')
+                                .replace('_', "-")
+                                .eq_ignore_ascii_case(&name.replace('_', "-"))
+                        })
+            });
+            if !supported {
+                rejected.push(json!({"action":action,
+                    "reason":"Version change requires a matching documented package in the project manifests and its reference"}));
+                continue;
+            }
+        }
         let region = plan["index"]["matches"]
             .as_array()
             .into_iter()
@@ -366,6 +411,13 @@ pub fn attach(plan: &mut Value, raw: &str) -> Result<(), String> {
     }
     plan["suggested_plan"] = json!(summary);
     plan["recommendations"] = json!(recommendations);
+    if rejected.is_empty() {
+        if let Some(record) = plan.as_object_mut() {
+            record.remove("rejected_recommendations");
+        }
+    } else {
+        plan["rejected_recommendations"] = json!(rejected);
+    }
     Ok(())
 }
 
@@ -475,10 +527,32 @@ mod tests {
             &mut plan,
             &json!({"summary":"Review","recommendations":[rec(1,4),rec(1,5),rec(99,77)]})
                 .to_string(),
+            &stack(),
         )?;
         assert_eq!(plan["recommendations"][0]["region"], 4);
         assert!(plan["recommendations"][1]["region"].is_null());
         assert!(plan["recommendations"][2]["reference"].is_null());
+        Ok(())
+    }
+    #[test]
+    fn external_analogy_cannot_become_unlisted_dependency_upgrade() -> Result<(), String> {
+        let mut plan = json!({"agent_references":[
+            {"id":1,"source_kind":"disclosed_case","title":"Peer product advisory","package":null},
+            {"id":2,"source_kind":"documentation","package":"ureq"}]});
+        attach(&mut plan, &json!({"summary":"Review","recommendations":[
+            {"action":"Upgrade PeerProduct to 9.0","verification":"Check","reference":1,"region":0},
+            {"action":"Upgrade ureq-extra to a reviewed release","verification":"Check","reference":2,"region":0},
+            {"action":"Upgrade ureq to a reviewed release","verification":"Run tests","reference":2,"region":0}
+        ]}).to_string(), &stack())?;
+        assert_eq!(plan["recommendations"].as_array().unwrap().len(), 1);
+        assert!(plan["recommendations"][0]["action"]
+            .as_str()
+            .unwrap()
+            .contains("ureq"));
+        assert_eq!(
+            plan["rejected_recommendations"].as_array().unwrap().len(),
+            2
+        );
         Ok(())
     }
     #[test]

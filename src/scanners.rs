@@ -1,4 +1,5 @@
 use crate::cli::Cli;
+use crate::selection::representative;
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
@@ -80,54 +81,6 @@ fn sarif_path(uri: &str) -> String {
         index += 1;
     }
     String::from_utf8(bytes).unwrap_or_else(|_| uri.to_owned())
-}
-fn representative<'a>(rows: Option<&'a Vec<Value>>, field: &str, limit: usize) -> Vec<&'a Value> {
-    let Some(rows) = rows else {
-        return vec![];
-    };
-    let mut selected = Vec::new();
-    let mut seen = BTreeSet::new();
-    for (i, row) in rows.iter().enumerate().take(2) {
-        selected.push(row);
-        seen.insert(i);
-    }
-    for topic in [
-        "auth",
-        "oauth",
-        "mcp",
-        "proxy",
-        "key",
-        "agent",
-        "workspace",
-        "browser",
-        "organization",
-        "team",
-        "webhook",
-        "upload",
-        "tool",
-        "credential",
-    ] {
-        if selected.len() >= limit {
-            break;
-        }
-        if let Some(i) = rows
-            .iter()
-            .position(|r| s(&r[field]).to_ascii_lowercase().contains(topic))
-        {
-            if seen.insert(i) {
-                selected.push(&rows[i]);
-            }
-        }
-    }
-    for (i, row) in rows.iter().enumerate() {
-        if selected.len() >= limit {
-            break;
-        }
-        if seen.insert(i) {
-            selected.push(row);
-        }
-    }
-    selected
 }
 fn issue(
     tool: &str,

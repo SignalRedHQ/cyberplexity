@@ -9,7 +9,9 @@ import zlib
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import view_runs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +50,7 @@ def reject_nonfinite(value: str):
     raise ValueError("Non-finite number in JSON")
 
 
-def read_report(path: Path, *, metadata_only=False) -> tuple[bytes, str] | None:
+def read_report(path: Path, *, metadata_only=False) -> tuple[bytes, str, dict] | None:
     """Use the same acceptance rules for the catalog and direct downloads."""
     try:
         opener = gzip.open if path.suffix == ".gz" else open
@@ -59,7 +61,14 @@ def read_report(path: Path, *, metadata_only=False) -> tuple[bytes, str] | None:
         report = json.loads(payload.decode("utf-8-sig"), parse_constant=reject_nonfinite)
         if not isinstance(report, dict) or report.get("schema_version") != 8:
             return None
-        return (b"" if metadata_only else payload), "AWS audit" if report.get("report_kind") == "aws" else "Source review"
+        review = report.get("security_review") or {}
+        audits = [review.get("perplexity_audit"), *(review.get("audit_addenda") or [])] if isinstance(review, dict) else []
+        latest = next((item for item in reversed(audits) if isinstance(item, dict)), {})
+        validation = review.get("breachloom_validation") if isinstance(review, dict) else None
+        meta = {"source_campaign_state": latest.get("state") or latest.get("status"),
+                "breachloom_attached": isinstance(validation, dict),
+                "breachloom_status": validation.get("audit_status") if isinstance(validation, dict) else None}
+        return (b"" if metadata_only else payload), "AWS audit" if report.get("report_kind") == "aws" else "Source review", meta
     except (OSError, EOFError, ValueError, RecursionError, zlib.error):
         return None
 
@@ -80,7 +89,7 @@ def catalog() -> dict:
         label = path.name.removesuffix(".gz").removesuffix(".json")
         rows.append((relative.parts[0].lower(), -modified, path.name, {
             "project": relative.parts[0], "path": relative.as_posix(),
-            "label": label.replace("-", " ").replace("_", " "), "kind": result[1]}))
+            "label": label.replace("-", " ").replace("_", " "), "kind": result[1], **result[2]}))
     return {"reports": [row[-1] for row in sorted(rows, key=lambda row: row[:3])]}
 
 
@@ -147,14 +156,23 @@ def projects():
     return result
 
 
+POSTS = {"/api/projects": 16384, "/api/runs": 65536, "/api/runs/stop": 1024}
+
+
 class Handler(BaseHTTPRequestHandler):
+    def watches(self) -> dict:
+        watch = getattr(self.server, "watch", None)
+        found = {run.watch.key: run.watch for run in view_runs.RUNS.values()
+                 if run.watch.output.is_relative_to(REPORTS.resolve())}
+        return {**found, watch.key: watch} if watch else found
+
     def do_POST(self) -> None:
         host = self.headers.get("Host")
         if (host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
                 or self.headers.get("Origin") != f"http://{host}"):
             self.send_error(403)
             return
-        if self.path != "/api/projects":
+        if self.path not in POSTS:
             self.send_error(404)
             return
         if self.headers.get_content_type() != "application/json":
@@ -162,17 +180,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 16384:
+            if not 0 < length <= POSTS[self.path]:
                 self.send_error(413)
                 return
-            result = create_project(json.loads(self.rfile.read(length)))
-            code = 201
+            data = json.loads(self.rfile.read(length))
+            if self.path == "/api/projects":
+                code, result = 201, create_project(data)
+            elif self.path == "/api/runs":
+                code, result = 201, view_runs.launch(data, REPORTS, projects(), report_file)
+            else:
+                code, result = 200, view_runs.stop(data)
         except FileExistsError:
-            code, result = 409, {"error": "Project already exists. Choose another name."}
+            code, result = 409, {"error": "That name already exists. Choose another name."}
         except (ValueError, RecursionError) as error:
             code, result = 400, {"error": str(error)}
         except OSError:
-            code, result = 500, {"error": "Could not create the project folder."}
+            code, result = 500, {"error": "Could not write to the project folder."}
         self.send_bytes(json.dumps(result).encode(), "application/json; charset=utf-8", code)
 
     def do_GET(self) -> None:
@@ -182,10 +205,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         route = urlsplit(self.path).path
-        watch = getattr(self.server, "watch", None)
-        if route == "/api/progress" and watch:
+        watches = self.watches()
+        if route == "/api/progress":
+            key = parse_qs(urlsplit(self.path).query).get("report", [None])[0]
+            watch = watches.get(key) if key else next(iter(watches.values()), None)
+            if watch is None:
+                self.send_error(404)
+                return
             try:
-                progress = watch.progress()
+                progress = view_runs.progress(watch)
             except (ValueError, OSError):
                 self.send_error(503)
                 return
@@ -195,14 +223,22 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/api/reports":
             data = catalog()
             data["projects"] = projects()
-            if watch:
-                rows = [row for row in data["reports"] if row["path"] != watch.key]
-                data["reports"] = [{"project": watch.key.split("/")[0], "path": watch.key,
-                                    "label": watch.output.stem + " · monitor", "watch": True}, *rows]
+            # A finished viewer run is listed as its plain saved report again.
+            live = [{"project": key.split("/")[0], "path": key, "label": watch.output.stem + " · monitor",
+                     "watch": True, "run": key in view_runs.RUNS}
+                    for key, watch in reversed(watches.items()) if not view_runs.settled(key)]
+            shown = {row["path"] for row in live}
+            data["reports"] = live + [row for row in data["reports"] if row["path"] not in shown]
             self.send_bytes(json.dumps(data).encode(), "application/json; charset=utf-8")
+        elif route == "/api/run-options":
+            self.send_bytes(json.dumps(view_runs.schema()).encode(), "application/json; charset=utf-8")
+        elif route == "/api/runs":
+            self.send_bytes(json.dumps({"runs": view_runs.list_runs(REPORTS)}).encode(),
+                            "application/json; charset=utf-8")
         elif route.startswith("/reports/"):
             raw = route.removeprefix("/reports/")
-            path = watch.snapshot() if watch and unquote(raw) == watch.key else report_file(raw)
+            watch = watches.get(unquote(raw))
+            path = watch.snapshot() if watch else report_file(raw)
             result = read_report(path) if path else None
             if result is None:
                 self.send_error(404)
@@ -212,6 +248,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(standard_script(), "text/javascript; charset=utf-8")
         else:
             assets = {"/assets/projects.js": ("viewer/projects.js", "text/javascript"),
+                      "/assets/run.js": ("viewer/run.js", "text/javascript"),
                       "/assets/boot.js": ("viewer/boot.js", "text/javascript"),
                       "/assets/style.css": ("ui/style.css", "text/css"),
                       "/assets/aws.css": ("ui/aws_audit.css", "text/css"),
@@ -249,6 +286,7 @@ def main() -> None:
         parser.error("Port must be between 0 and 65535")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.watch = watch
+    view_runs.restore(REPORTS)
     print(f"Open http://127.0.0.1:{server.server_port}/ in Chrome", flush=True)
     try:
         server.serve_forever()

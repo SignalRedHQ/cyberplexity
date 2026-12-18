@@ -10,6 +10,7 @@
   if(!catalogResponse.ok)throw new Error('Could not load the report list.');
   const catalog=await catalogResponse.json();
   const rows=Array.isArray(catalog.reports)?catalog.reports:[];
+  runView(catalog,params);
   if(projectView(catalog,params,picker,content))return;
   const byProject=new Map();
   for(const row of rows){
@@ -26,8 +27,19 @@
   else picker.value=selected.path;
 
   if(!selected)throw new Error('The requested report is unavailable. Select another report above.');
-  if(selected.watch)await monitor();
+  if(selected.watch)await monitor(selected.path);
   const response=await fetch('/reports/'+selected.path.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
+  if(!response.ok&&selected.watch){
+   const box=document.createElement('div'),heading=document.createElement('h1'),detail=document.createElement('p');
+   box.className='hero';heading.textContent='No report yet';
+   detail.textContent='The first checkpoint appears here once the run writes it. If the run has ended, the log above says why.';
+   box.append(heading,detail);content.replaceChildren(box);
+   document.getElementById('live-logbox').open=true;
+   document.getElementById('save').hidden=document.getElementById('theme').hidden=true;
+   document.getElementById('project').textContent=selected.project;
+   document.getElementById('section').textContent=selected.label;
+   return;
+  }
   if(!response.ok)throw new Error('The selected JSON report could not be loaded.');
   const report=await response.json();
   if(report.schema_version!==8)throw new Error('Unsupported report schema. Expected a Cyberplexity schema 8 report.');
@@ -41,7 +53,7 @@
  }catch(error){fail(error.message||String(error));}
 })();
 
-async function monitor(){
+async function monitor(key){
  const el=name=>document.getElementById('live-'+name);
  document.getElementById('monitor').hidden=false;
  let initial,paused=false,pending=false,stamp=0,elapsed=0,running=false;
@@ -53,12 +65,12 @@ async function monitor(){
   if(paused||pending)return;
   pending=true;
   try{
-   const response=await fetch('/api/progress',{cache:'no-store'});
+   const response=await fetch('/api/progress?report='+encodeURIComponent(key),{cache:'no-store'});
    if(!response.ok)throw new Error();
    const p=await response.json();
    if(paused)return;
    stamp=Date.now();elapsed=p.elapsed;running=p.status==='running';clock();
-   el('status').textContent=running?'Live · Intermediate report':p.status==='output ready'?'Final output available':p.status==='stopped'?'Stopped · Partial report':'Status unavailable';
+   el('status').textContent=running?'Live · Intermediate report':p.status==='output ready'?'Final output available':p.status==='stopped'?(p.snapshot?'Stopped · Partial report':'Ended without a report · See the run log'):'Status unavailable';
    el('status').classList.toggle('running',running);
    el('wave').textContent=p.wave?'Wave '+p.wave:'Preparing report';
    el('count').textContent=p.total?p.done+' / '+p.total+' passes recorded · '+Math.max(0,p.total-p.done)+' pending'+(p.failed?' · '+p.failed+' failed':''):'Waiting for a wave total';
@@ -66,8 +78,15 @@ async function monitor(){
    if(p.total){bar.max=p.total;bar.value=p.done}else bar.removeAttribute('value');
    el('tools').textContent=p.tools.length?'Running · '+p.tools.join(' + '):'No active worker observed';
    el('events').textContent=p.passes+' passes overall · '+p.events+' API events · '+p.errors+' errors';
+   el('spend').textContent=Number.isFinite(p.reported_usd)?
+    'Reported spend so far · '+new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format(p.reported_usd)+
+    (p.unpriced_requests?' · '+p.unpriced_requests+' unpriced calls':''):'Spend unavailable';
    const saved=new Date(p.updated*1000).toLocaleTimeString();
    el('saved').textContent=(p.last_stage?'Last active · Perplexity Agent / '+p.last_stage+(p.last_model?' · '+p.last_model:'')+' · ':'')+'Checkpoint '+saved;
+   el('stop').hidden=!p.stoppable;
+   el('logbox').hidden=!p.log&&!p.command;
+   el('command').textContent=p.command?p.command.join(' '):'';
+   if(el('log').textContent!==p.log)el('log').textContent=p.log||'';
    if(initial===undefined)initial=p.snapshot;
    if(p.snapshot&&initial!==p.snapshot){
     el('refresh').textContent='Load newer report';
@@ -82,6 +101,13 @@ async function monitor(){
   }finally{pending=false}
  }
  el('refresh').onclick=()=>location.reload();
+ el('stop').onclick=async()=>{
+  const button=el('stop');
+  if(!button.dataset.armed){button.dataset.armed='1';button.textContent='Confirm stop';setTimeout(()=>{delete button.dataset.armed;button.textContent='Stop run'},4000);return}
+  button.disabled=true;
+  try{await fetch('/api/runs/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({report:key})})}
+  finally{button.disabled=false;delete button.dataset.armed;button.textContent='Stop run';update()}
+ };
  el('pause').onclick=()=>{
   paused=!paused;
   el('pause').textContent=paused?'Resume updates':'Pause updates';

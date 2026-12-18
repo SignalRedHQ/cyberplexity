@@ -84,23 +84,34 @@ h2{font-size:18px;font-weight:550;letter-spacing:-.45px}
 input,select{background:var(--paper);border:1px solid var(--line);border-radius:9px;padding:10px 13px;font-size:14px;min-width:0}
 input{flex:1 1 160px}
 select{max-width:100%}
-table{width:100%;border-collapse:collapse;text-align:left;table-layout:fixed;font-size:14px}
+table{width:100%;border-collapse:collapse;text-align:left;table-layout:auto;font-size:14px}
+.table-scroll{max-width:100%;overflow-x:auto}
+.table-scroll th.col-compact{width:1%;white-space:nowrap}
+.table-scroll td.col-compact{width:1%}
+.table-scroll th.col-title,.table-scroll td.col-title{width:36%;min-width:160px}
+.panel>p+.table-scroll{margin-top:18px}
 .panel>p+table{margin-top:18px}
 .whenOpen{display:none}
 details[open]>summary .whenClosed{display:none}
 details[open]>summary .whenOpen{display:inline}
 th,td{padding:13px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
-td{overflow-wrap:break-word}
+td{overflow-wrap:anywhere}
 th{padding-top:0;color:var(--muted);font-size:12px;font-weight:500}
-th:first-child,td:first-child{padding-left:0;width:50%}
+th:first-child,td:first-child{padding-left:0}
 th:last-child,td:last-child{text-align:right;padding-right:0}
 .panel table th:last-child,.panel table td:last-child{text-align:left}
-.panel table td:last-child{overflow-wrap:normal;word-break:normal}
+.panel table td:last-child{overflow-wrap:anywhere;word-break:normal}
+.hypothesis-table{table-layout:fixed}
+.hypothesis-table th:first-child,.hypothesis-table td:first-child{width:13%}
+.hypothesis-table th:nth-child(2),.hypothesis-table td:nth-child(2){width:43%}
+.hypothesis-table th:last-child,.hypothesis-table td:last-child{width:44%}
 .panel table.related-findings th:first-child,.panel table.related-findings td:first-child{width:26%}
 .panel table.related-findings th:nth-child(2),.panel table.related-findings td:nth-child(2){width:12%}
 .panel table.related-findings th:nth-child(3),.panel table.related-findings td:nth-child(3){width:16%}
 .panel table.related-findings th:nth-child(4),.panel table.related-findings td:nth-child(4){width:46%;overflow-wrap:anywhere;word-break:normal;white-space:normal;vertical-align:top}
 @media(max-width:760px){.related-findings,.related-findings tbody,.related-findings tr,.related-findings td{display:block;width:100%!important}.related-findings thead{display:none}.related-findings tr{padding:14px 0;border-bottom:1px solid var(--line)}.related-findings td{padding:4px 0!important;border:0}.related-findings td:first-child{font-weight:600}.related-findings td:nth-child(2):before{content:"Severity · ";color:var(--muted)}.related-findings td:nth-child(3):before{content:"Hosts · ";color:var(--muted)}.related-findings td:nth-child(4):before{content:"Observed behavior";display:block;color:var(--muted);font-size:12px;font-weight:600;margin:7px 0 3px}}
+@media(max-width:760px){.hypothesis-table,.hypothesis-table tbody,.hypothesis-table tr,.hypothesis-table td{display:block;width:100%!important;min-width:0!important}.hypothesis-table thead{display:none}.hypothesis-table tr{padding:14px 0;border-bottom:1px solid var(--line)}.hypothesis-table td{padding:4px 0!important;border:0}.hypothesis-table td:first-child{font-weight:700}.hypothesis-table td:nth-child(2):before{content:"Boundary";display:block;color:var(--muted);font-size:12px;font-weight:600}.hypothesis-table td:nth-child(3):before{content:"Validation";display:block;color:var(--muted);font-size:12px;font-weight:600}}
+@media(max-width:760px){.table-scroll table:not(.related-findings):not(.hypothesis-table),.table-scroll table:not(.related-findings):not(.hypothesis-table) tbody,.table-scroll table:not(.related-findings):not(.hypothesis-table) tr,.table-scroll table:not(.related-findings):not(.hypothesis-table) td{display:block;width:100%!important;min-width:0!important}.table-scroll table:not(.related-findings):not(.hypothesis-table) thead{display:none}.table-scroll table:not(.related-findings):not(.hypothesis-table) tr{padding:12px 0;border-bottom:1px solid var(--line)}.table-scroll table:not(.related-findings):not(.hypothesis-table) td{padding:4px 0!important;border:0}.table-scroll table:not(.related-findings):not(.hypothesis-table) td:before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;font-weight:600}.economy-table .table-scroll td:before{display:none!important}}
 .economy-table th:first-child,.economy-table td:first-child{width:22%}
 .economy-table th:nth-child(2),.economy-table td:nth-child(2){width:27%}
 .economy-table th:last-child,.economy-table td:last-child{width:51%;text-align:left;padding-left:12px}
@@ -137,7 +148,7 @@ td small{display:block}
 .bubble.prompt{background:var(--tint)}
 button:disabled{opacity:.4;cursor:default}
 @media(max-width:920px){nav{flex-wrap:wrap;justify-content:flex-start}.conversation{display:block}#steps{flex-direction:row;overflow:auto;margin-bottom:14px}#exchange{border:0;padding:0}}
-@media(max-width:540px){.costMetrics a{padding:0 8px}.costMetrics strong{font-size:20px}#exchange pre{font-size:13px}.bubble{padding:10px}.panel td:last-child{font-size:11px}.panel th:first-child,.panel td:first-child{width:42%}}
+@media(max-width:540px){.costMetrics a{padding:0 8px}.costMetrics strong{font-size:20px}#exchange pre{font-size:13px}.bubble{padding:10px}.panel td:last-child{font-size:11px}}
 .fixStats{display:flex;gap:12px 28px;flex-wrap:wrap;margin-bottom:8px;font-size:14px;color:var(--muted)}
 .fixStats strong{color:var(--ink);font-size:19px;margin-right:4px}
 .fix>.row:first-child{margin-bottom:5px}
@@ -220,6 +231,7 @@ button:disabled{opacity:.4;cursor:default}
 .risk-sev{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
 .risk-sev.critical{color:#bd4234}.risk-sev.high{color:#bc6f25}.risk-sev.medium{color:#8d7829}
 .risk-title{font-size:14px;font-weight:600;line-height:1.4;overflow-wrap:anywhere}
+.risk-title .risk-qualifier{display:block;margin-top:3px;color:var(--muted);font-size:12px;font-weight:400;line-height:1.45}
 .risk-scope{font-size:11px;color:var(--muted);line-height:1.4}
 .flow-page-intro{max-width:80ch;color:var(--muted);font-size:14px;margin:0 0 18px}
 .flow-usage{display:grid;gap:2px;margin:10px 0 18px}
@@ -276,3 +288,6 @@ button:disabled{opacity:.4;cursor:default}
 .flow-node-breachloom h3{margin-top:12px}.flow-node-breachloom strong{font-size:18px}.flow-node-breachloom p{color:#e9d7b6}
 @media(max-width:1150px){.flow-map{grid-template-areas:"local local search context" "embeddings decisions orchestrator breachloom" "agent agent agent agent";grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:auto}.flow-map.no-breachloom{grid-template-areas:"local local search context" "embeddings decisions orchestrator orchestrator" "agent agent agent agent"}.flow-node{min-height:138px}.flow-node-local{min-height:138px}.flow-node-agent{min-height:148px}}
 @media(max-width:720px){.flow-map-head{align-items:flex-start}.flow-map-meta{flex-wrap:wrap;justify-content:flex-end;white-space:normal;gap:4px 11px}.flow-heat-key{display:none}.flow-map{grid-template-areas:"local local" "search context" "embeddings decisions" "orchestrator orchestrator" "agent agent" "breachloom breachloom";grid-template-columns:repeat(2,minmax(0,1fr))}.flow-map.no-breachloom{grid-template-areas:"local local" "search context" "embeddings decisions" "orchestrator orchestrator" "agent agent"}.flow-node{min-height:128px}.flow-node-local,.flow-node-agent,.flow-node-breachloom{min-height:124px}.flow-node h3{margin-top:14px}.flow-node strong{font-size:18px}.flow-node-agent strong{font-size:21px}}
+
+.risk-target{outline:2px solid var(--accent);outline-offset:-2px;background:var(--tint)}
+.risk-anchor{position:absolute}
