@@ -134,5 +134,39 @@ class BreachloomResultsTest(unittest.TestCase):
                     self.report, "token", fetch, import_id=PROJECT, source_jsonl=source)
 
 
+    def test_json_array_import_links_by_row_id_and_keeps_unlisted_findings(self):
+        other = "44444444-4444-4444-8444-444444444444"
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "findings.json"
+            source.write_text(json.dumps([{"id": "S-1", "title": "First"},
+                {"id": "S-unknown", "title": "Second"}], indent=1))
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            candidates = [{"source_key": "S-1", "finding_id": FINDING},
+                {"source_key": "S-unknown", "finding_id": other}]
+            def fetch(url, token):
+                if url.endswith("/audits"):
+                    return [{"id": AUDIT, "status": "completed"}]
+                if "/finding-imports/" in url:
+                    return {"audit_run_id": AUDIT, "status": "applied",
+                        "source_sha256": digest, "candidates": candidates}
+                if "?audit_run_id=" in url:
+                    return [{"id": FINDING}]
+                finding_id = url.rsplit("/", 1)[1]
+                return {"id": finding_id, "audit_run_id": AUDIT, "attributes": {},
+                    "status": "confirmed" if finding_id == FINDING else "duplicate"}
+            result = results.collect("https://breachloom.example", PROJECT, AUDIT,
+                self.report, "token", fetch, import_id=PROJECT, source_jsonl=source)
+            rows = {row["id"]: row for row in result["findings"]}
+            self.assertEqual(rows[FINDING]["signal_ids"], ["S-1"])
+            self.assertEqual(rows[FINDING]["link_basis"], "exact_applied_import_receipt")
+            self.assertEqual(rows[other]["status"], "duplicate")
+            self.assertEqual(rows[other]["signal_ids"], [])
+            self.assertEqual(result["unknown_source_ids"], ["S-unknown"])
+            candidates[0]["source_key"] = "S-missing"
+            with self.assertRaisesRegex(ValueError, "invalid row reference"):
+                results.collect("https://breachloom.example", PROJECT, AUDIT,
+                    self.report, "token", fetch, import_id=PROJECT, source_jsonl=source)
+
+
 if __name__ == "__main__":
     unittest.main()
