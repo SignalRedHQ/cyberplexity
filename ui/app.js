@@ -137,7 +137,10 @@ function campaignStatusCard(){
  const gaps=(selected.uncovered_areas||[]).length+(selected.areas||[]).reduce((n,area)=>n+(area.gaps||[]).length,0),remaining=total===null?null:Math.max(0,total-touched);
  const resolved=(selected.resolved_coverage_gaps||[]).length;
  const diagnostics=d.api_errors?.length?`<p class="sub">${fmt(d.api_errors.length)} auxiliary stage issues · <a href="#evidence">review diagnostics</a></p>`:'';
- return panel('Source audit coverage',`<p><strong>${total===null?fmt(touched)+' areas sampled; repository-wide count not enumerated':fmt(touched)+' of '+fmt(total)+' areas sampled'}</strong> · ${esc(attemptedAreasText(c))} · ${esc(auditPathText(selected))}.</p><p>${fmt(gaps)} open coverage gap records${resolved?'; '+fmt(resolved)+' resolved by later evidence':''}; ${remaining===null?'not-sampled area count unknown':fmt(remaining)+' areas were not sampled'}. Runtime validation: ${esc(readableState(c.runtime_validation||d.security_review?.coverage?.runtime?.state))}.</p><p class="sub">Observed paths do not establish complete file or line reads, or that other paths are safe.</p>${diagnostics}`,'security');
+ const state=selected.state||selected.status;
+ const validation=d.security_review?.breachloom_validation;
+ const stage=`<p class="sub">Source campaign: ${esc(readableState(state||'unknown'))}. ${validation?'Breachloom results attached: '+esc(readableState(validation.audit_status||'unknown'))+'.':'No Breachloom results are attached to this report.'}</p>`;
+ return panel('Source audit coverage',`<p><strong>${total===null?fmt(touched)+' areas sampled; repository-wide count not enumerated':fmt(touched)+' of '+fmt(total)+' areas sampled'}</strong> · ${esc(attemptedAreasText(c))} · ${esc(auditPathText(selected))}.</p><p>${fmt(gaps)} open coverage gap records${resolved?'; '+fmt(resolved)+' resolved by later evidence':''}; ${remaining===null?'not-sampled area count unknown':fmt(remaining)+' areas were not sampled'}. Runtime validation: ${esc(readableState(c.runtime_validation||d.security_review?.coverage?.runtime?.state))}.</p>${stage}<p class="sub">Observed paths do not establish complete file or line reads, or that other paths are safe.</p>${diagnostics}`,'security');
 }
 function securityPriorities(review){
  const tm=review.threat_model||{},audit=latestSourceAudit(review),c=audit?.coverage||{};
@@ -211,7 +214,16 @@ function diagnosticsPanel(){
  const rows=errors.map(message=>{const [name,effect]=stage(message);return [esc(name),esc(effect),`<details><summary>Technical message</summary><code>${esc(message)}</code></details>`]});
  return panel('Automation diagnostics',`<p>${fmt(errors.length)} auxiliary stage issues were recorded. Completed source evidence and coverage are shown separately.</p>${table(['Stage','Effect on this report','Detail'],rows)}`);
 }
-const table=(heads,rows)=>rows.length?`<table><thead><tr>${heads.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`:blank('No entries to display.');
+const tableColumnRole=heading=>{
+ if(/^(idea|status|reported state|reported severity|severity|type|format|version|batch|results|retained|operations|open gaps|source reads|extraction|review state|method|execution)$/i.test(heading))return 'compact';
+ if(/^(finding|hypothesis|observation|candidate|reference|component|contract file|area|targeted query|search query|project)$/i.test(heading))return 'title';
+ return 'detail';
+};
+const table=(heads,rows,className='')=>{
+ if(!rows.length)return blank('No entries to display.');
+ const roles=heads.map(tableColumnRole);
+ return `<div class="table-scroll"><table${className?` class="${esc(className)}"`:''}><thead><tr>${heads.map((h,i)=>`<th class="col-${roles[i]}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((c,i)=>`<td class="col-${roles[i]||'detail'}" data-label="${esc(heads[i]||'Detail')}">${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+};
 function wave(){
  let paths='';
  for(let i=0;i<35;i++){
@@ -273,7 +285,7 @@ function securityOverview(){
   const note=triage.find(row=>row.idea_index===index);
   return [esc('H'+(index+1))+'<small>'+esc((note?.status||'needs_validation').replaceAll('_',' '))+'</small>',esc(idea.statement),esc(note?.next_check||idea.validation_step)];
  });
- const hypotheses=ideas.length?panel('Global hypothesis shortlist',`<p class="sub">These ${fmt(ideas.length)} ideas came from one bounded synthesis. The source campaign recorded ${fmt(areaInvariants)} separate area invariants; inspect them under Security review.</p>`+table(['Idea','Boundary','Validation'],ideaRows)+(review.analog_hypotheses?.length?`<p class="sub overview-foot">${review.analog_hypotheses.length} comparable-product leads are in Findings & hypotheses.</p>`:''),'bugs'):'';
+ const hypotheses=ideas.length?panel('Global hypothesis shortlist',`<p class="sub">These ${fmt(ideas.length)} ideas came from one bounded synthesis. The source campaign recorded ${fmt(areaInvariants)} separate area invariants; inspect them under Security review.</p>`+table(['Idea','Boundary','Validation'],ideaRows,'hypothesis-table')+(review.analog_hypotheses?.length?`<p class="sub overview-foot">${review.analog_hypotheses.length} comparable-product leads are in Findings & hypotheses.</p>`:''),'bugs'):'';
  const unresolvedPanel=unresolved.length?panel('Unresolved source hypotheses',table(['Hypothesis','Latest assessment','Next check'],unresolved.map(h=>[esc((h._display_id||h.id||'')+' · '+(h.title||h.statement||'')),esc(h.followup?.assessment||h.why_unresolved||h.reason||'Evidence incomplete'),esc(h.followup?.next_test||h.next_validation||h.next_check||h.next_test||'Trace and validate the source path')])),'bugs'):'';
  const campaign=selectedAudit?.coverage;
  const knownTotal=knownAreaTotal(campaign?.areas_discovered,campaign?.areas_touched||0);
@@ -401,7 +413,7 @@ function plan(){
 /*WORKFLOW*/
 /*AWS*/
 function route(){
- clearInterval(timer);timer=null;const [hash,step]=location.hash.slice(1).split('/'); const key=Object.hasOwn(nav,hash)?hash:'overview';
+ clearInterval(timer);timer=null;const [hash,step,kind,...findingParts]=location.hash.slice(1).split('/'); const key=Object.hasOwn(nav,hash)?hash:'overview';
  $('nav').innerHTML=Object.entries(nav).map(([k,v])=>`<a href="#${k}" ${k===key?'aria-current="page"':''}>${icon(k)}${v}</a>`).join('');
  $('#section').textContent=nav[key];document.title=nav[key]+' · '+d.project+' · Cyberplexity';
  const apiEvents=[...(d.security_review?.perplexity_audit?.api_events||[]),...(d.security_review?.audit_addenda||[]).flatMap(row=>row.api_events||[])];
@@ -526,6 +538,7 @@ function route(){
  if(key==='sources'&&(r.context||r.targeted_refreshes?.length))$('#content').insertAdjacentHTML('beforeend',documentation());
  if(key==='sources')list('Sources',refs,o=>o.source_kind||(referenceURL(o.url)?.hostname||'Unavailable'),rows=>table(['Reference','Type','Domain','Batch'],rows.map(o=>[`${referenceLink(o.url,o.title||o.url)}`,esc((o.source_kind||'documentation').replaceAll('_',' ')),esc((referenceURL(o.url)?.hostname||'Unavailable')),o.batch])));
  window.scrollTo(0,0);
+ if(key==='bugs'&&step==='finding')focusRiskFinding(kind,findingParts.join('/'));
 }
 $('#project').textContent=d.project;
 $('#scope').textContent=d.scope;

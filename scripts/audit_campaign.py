@@ -34,7 +34,7 @@ LENS_TERMS = (
     ("input", "ssrf", "injection", "parser", "upload", "file", "url", "command", "deserialization"),
     ("race", "transaction", "idempotency", "rollback", "state transition", "concurrency"),
     ("secret", "credential", "signing", "session", "token", "key management"),
-    ("payout", "balance", "reward", "economic", "house", "ev", "expected value", "wallet", "billing", "money", "precision"),
+    ("payout", "balance", "reward", "economic", "ev", "expected value", "wallet", "billing", "money", "precision"),
     ("webhook", "callback", "async", "queue", "job", "cross-service", "deployment"),
 )
 LENS_AREA_TERMS = (
@@ -42,7 +42,7 @@ LENS_AREA_TERMS = (
     ("route", "api", "handler", "parser", "upload", "proxy", "http", "file"),
     ("state", "transaction", "store", "db", "database", "queue", "job", "ledger"),
     ("secret", "auth", "session", "token", "key", "credential"),
-    ("payment", "wallet", "billing", "quota", "reward", "settlement", "payout", "game", "bet", "balance"),
+    ("payment", "wallet", "billing", "quota", "reward", "settlement", "payout", "balance"),
     ("webhook", "callback", "queue", "job", "integration", "client", "http", "service"),
 )
 GENERIC_PATH_TERMS = {"src", "lib", "app", "apps", "backend", "frontend", "internal", "platform",

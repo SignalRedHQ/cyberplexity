@@ -13,6 +13,7 @@
 <aside>
 <div class="brand"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true"><path d="M18 2 34 11 18 20 2 11Z M2 18 18 27 34 18 M2 25 18 34 34 25 M18 2V20 M10 6.5 26 15.5 M26 6.5 10 15.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg>cyberplexity</div>
 <button id="new-project" class="primary-project">＋ New project</button>
+<button id="new-run" class="run-project" hidden>▶ Run review</button>
 <div class="caps">Workspace</div>
 <nav aria-label="Review sections"></nav>
 <footer><span class="caps">Review scope</span><p id="scope"></p></footer>
@@ -21,11 +22,12 @@
 <header><div class="crumb"><span id="cube"></span><strong id="project"></strong><span class="slash">/</span><span id="section"></span></div>
 <div class="actions"><label class="viewer-picker-label" for="report-picker">Report</label><select id="report-picker" aria-label="Select report"></select><button id="theme" aria-label="Toggle color theme" title="Toggle color theme"></button><button id="save">Export JSON</button></div></header>
 <section id="monitor" hidden aria-label="Live progress">
-<div class="live-top"><strong id="live-status" role="status"></strong><span id="live-time"></span><button id="live-pause">Pause updates</button><button id="live-refresh">Refresh report</button></div>
+<div class="live-top"><strong id="live-status" role="status"></strong><span id="live-time"></span><button id="live-pause">Pause updates</button><button id="live-refresh">Refresh report</button><button id="live-stop" hidden>Stop run</button></div>
 <div class="live-stats"><strong id="live-wave"></strong><span id="live-count"></span></div>
 <progress id="live-bar" aria-label="Current wave progress"></progress>
-<div class="live-stats"><span id="live-tools"></span><span id="live-events"></span></div>
+<div class="live-stats"><span id="live-tools"></span><span id="live-events"></span><strong id="live-spend"></strong></div>
 <small id="live-saved"></small>
+<details id="live-logbox" hidden><summary>Run log</summary><code id="live-command"></code><pre id="live-log"></pre></details>
 </section>
 <main id="content"><div class="hero"><h1>Reports</h1><p>Select a project report above.</p></div></main>
 </div>
@@ -33,7 +35,7 @@
 <dialog id="project-dialog" aria-labelledby="project-title">
 <form id="project-form">
 <div class="row"><h2 id="project-title">New project</h2><button type="button" id="close-project" aria-label="Close">✕</button></div>
-<p>Organize saved reports on this computer. The repository is a reference only.</p>
+<p>Reviews run against this repository. Reports are saved on this computer.</p>
 <label>Repository URL or local folder<input id="repo-source" required maxlength="2048" placeholder="https://example.org/team/repo.git or /path/to/repo" autofocus></label>
 <label>Project name<input id="folder-name" required maxlength="80" placeholder="my-project"></label>
 <small id="folder-preview"></small>
@@ -41,6 +43,23 @@
 <p id="project-error" role="alert"></p>
 <div class="actions"><button type="button" id="cancel-project">Cancel</button><button type="submit" class="primary-project">Create project</button></div>
 </form></dialog>
+<dialog id="run-dialog" aria-labelledby="run-title">
+<form id="run-form">
+<div class="row"><h2 id="run-title">Run review</h2><button type="button" id="close-run" aria-label="Close">✕</button></div>
+<label><span>Project</span><select id="run-project"></select><small id="run-source"></small></label>
+<label class="check" id="run-checkout" hidden><input type="checkbox" id="run-update" checked><span>Fetch the latest commit before the run</span></label>
+<label><span>Mode</span><select id="run-mode"></select></label>
+<label class="check"><input type="checkbox" id="run-scan" checked><span>Run dependency and code scanners first</span><small>npm, pnpm and cargo audits, Snyk and CodeQL, each when its tool and credentials are available on this computer. Anything skipped is recorded in the report as a gap. A missing cargo-audit is built once into .cache/tools.</small></label>
+<label class="check"><input type="checkbox" id="run-codeql"><span>I have CodeQL use rights for this repository</span><small>The CodeQL licence does not cover every codebase. Left unticked, CodeQL is skipped and recorded.</small></label>
+<label><span>Additional instructions (optional)</span><textarea id="run-instructions" rows="4" maxlength="8000" placeholder="Focus areas, scope limits, invariants to check, what to ignore…"></textarea><small>Sent to Perplexity as the audit brief: it steers planning, specialist selection, threat analysis and every source-audit wave. Not used in Offline mode.</small></label>
+<div id="run-basic" class="run-grid"></div>
+<label><span>Report name</span><input id="run-name" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="Automatic: mode and start time"></label>
+<details id="run-advanced"><summary>Advanced options</summary><div id="run-groups"></div></details>
+<p id="run-note"></p>
+<p id="run-error" role="alert"></p>
+<div class="actions"><button type="button" id="cancel-run">Cancel</button><button type="submit" class="primary-project">Start review</button></div>
+</form></dialog>
+<script src="/assets/run.js"></script>
 <script src="/assets/projects.js"></script>
 <script src="/assets/boot.js"></script>
 </body>

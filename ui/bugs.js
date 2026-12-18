@@ -1,3 +1,17 @@
+function riskMarker(kind,item){
+ return item.id?`<span class="risk-anchor" data-risk-kind="${esc(kind)}" data-risk-id="${esc(item.id)}"></span>`:'';
+}
+function focusRiskFinding(kind,encodedId){
+ if(!['current','related','source'].includes(kind)||!encodedId)return;
+ let id;
+ try{id=decodeURIComponent(encodedId)}catch{return}
+ const marker=[...document.querySelectorAll('.risk-anchor')].find(node=>node.dataset.riskKind===kind&&node.dataset.riskId===id);
+ if(!marker)return;
+ const row=marker.closest('tr');
+ row?.classList.add('risk-target');
+ row?.scrollIntoView({block:'center'});
+}
+
 
 function showSecurityBugs(){
  const review=d.security_review,tm=review.threat_model||{},analysis=tm.agent_analysis||{};
@@ -31,12 +45,12 @@ function showSecurityBugs(){
    const classification=(review.manual_runtime_review?.finding_id===f.id&&review.manual_runtime_review.classification)||f.classification;
    const correlation=review.manual_runtime_review?.finding_id===f.id?`<details><summary>Manual source correlation</summary><p>${esc(review.manual_runtime_review.source_path)}</p><p>${esc(review.manual_runtime_review.exposure_limit)}</p><small>${esc((review.manual_runtime_review.link_basis||'').replaceAll('_',' '))}</small></details>`:'';
    const fix=f.remediation?`<details><summary>Recommended fix</summary><p>${esc(f.remediation)}</p></details>`:'';
-   return [(classification?`<strong>${esc(classification)}</strong><br>`:'')+esc(f.title)+(f.verdict_reason?'<small><b>Validation:</b> '+esc(f.verdict_reason)+'</small>':'<small>'+esc(f.description||'No observation summary supplied')+'</small>')+correlation+fix,badge(f.status,true)+'<small>'+esc(f.severity||'unknown')+'</small>',esc(f.impact||'Impact not supplied')];
+   return [riskMarker('current',f)+(classification?`<strong>${esc(classification)}</strong><br>`:'')+esc(f.title)+(f.verdict_reason?'<small><b>Validation:</b> '+esc(f.verdict_reason)+'</small>':'<small>'+esc(f.description||'No observation summary supplied')+'</small>')+correlation+fix,badge(f.status,true)+'<small>'+esc(f.severity||'unknown')+'</small>',esc(f.impact||'Impact not supplied')];
   });
   $('#content').insertAdjacentHTML('beforeend',panel('Runtime findings',`<p class="sub">Breachloom reported these states during its ${esc(review.breachloom_validation.audit_status)} audit. Open Security review for source IDs and evidence counts.</p>${table(['Observation','Reported state','Impact'],rows)}`));
  }
  if(related){
-  const rows=review.breachloom_validation.related_project_findings.map(f=>[esc(f.title)+'<small>Assessment '+esc(f.audit_id)+' · '+esc(f.audit_status||'unknown')+'</small>',badge(f.severity||'unknown',true),esc(f.description||'Observation not supplied')+'<details><summary>Impact and remediation</summary><p>'+esc(f.impact||'Impact not supplied')+'</p><p>'+esc(f.remediation||'Remediation not supplied')+'</p></details>']);
+  const rows=review.breachloom_validation.related_project_findings.map(f=>[riskMarker('related',f)+esc(f.title)+'<small>Assessment '+esc(f.audit_id)+' · '+esc(f.audit_status||'unknown')+'</small>',badge(f.severity||'unknown',true),esc(f.description||'Observation not supplied')+'<details><summary>Impact and remediation</summary><p>'+esc(f.impact||'Impact not supplied')+'</p><p>'+esc(f.remediation||'Remediation not supplied')+'</p></details>']);
   $('#content').insertAdjacentHTML('beforeend',panel('Confirmed in other same-host assessments',`<p class="sub">These findings were reported in separate Breachloom assessments. Check each assessment outcome and evidence before remediation.</p>${table(['Finding','Severity','Observed behavior'],rows)}`));
  }
  if(sourceFindings.length){
@@ -48,7 +62,8 @@ function showSecurityBugs(){
    const entry=candidateEntryPath(f);
    const probe=f.local_validation,observed=readableProbe(typeof probe==='string'?probe:[probe?.static,probe?.dynamic].filter(Boolean).join(' '));
    const probeDetail=observed?`<details><summary>Local source probe</summary><p>${esc(observed)}</p>${probe?.not_run?`<p><b>Not checked:</b> ${esc(probe.not_run)}</p>`:''}</details>`:'';
-   return ['<strong>'+esc(f._display_id||f.id||'Unnumbered')+'</strong> · '+esc(f.title)+'<small>'+esc(entry)+'</small>'+probeDetail+(runtime?.verdict_reason?'<small><b>Runtime verdict basis:</b> '+esc(runtime.verdict_reason)+'</small>':''),badge(runtime?runtime.status:'Source only',true)+'<small>'+esc(f.severity||'unknown')+' source rating</small>',esc(f.validation_step||f.next_test||f.next_validation||'Design a controlled regression test').replaceAll('/','/<wbr>')];
+   const severity=riskSeverityParts(f.severity);
+   return [riskMarker('source',f)+'<strong>'+esc(f._display_id||f.id||'Unnumbered')+'</strong> · '+esc(f.title)+(severity.note?'<small>'+esc(severity.note)+'</small>':'')+'<small>'+esc(entry)+'</small>'+probeDetail+(runtime?.verdict_reason?'<small><b>Runtime verdict basis:</b> '+esc(runtime.verdict_reason)+'</small>':''),badge(runtime?runtime.status:'Source only',true)+'<small>'+esc(severity.level)+' source rating</small>',esc(f.validation_step||f.next_test||f.next_validation||'Design a controlled regression test').replaceAll('/','/<wbr>')];
   });
   $('#content').insertAdjacentHTML('beforeend',panel('Source leads and runtime outcome',`<p class="sub">Source conditions are separate from deployed impact. Rejected means Breachloom did not validate impact on the approved deployment.</p>${table(['Candidate','Reported state','Next check'],rows)}`));
  }

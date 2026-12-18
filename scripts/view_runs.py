@@ -1,0 +1,547 @@
+"""Start, follow and stop Cyberplexity reviews for the local viewer.
+
+A run is the release binary with stdout and stderr redirected into the project
+folder, which is exactly what view_progress.Watch follows. No agent or other
+service is involved; Perplexity calls are made by the binary itself.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from view_progress import Watch
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = ROOT / "target/release/cyberplexity"
+CHECKOUTS = ROOT / ".cache/checkouts"
+MODES = {"offline": None, "online": "--online", "agent": "--agent", "full": "--full", "decider": "--decider"}
+RUN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+BRIEF_BYTES = 8 * 1024
+FULL, AGENT, API = ["full"], ["agent"], ["agent", "full"]
+LENSES = ["", "auth", "input", "state", "secrets", "business", "cross_service"]
+
+
+def _o(flag, kind, label, group, help="", **extra):
+    return {"flag": flag, "kind": kind, "label": label, "group": group, "help": help, **extra}
+
+
+def _n(flag, label, group, low, high, default=None, help="", **extra):
+    return _o(flag, "int", label, group, help, min=low, max=high, default=default, **extra)
+
+
+BIG = 1_000_000
+AUDIT, THREAT, RESEARCH = "Source audit", "Threat analysis", "Perplexity research"
+SECTIONS, EVIDENCE, OUTPUTS = "Specialist sections", "Imported evidence", "Extra outputs"
+HANDOFF, REWORK = "Breachloom handoff and results", "Rework a saved report"
+# One entry per CLI flag in src/cli.rs. `modes` and `needs` mirror its clap rules.
+OPTIONS = [
+    _o("project-description", "text", "Public project description", "", max=500, basic=True,
+       help="Sent to Perplexity to research comparable public products."),
+    _o("threat-analysis", "bool", "Threat analysis", "", basic=True, default=True,
+       help="Run the bundled Semgrep threat queries; Agent and Full modes add threat modeling."),
+    _n("audit-max-minutes", "Source-audit minutes", "", 0, BIG, 60, "0 means no time limit.", modes=FULL, basic=True),
+    _n("audit-max-waves", "Source-audit waves", "", 0, BIG, 6,
+       "0 continues until another budget or no progress.", modes=FULL, basic=True),
+
+    _o("audit-quick", "bool", "Skip the iterative source audit", AUDIT, modes=FULL),
+    _n("audit-areas-per-wave", "Source areas per wave", AUDIT, 1, BIG, 12, modes=FULL),
+    _n("audit-max-requests", "Perplexity request cap", AUDIT, 0, BIG, 0, "0 means no cap.", modes=FULL),
+    _o("audit-initial-lens", "choice", "Initial lens", AUDIT, "Later waves rotate through the others.",
+       choices=LENSES, modes=FULL),
+    _o("audit-validation", "choice", "Validation engine", AUDIT,
+       "auto and local run bounded project tests on this computer.",
+       choices=["auto", "none", "local", "sandbox", "breachloom"], default="auto", modes=FULL),
+    _n("audit-validation-seconds", "Validation seconds", AUDIT, 0, BIG, 180, modes=FULL),
+    _o("audit-github-repo", "text", "Sandbox repository (owner/name)", AUDIT, modes=FULL),
+    _o("audit-github-ref", "text", "Sandbox pinned commit", AUDIT, modes=FULL),
+    _o("audit-breachloom-project-id", "text", "Breachloom project ID", AUDIT,
+       "Authorized validation only.", modes=FULL),
+    _o("audit-breachloom-payload", "path", "Breachloom launch payload", AUDIT, modes=FULL),
+    _o("audit-breachloom-base-url", "text", "Breachloom API base URL", AUDIT, modes=FULL),
+
+    _o("agent-code-context", "bool", "Share bounded source excerpts and README text", THREAT,
+       modes=API, needs="threat-analysis"),
+    _o("agent-repository-tools", "bool", "Let the Agent read selected files with read-only tools", THREAT,
+       modes=API, needs="threat-analysis"),
+    _o("agent-threat-queries", "bool", "Agent query planning (compatibility flag)", THREAT,
+       modes=API, needs="threat-analysis"),
+    _o("agent-threat-synthesis", "bool", "Agent hypothesis synthesis (compatibility flag)", THREAT,
+       modes=API, needs="threat-analysis"),
+    _o("threat-query-plan", "path", "Reviewed Semgrep query plan", THREAT,
+       "Runs without a Perplexity call.", needs="threat-analysis"),
+    _o("threat-context-preview", "output", "Save the selected source excerpts for review", THREAT,
+       suffix=".threat-context.json"),
+
+    _n("search-batches", "Search requests", RESEARCH, 1, 8, 3, "Up to 20 results each."),
+    _n("context-limit", "Documentation pages", RESEARCH, 1, 10, modes=FULL),
+    _o("refresh-context", "bool", "Bypass documentation caches", RESEARCH, modes=FULL),
+    _o("embed-source", "bool", "Send raw source windows to Embeddings", RESEARCH, modes=FULL),
+    _o("github-connector", "bool", "Use the API Project's GitHub connector", RESEARCH,
+       "Needs the repository below.", modes=API),
+    _o("github-repo", "text", "Connector repository (owner/name)", RESEARCH, modes=API, needs="github-connector"),
+    _o("local-research", "path", "Local retrieval JSON", RESEARCH, "From scripts/local_sources.py query."),
+    _o("skills", "path", "Uploaded skill manifest", RESEARCH, "Replaces the bundled inline skills.", modes=API),
+    _o("perplexity-env-file", "path", "Perplexity .env file", RESEARCH,
+       "Overrides an inherited key for this run."),
+
+    _o("section", "multi", "Force sections", SECTIONS),
+    _o("skip-section", "multi", "Skip sections", SECTIONS),
+    _o("game", "list", "Games for economy coverage", SECTIONS),
+    _o("game-economy", "paths", "Game economics tables (JSON or YAML)", SECTIONS),
+    _o("public-economy-evidence", "path", "Reviewed public economics evidence", SECTIONS),
+
+    _o("semgrep", "paths", "Semgrep JSON or SARIF", EVIDENCE),
+    _o("codeql", "paths", "CodeQL SARIF", EVIDENCE),
+    _o("codeql-database", "path", "CodeQL database folder", EVIDENCE, "Needs query files.", dir=True),
+    _o("codeql-query", "paths", "CodeQL .ql or .qls files", EVIDENCE, "Needs a database."),
+    _o("snyk", "paths", "Snyk JSON or SARIF", EVIDENCE),
+    _o("npm-audit", "paths", "npm audit JSON", EVIDENCE),
+    _o("pnpm-audit", "paths", "pnpm audit JSON", EVIDENCE),
+    _o("cargo-audit", "paths", "cargo audit JSON", EVIDENCE),
+    _o("scanner-execution", "path", "Scanner execution receipts", EVIDENCE),
+    _o("clippy", "path", "Cargo Clippy JSON", EVIDENCE),
+    _o("ruff", "path", "Ruff JSON", EVIDENCE),
+    _o("cargo-metadata", "path", "Cargo metadata JSON", EVIDENCE),
+    _o("results", "path", "Test evidence JSON", EVIDENCE),
+    _o("history", "path", "Previous JSON export", EVIDENCE, "Carries review actions forward."),
+    _o("allow-license", "list", "Approved license expressions", EVIDENCE),
+    _o("include-extension", "list", "Extra source extensions", EVIDENCE),
+
+    _o("sbom", "output", "CycloneDX 1.6 inventory", OUTPUTS, suffix=".sbom.json"),
+    _o("dashboard", "output", "Standalone HTML report", OUTPUTS,
+       "Rendered from the finished report.", suffix=".html"),
+
+    _o("breachloom-context", "output", "Write partner context for Breachloom", HANDOFF,
+       suffix=".breachloom.json"),
+    _o("breachloom-scope", "text", "Scope version ID", HANDOFF, needs="breachloom-context"),
+    _o("breachloom-url", "text", "Authorized primary URL", HANDOFF, max=2048, needs="breachloom-context"),
+    _o("breachloom-credential-set-id", "list", "Credential set IDs", HANDOFF, needs="breachloom-context"),
+    _o("breachloom-results", "path", "Breachloom validation export", HANDOFF),
+
+    _o("threat-context-from-report", "report", "Re-select threat source excerpts", REWORK,
+       "Also tick the excerpt output under Threat analysis."),
+    _o("threat-synthesis-from-report", "report", "Refresh Agent threat hypotheses", REWORK, modes=AGENT),
+    _o("research-refresh-from-report", "report", "Refresh public write-up sources", REWORK),
+    _o("research-query", "list", "Focused Search queries", REWORK),
+    _o("source-trace-from-report", "report", "Trace attack hypotheses through source", REWORK, modes=AGENT),
+    _n("source-trace-idea-index", "Hypothesis index to trace", REWORK, 0, 19),
+    _o("economy-refresh-from-report", "report", "Recalculate game economics", REWORK),
+    _o("breachloom-from-report", "report", "Build Breachloom context from", REWORK),
+    _o("breachloom-results-from-report", "report", "Attach Breachloom results to", REWORK),
+    _o("dashboard-from-report", "report", "Render standalone HTML from", REWORK,
+       "Also tick Standalone HTML report."),
+]
+
+
+def has_key():
+    if os.environ.get("PERPLEXITY_API_KEY"):
+        return True
+    try:
+        return bool(re.search(r"^(?:export )?PERPLEXITY_API_KEY=\S", (ROOT / ".env").read_text(errors="replace"), re.M))
+    except OSError:
+        return False
+
+
+def schema():
+    ids = []
+    for path in sorted((ROOT / "skills").glob("*/section.json")):
+        try:
+            ids.append(str(json.loads(path.read_text())["id"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    semgrep = shutil.which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep") is not None
+    return {"modes": list(MODES), "binary": BINARY.is_file(), "key": has_key(), "semgrep": semgrep,
+            "options": [dict(o, choices=ids) if o["kind"] == "multi" else o for o in OPTIONS]}
+
+
+def convert(spec, raw, base, report_file):
+    """Turn one validated form value into argv items for its flag."""
+    flag, kind, label = "--" + spec["flag"], spec["kind"], spec["label"]
+    bad = ValueError(f"{label}: invalid value.")
+
+    def text(value, limit=None):
+        limit = limit or spec.get("max", 300)
+        if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+            raise bad
+        return value.strip()
+
+    def path(value):
+        found = Path(text(value, 2048)).expanduser()
+        kind_ok = found.is_dir() if spec.get("dir") else found.is_file()
+        if not found.is_absolute() or not kind_ok:
+            raise ValueError(f"{label}: use an absolute path to an existing {'folder' if spec.get('dir') else 'file'}.")
+        return str(found)
+
+    if kind in ("bool", "output"):
+        if not isinstance(raw, bool):
+            raise bad
+        return [] if not raw else [flag] if kind == "bool" else [f"{flag}={base}{spec['suffix']}"]
+    if kind == "int":
+        if isinstance(raw, bool) or not isinstance(raw, int) or not spec["min"] <= raw <= spec["max"]:
+            raise ValueError(f"{label}: enter a whole number from {spec['min']} to {spec['max']}.")
+        return [] if raw == spec.get("default") else [f"{flag}={raw}"]
+    if kind == "choice":
+        if raw not in spec["choices"]:
+            raise bad
+        return [] if raw == spec.get("default", "") else [f"{flag}={raw}"]
+    if kind == "report":
+        found = report_file(text(raw, 400))
+        if found is None:
+            raise ValueError(f"{label}: choose a saved report.")
+        return [f"{flag}={found}"]
+    if kind in ("text", "path"):
+        return [f"{flag}={path(raw) if kind == 'path' else text(raw)}"]
+    if not isinstance(raw, list) or len(raw) > 50:
+        raise bad
+    if kind == "multi" and set(raw) - set(spec["choices"]):
+        raise bad
+    return [f"{flag}={path(item) if kind == 'paths' else text(item)}" for item in raw]
+
+
+def arguments(mode, values, base, report_file, options):
+    if not isinstance(values, dict):
+        raise ValueError("Options must be an object.")
+    known = {spec["flag"]: spec for spec in options}
+    if set(values) - set(known):
+        raise ValueError("Unknown option: " + ", ".join(sorted(map(str, set(values) - set(known)))))
+    argv = []
+    for flag, spec in known.items():
+        if flag not in values:
+            continue
+        part = convert(spec, values[flag], base, report_file)
+        if part and mode not in spec.get("modes", MODES):
+            raise ValueError(f"{spec['label']} needs {' or '.join(spec['modes'])} mode.")
+        argv += part
+    return argv
+
+
+def checkout(project, update):
+    """Return the local source folder, cloning a URL project into the ignored cache."""
+    source = project["repository"]
+    if source.startswith(("/", "~/")):
+        folder = Path(source).expanduser()
+        if not folder.is_dir():
+            raise ValueError("The project's local folder no longer exists.")
+        return folder
+    folder = CHECKOUTS / project["name"]
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -oBatchMode=yes")
+    if (folder / ".git").is_dir():
+        if not update:
+            return folder
+        command = ["git", "-C", str(folder), "pull", "--ff-only", "--quiet"]
+    else:
+        CHECKOUTS.mkdir(parents=True, exist_ok=True)
+        command = ["git", "clone", "--quiet", "--depth", "1", "--", source, str(folder)]
+    try:
+        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f"Could not fetch the repository: {error}") from error
+    if result.returncode:
+        raise ValueError("Could not fetch the repository: " + (result.stderr.strip()[-400:] or "git failed"))
+    return folder
+
+
+def write_record(path, record):
+    temporary = path.with_suffix(".run.tmp")
+    temporary.write_text(json.dumps(record))
+    temporary.replace(path)
+
+
+def log_tail(path, size=4000):
+    try:
+        with path.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - size))
+            return stream.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+class Pending:
+    """Stands in for Watch while the scanner step runs, before the binary exists."""
+    pid = None
+
+    def __init__(self, output, root):
+        self.output, self.log = output, output.with_suffix(".stderr.txt")
+        self.key = output.relative_to(root.resolve()).as_posix()
+        self.start = time.time()
+
+    def snapshot(self):
+        return None
+
+    def progress(self):
+        return dict(status="running", last_stage="", last_model=None, reported_usd=0.0, unpriced_requests=0,
+                    elapsed=int(time.time() - self.start), tools=["Dependency and code scanners"],
+                    updated=int(self.log.stat().st_mtime), snapshot=None, events=0, passes=0, errors=0,
+                    wave=0, total=0, done=0, failed=0)
+
+
+class Run:
+    """One review: an optional scanner step, the binary, then optional rendering."""
+
+    def __init__(self, record, path, watch, plan=None):
+        self.record, self.path, self.watch, self.plan = record, path, watch, plan
+        self.process = None
+        self.stopping = self.ended = False
+
+    def alive(self):
+        if self.plan:
+            return not self.ended
+        try:
+            self.watch.elapsed()
+            return self.watch.output.stat().st_ino == self.watch.identity
+        except subprocess.TimeoutExpired:
+            return True
+        except (subprocess.CalledProcessError, ValueError, OSError):
+            return False
+
+    def spawn(self, command, stdout, log, env=None):
+        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=log,
+                                        cwd=ROOT, env=env, start_new_session=True)
+        if self.stopping:  # a stop request raced the start
+            self.signal()
+        return self.process
+
+    def work(self):
+        """Run every step of a launched review; always ends by closing the record."""
+        plan, output, code, receipts = self.plan, self.watch.output, None, None
+        try:
+            command = list(plan["command"])
+            if plan["scan"] and not self.stopping:
+                with self.watch.log.open("ab") as log:
+                    self.spawn(plan["scan"], subprocess.DEVNULL, log, plan["scan_env"]).wait()
+                try:
+                    found = json.loads((plan["scans"] / "scan.json").read_text())
+                    command += found["args"]
+                    receipts = found["scanner_execution"]
+                except (OSError, ValueError, KeyError):
+                    with self.watch.log.open("ab") as log:
+                        log.write(b"[scanners] step did not finish; continuing without its results\n")
+            if not self.stopping:
+                with output.open("wb") as out, self.watch.log.open("ab") as log:
+                    self.spawn(command, out, log)
+                self.record.update(pid=self.process.pid, command=["cyberplexity", *command[1:]])
+                write_record(self.path, self.record)
+                self.watch = Watch(self.process.pid, plan["reports"], output)
+                code = self.process.wait()
+            written = output.stat().st_size > 0
+            snapshot = self.watch.snapshot()
+            if not written and snapshot and snapshot != output:
+                # Keep the last campaign checkpoint, which otherwise lives in a temp folder.
+                shutil.copyfile(snapshot, output.with_name(output.stem + "-partial.json"))
+            if written and not self.stopping:
+                if receipts:
+                    attach_receipts(output, receipts)
+                with self.watch.log.open("ab") as log:
+                    for extra in plan["after"]:
+                        subprocess.run(extra, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=log, cwd=ROOT, timeout=300)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            written = False
+        self.close(code, written)
+
+    def follow(self):
+        """Wait for a review that an earlier viewer process started."""
+        while self.alive():
+            time.sleep(1)
+        try:
+            written = self.watch.output.stat().st_size > 0
+        except OSError:
+            written = False
+        self.close(None, written)
+
+    def close(self, code, written):
+        self.record.update(exit=code, ended=int(time.time()),
+                           status="stopped" if self.stopping else "finished" if written or code == 0 else "failed")
+        self.ended = True
+        try:
+            write_record(self.path, self.record)
+        except OSError:
+            pass
+
+    def signal(self):
+        pid = self.process.pid if self.process else self.watch.pid
+        try:
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    def stop(self):
+        if not self.alive():
+            raise ValueError("That run is no longer active.")
+        self.stopping = True
+        if self.process or not self.plan:
+            self.signal()
+        return {"report": self.watch.key, "status": "stopping"}
+
+
+def attach_receipts(output, receipts):
+    """Record what the scanner step ran and skipped, as the remote runner does."""
+    report = json.loads(output.read_text(encoding="utf-8"))
+    if isinstance(report.get("security_review"), dict):
+        report["security_review"]["scanner_execution"] = receipts
+        pending = output.with_suffix(".json.tmp")
+        pending.write_text(json.dumps(report, separators=(",", ":")), encoding="utf-8")
+        pending.replace(output)
+
+
+RUNS: dict[str, Run] = {}
+LAUNCH = threading.Lock()
+
+
+def register(run):
+    RUNS[run.watch.key] = run
+    threading.Thread(target=run.work if run.plan else run.follow, daemon=True).start()
+
+
+def launch(data, reports, projects, report_file):
+    """Validate a run request, start the binary and return its report key."""
+    allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible"}
+    if not isinstance(data, dict) or set(data) - allowed:
+        raise ValueError("Unexpected run request.")
+    project = next((item for item in projects if item["name"] == data.get("project")), None)
+    if project is None:
+        raise ValueError("Create the project first.")
+    mode = data.get("mode", "offline")
+    if mode not in MODES:
+        raise ValueError("Choose a run mode.")
+    name = data.get("name") or f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}"
+    if not isinstance(name, str) or not RUN_NAME.fullmatch(name):
+        raise ValueError("Use a report name of up to 80 letters, numbers, underscores or hyphens.")
+    instructions = data.get("instructions") or ""
+    if not isinstance(instructions, str) or len(instructions.encode()) > BRIEF_BYTES or "\x00" in instructions:
+        raise ValueError("Additional instructions must be text of at most 8 KiB.")
+    if not BINARY.is_file():
+        raise ValueError("Build the harness first: cargo build --release")
+    folder = (reports / project["name"]).resolve()
+    output, record_path = folder / f"{name}.json", folder / f"{name}.run"
+    brief = folder / f"{name}.brief.txt"
+    options = schema()["options"]
+    argv = arguments(mode, data.get("options", {}), folder / name, report_file, options)
+    after = []
+    for item in [item for item in argv if item.startswith("--dashboard=")]:
+        # Rendering afterwards keeps campaign checkpoints in the private temp folder.
+        if not any(arg.startswith("--dashboard-from-report=") for arg in argv):
+            argv.remove(item)
+            after.append([str(BINARY), f"--dashboard-from-report={output}", item])
+    with LAUNCH:
+        if any(run.record["project"] == project["name"] and run.alive() for run in RUNS.values()):
+            raise ValueError("This project already has a review running.")
+        if output.exists() or record_path.exists():
+            raise FileExistsError(name)
+        source = checkout(project, data.get("update_checkout", True) is not False)
+        created = []
+        try:
+            if instructions.strip():
+                with brief.open("x", encoding="utf-8") as stream:
+                    stream.write(instructions)
+                created.append(brief)
+                argv.insert(0, f"--audit-brief={brief}")
+            command = [str(BINARY), str(source), *filter(None, [MODES[mode]]), *argv]
+            log = output.with_suffix(".stderr.txt")
+            for path in (output, log):
+                path.open("xb").close()
+                created.append(path)
+        except OSError:
+            for path in created:
+                path.unlink(missing_ok=True)
+            raise
+        scans = folder / f"{name}.scans"
+        scan = data.get("scan", True) is not False
+        env = dict(os.environ)
+        env.pop("CYBERPLEXITY_CODEQL_ELIGIBLE", None)
+        if data.get("codeql_eligible") is True:
+            env["CYBERPLEXITY_CODEQL_ELIGIBLE"] = "1"
+        plan = {"command": command, "after": after, "reports": reports, "scans": scans, "scan_env": env,
+                "scan": [sys.executable, str(ROOT / "scripts/view_scan.py"), str(source), str(scans)] if scan else None}
+        record = {"project": project["name"], "name": name, "mode": mode, "pid": 0,
+                  "started": int(time.time()), "status": "running", "exit": None,
+                  "command": ["cyberplexity", *command[1:]]}
+        write_record(record_path, record)
+        run = Run(record, record_path, Pending(output, reports), plan)
+        register(run)
+    return {"report": run.watch.key, "name": name, "project": project["name"]}
+
+
+def records(reports):
+    for path in reports.glob("*/*.run"):
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open("rb") as stream:
+                record = json.loads(stream.read(65536))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if (isinstance(record, dict) and record.get("project") == path.parent.name
+                and record.get("name") == path.stem and isinstance(record.get("pid"), int)):
+            yield path, record
+
+
+def restore(reports):
+    """Re-attach to reviews that outlived an earlier viewer process."""
+    for path, record in records(reports):
+        key = f"{record['project']}/{record['name']}.json"
+        if record.get("status") != "running" or key in RUNS:
+            continue
+        try:
+            if record["pid"] <= 0:
+                raise ValueError("The binary had not started")
+            watch = Watch(record["pid"], reports)
+            if watch.key != key:
+                raise ValueError("Another process owns this PID")
+            register(Run(record, path, watch))
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+            output = path.parent / f"{record['name']}.json"
+            try:
+                written = output.is_file() and output.stat().st_size > 0
+                write_record(path, dict(record, status="finished" if written else "failed"))
+            except OSError:
+                pass
+
+
+def list_runs(reports):
+    rows = []
+    for path, record in records(reports):
+        key = f"{record['project']}/{record['name']}.json"
+        live = RUNS.get(key)
+        row = {field: (live.record if live else record).get(field)
+               for field in ("project", "name", "mode", "started", "ended", "status", "exit")}
+        row.update(report=key, live=live is not None)
+        if row["status"] == "running" and not live:
+            row["status"] = "unknown"
+        if row["status"] == "failed":
+            row["log"] = log_tail(path.with_suffix(".stderr.txt"), 1500)
+        rows.append(row)
+    return sorted(rows, key=lambda row: -(row["started"] or 0))[:200]
+
+
+def progress(watch):
+    """Watch progress plus what only the launcher knows."""
+    result = watch.progress()
+    run = RUNS.get(watch.key)
+    result.update(log=log_tail(watch.log), stoppable=bool(run and run.alive()),
+                  run_status=run.record["status"] if run else None,
+                  command=run.record["command"] if run else None)
+    return result
+
+
+def settled(key):
+    return key in RUNS and RUNS[key].record["status"] == "finished"
+
+
+def stop(data):
+    run = RUNS.get(data.get("report")) if isinstance(data, dict) else None
+    if run is None:
+        raise ValueError("That run was not started from this viewer.")
+    return run.stop()

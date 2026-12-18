@@ -17,6 +17,20 @@ SPEC.loader.exec_module(viewer)
 
 
 class ViewerTest(unittest.TestCase):
+    def test_catalog_keeps_process_and_audit_states_distinct(self):
+        with tempfile.TemporaryDirectory() as temp:
+            reports = Path(temp)
+            folder = reports / "example"
+            folder.mkdir()
+            (folder / "review.json").write_text(json.dumps({
+                "schema_version": 8,
+                "security_review": {"perplexity_audit": {"state": "paused_time_budget_reached"}},
+            }))
+            with patch.object(viewer, "REPORTS", reports):
+                row = viewer.catalog()["reports"][0]
+            self.assertEqual(row["source_campaign_state"], "paused_time_budget_reached")
+            self.assertFalse(row["breachloom_attached"])
+
     def test_private_project_folders(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "reports"

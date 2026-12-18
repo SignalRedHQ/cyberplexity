@@ -85,6 +85,9 @@ pub struct Cli {
     /// Review objective shared with Perplexity planning and threat analysis (UTF-8, up to 8 KiB)
     #[arg(long, value_name = "FILE.txt")]
     pub audit_brief: Option<PathBuf>,
+    /// Public project role/description to share with Perplexity for peer research (up to 500 characters)
+    #[arg(long, value_name = "TEXT")]
+    pub project_description: Option<String>,
     /// Skip the iterative Perplexity source audit in full mode
     #[arg(long, requires = "full")]
     pub audit_quick: bool,

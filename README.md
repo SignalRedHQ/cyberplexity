@@ -40,6 +40,17 @@ Cyberplexity gives Breachloom a deeper white box starting point: architecture, r
 
 The core harness can run end to end with **your own `PERPLEXITY_API_KEY`**. A Breachloom key or SignalRed account is **not required** for source analysis and reporting. Scanner CLIs are optional inputs; missing tools and skipped scopes are recorded as gaps.
 
+From this repository root, copy the example and put your key in `.env`:
+
+```bash
+cp .env.example .env
+chmod 600 .env
+```
+
+Replace the `PERPLEXITY_API_KEY` placeholder in `.env`. The CLI loads this file when no Perplexity key is already set in the environment. Use `--perplexity-env-file /path/to/other.env` to select another file for a run. `.env` is ignored by Git.
+
+For optional Breachloom access, set `BREACHLOOM_API_URL` and either `BREACHLOOM_API_KEY` or `BREACHLOOM_TOKEN` in the same `.env` file. Its helper scripts read `.env` from the current working directory by default, or another file selected with `--env-file`.
+
 ```bash
 cargo build --release
 mkdir -p reports/example
@@ -49,6 +60,8 @@ python3 scripts/view_reports.py
 
 Open `http://127.0.0.1:8765/` and select a report. The viewer accepts schema 8 files under `reports/<project>/` ending in `.json` or `.json.gz` up to 64 MiB after decompression. To refresh an older standalone page from its saved data, run `python3 scripts/render_report_html.py --report reports/example/review.json --output reports/example/review.html`.
 
+To start reviews from the viewer instead, choose **New project**, enter a repository URL or local folder, then **Run review**. The form defaults to Full mode with threat analysis, takes optional additional instructions that are sent to Perplexity as the audit brief, and exposes every CLI option under **Advanced options**. Before the review it runs the dependency and code scanners available on this computer (npm, pnpm and cargo audits, Snyk with `SNYK_TOKEN`, CodeQL once you confirm use rights) and records anything skipped as a gap. The viewer then starts the same release binary, follows its progress, and can stop a run it started; no coding agent is involved. URL projects are cloned into `.cache/checkouts/`. Run files are saved beside the report in `reports/<project>/`.
+
 Review plan groups unsupported version changes under **Excluded advice** when the referenced package, manifest and action disagree or lack evidence. The check establishes package identity only. Verify the proposed version separately. **Export JSON** retains the original evidence, including excluded text.
 
 The command above is an offline baseline. For Perplexity research and iterative source-audit waves, set `PERPLEXITY_API_KEY` and run:
@@ -57,6 +70,8 @@ The command above is an offline baseline. For Perplexity research and iterative 
 ./target/release/cyberplexity /path/to/repository --full \
   > reports/example/full.json
 ```
+
+To research comparable public products, add `--project-description "<public project role>"`. This description is sent to Perplexity. Without it, planned searches stay grounded in observed technologies and named peer-product searches are not seeded. The harness rejects upgrade recommendations for packages absent from the reviewed manifests.
 
 Add `--threat-analysis` when Semgrep is installed to run the bundled threat queries and Agent threat-modeling stage. `--embed-source` enables source-window retrieval through Embeddings. See `--help` for budgets, scanner imports, and specialist overrides.
 

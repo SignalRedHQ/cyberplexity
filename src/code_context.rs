@@ -100,14 +100,11 @@ pub(crate) fn file_priority(file: &str) -> i32 {
         "auth",
         "access",
         "permission",
-        "gateway",
         "proxy",
         "identity",
         "credential",
         "secret",
         "tenant",
-        "workspace",
-        "agent",
         "outbound",
         "network",
         "webhook",
@@ -152,39 +149,6 @@ fn priority(point: &Value) -> i32 {
         }
 }
 
-fn feature_group(file: &str) -> &'static str {
-    let path = file.to_ascii_lowercase();
-    if path.contains("mcp") {
-        "mcp"
-    } else if ["llm", "proxy", "provider", "model"]
-        .iter()
-        .any(|term| path.contains(term))
-    {
-        "llm_gateway"
-    } else if [
-        "auth", "identity", "oauth", "saml", "sso", "session", "token",
-    ]
-    .iter()
-    .any(|term| path.contains(term))
-    {
-        "identity"
-    } else if ["workspace", "sandbox", "file"]
-        .iter()
-        .any(|term| path.contains(term))
-    {
-        "workspace"
-    } else if ["agent", "a2a"].iter().any(|term| path.contains(term)) {
-        "agent"
-    } else if ["admin", "setting", "config", "role", "permission"]
-        .iter()
-        .any(|term| path.contains(term))
-    {
-        "administration"
-    } else {
-        "other"
-    }
-}
-
 pub fn collect(root: &Path, model: &Value) -> Value {
     let mut selected = vec![];
     let mut ids = BTreeSet::new();
@@ -207,7 +171,7 @@ pub fn collect(root: &Path, model: &Value) -> Value {
                 .then_with(|| context_file(a).cmp(context_file(b)))
         });
         let mut accepted = 0usize;
-        let mut per_group = BTreeMap::<&str, usize>::new();
+        let mut per_group = BTreeMap::<String, usize>::new();
         'passes: for diverse_first in [true, false] {
             for point in &candidates {
                 if accepted >= limit || selected.len() >= MAX_WINDOWS {
@@ -223,8 +187,8 @@ pub fn collect(root: &Path, model: &Value) -> Value {
                     omitted += 1;
                     continue;
                 }
-                let group = feature_group(file);
-                if diverse_first && per_group.get(group).is_some_and(|count| *count >= 2) {
+                let group = crate::selection::group_key(file);
+                if diverse_first && per_group.get(&group).is_some_and(|count| *count >= 2) {
                     continue;
                 }
                 let Some(window) = excerpt(root, point) else {

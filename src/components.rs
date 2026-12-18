@@ -3,6 +3,12 @@ use std::{fs, path::Path};
 
 pub fn read(path: &Path, root: &Path) -> Result<Option<Value>, String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let requirements_dir = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        == Some("requirements")
+        && name.ends_with(".txt");
     if !matches!(
         name,
         "Cargo.toml"
@@ -12,7 +18,8 @@ pub fn read(path: &Path, root: &Path) -> Result<Option<Value>, String> {
             | "pyproject.toml"
             | "requirements.txt"
             | "go.mod"
-    ) {
+    ) && !requirements_dir
+    {
         return Ok(None);
     }
     let relative = path
@@ -124,6 +131,11 @@ pub fn read(path: &Path, root: &Path) -> Result<Option<Value>, String> {
                 }
             }
         }
+        _ if requirements_dir => {
+            for line in raw.lines() {
+                requirement(line, &mut add)
+            }
+        }
         _ => {}
     }
     Ok(Some(json!({"manifest":relative,"components":library})))
@@ -167,4 +179,52 @@ pub fn public_summary(stack: &Value) -> Value {
         }
     }
     json!({"stack_hints":stack["stack_hints"],"source_files":stack["source_files"],"languages":stack["languages"],"selected_components":selected})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_requirements_beside_dynamic_pyproject() {
+        let root = std::env::temp_dir().join(format!(
+            "cyberplexity-dynamic-requirements-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("requirements")).unwrap();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = 'example'\ndynamic = ['dependencies']\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("requirements/common.txt"),
+            "fastapi>=0.100\nuvicorn==0.30\n-r optional.txt\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read(&root.join("pyproject.toml"), &root).unwrap().unwrap()["components"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let items = read(&root.join("requirements/common.txt"), &root)
+            .unwrap()
+            .unwrap();
+        let names = items["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["name"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["fastapi", "uvicorn"]);
+        let (inventory, _) = crate::inventory::inventory(&root, &[]).unwrap();
+        assert!(inventory["stack_hints"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("fastapi")));
+        fs::remove_dir_all(root).unwrap();
+    }
 }

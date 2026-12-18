@@ -217,13 +217,13 @@ pub fn references(data: &Value) -> Result<Vec<Value>, String> {
 
 const TOPICS: [&str; 8] = [
     "security trust boundary validation guidance",
-    "dependency vulnerability advisory verification guidance",
-    "unit and regression testing documentation",
-    "structured logging guidance",
-    "continuous integration quality gates",
-    "application error handling documentation",
-    "release engineering checklist",
-    "code formatting conventions",
+    "dependency vulnerability affected versions official advisory",
+    "untrusted input deserialization resource exhaustion advisory",
+    "authentication authorization bypass disclosed case",
+    "state transition race condition idempotency advisory",
+    "file and network input validation security guidance",
+    "secrets credentials privilege boundary advisory",
+    "safe regression and property testing security guidance",
 ];
 pub struct Research {
     pub queries: Vec<String>,
@@ -426,7 +426,7 @@ mod tests {
         let mut calls = 0;
         let run = collect_exact(
             &json!(["TypeScript"]),
-            vec!["GitHub issues LiteLLM SSRF".into()],
+            vec!["GitHub issues request forgery regression".into()],
             3,
             |request| {
                 calls += 1;
@@ -435,22 +435,25 @@ mod tests {
             },
         );
         assert_eq!(calls, 1);
-        assert_eq!(run.queries, vec!["GitHub issues LiteLLM SSRF"]);
+        assert_eq!(
+            run.queries,
+            vec!["GitHub issues request forgery regression"]
+        );
         assert_eq!(run.batches.len(), 1);
     }
     #[test]
     fn repo_qualified_history_search_keeps_only_that_repository() {
-        let q = "GitHub issues repo:BerriAI/litellm SSRF";
+        let q = "GitHub issues repo:ExampleOrg/gateway SSRF";
         let run = collect_exact(&json!([]), vec![q.into()], 1, |_| {
             json!({"results":[
-            {"url":"https://github.com/BerriAI/litellm/issues/123","title":"Matching issue"},
+            {"url":"https://github.com/ExampleOrg/gateway/issues/123","title":"Matching issue"},
             {"url":"https://github.com/other/thing/issues/7","title":"Other repository"},
-            {"url":"https://github.com/BerriAI/litellm/security/advisories/GHSA-aaaa-bbbb-cccc","title":"Advisory"}]})
+            {"url":"https://github.com/ExampleOrg/gateway/security/advisories/GHSA-aaaa-bbbb-cccc","title":"Advisory"}]})
         });
         assert_eq!(run.sources.len(), 1);
         assert_eq!(
             run.sources[0]["url"],
-            "https://github.com/BerriAI/litellm/issues/123"
+            "https://github.com/ExampleOrg/gateway/issues/123"
         );
     }
 }

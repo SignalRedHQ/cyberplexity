@@ -169,10 +169,7 @@ fn security_priority(file: &str, input: &str) -> i32 {
         ("/services/", 5),
         ("/middleware/", 6),
         ("/api/", 5),
-        ("mcp", 5),
         ("credential", 5),
-        ("workspace", 5),
-        ("agent", 3),
         ("key", 3),
         ("secret", 4),
     ] {

@@ -1,5 +1,6 @@
 """Read-only local viewer attachment to an existing report writer."""
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -28,10 +29,31 @@ def output_paths(pid):
     return dict(re.findall(r"^f([12])\nn(/[^\n]+)", result.stdout, re.M))
 
 
+def recorded_spend(baseline, events):
+    """Add reported campaign charges once to the pre-campaign baseline."""
+    billing = baseline.get("billing", {}) if isinstance(baseline, dict) else {}
+    base = billing.get("reported_usd", 0)
+    base = base if isinstance(base, (int, float)) and math.isfinite(base) and base >= 0 else 0
+    total = float(base)
+    unpriced = billing.get("unpriced_requests", 0)
+    unpriced = unpriced if isinstance(unpriced, int) and unpriced >= 0 else 0
+    for event in events:
+        usage = event.get("usage") or {}
+        cost = usage.get("cost") or {}
+        value = cost.get("total_cost") if isinstance(cost, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+            total += value
+        else:
+            unpriced += 1
+    return round(total, 6), unpriced
+
+
 class Watch:
-    def __init__(self, pid, root):
+    def __init__(self, pid, root, output=None):
+        """Attach to a writer by PID, or to OUTPUT when the viewer started that PID itself."""
         self.pid = pid
-        paths = output_paths(pid)
+        paths = ({"1": str(output), "2": str(output.with_suffix(".stderr.txt"))}
+                 if output else output_paths(pid))
         self.output = Path(paths["1"])
         relative = self.output.relative_to(root.resolve())
         if len(relative.parts) != 2 or self.output.suffix != ".json" or self.output.resolve() != self.output:
@@ -41,9 +63,15 @@ class Watch:
         if str(self.log) != paths.get("2") or self.log.is_symlink():
             raise ValueError("Expected a matching .stderr.txt log")
         self.identity = self.output.stat().st_ino
-        self.start = time.time() - self.elapsed()
+        try:
+            self.start, ended = time.time() - self.elapsed(), None
+        except (subprocess.CalledProcessError, ValueError):
+            if not output:
+                raise
+            self.start = ended = time.time()  # it exited before the first look
         self.baseline = self.report = self.state = None
-        self.finished = None
+        self.baseline_billing = {}
+        self.finished = ended
         self.discover()
 
     def elapsed(self):
@@ -66,6 +94,9 @@ class Watch:
                 continue
             self.baseline, self.report, self.state = [
                 folder / f"{prefix}-{suffix}.json" for suffix in ("baseline", "report", "state")]
+            if self.baseline.is_file() and not self.baseline.is_symlink():
+                with self.baseline.open("rb") as stream:
+                    self.baseline_billing = json.loads(stream.read(64*1024*1024))
             return
 
     def snapshot(self):
@@ -109,9 +140,11 @@ class Watch:
             log = stream.read().decode(errors="replace")
         areas = state.get("areas", [])
         events = state.get("api_events", [])
+        spend, unpriced = recorded_spend(self.baseline_billing, events)
         latest = events[-1] if events else {}
         stage = latest.get("stage", "").partition(":")[0]
         return dict(status=status, last_stage=stage, last_model=latest.get("model"),
+                    reported_usd=spend, unpriced_requests=unpriced,
                     elapsed=int((self.finished or now)-self.start),
                     tools=tools, updated=int(self.state.stat().st_mtime if state else self.log.stat().st_mtime),
                     snapshot=str(path.stat().st_mtime_ns) if path else None,

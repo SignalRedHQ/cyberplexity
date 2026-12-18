@@ -80,6 +80,28 @@ pub fn inventory_with_tables(
             continue;
         }
         if let Some(record) = components::read(e.path(), root)? {
+            for component in record["components"].as_array().into_iter().flatten() {
+                if let Some(name) = component["name"].as_str() {
+                    let lower = name.to_ascii_lowercase();
+                    if let Some(tag) = [
+                        "fastapi",
+                        "starlette",
+                        "uvicorn",
+                        "grpcio",
+                        "pytorch",
+                        "torch",
+                        "transformers",
+                        "django",
+                        "flask",
+                        "pytest",
+                    ]
+                    .into_iter()
+                    .find(|tag| *tag == lower)
+                    {
+                        labels.insert(tag);
+                    }
+                }
+            }
             manifests.push(record);
         }
         let name = e.file_name().to_string_lossy();

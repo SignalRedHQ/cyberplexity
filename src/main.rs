@@ -23,6 +23,7 @@ mod repo_tools;
 mod scanners;
 mod search;
 mod security_review;
+mod selection;
 use inventory::inventory;
 mod index;
 mod sections;
@@ -828,6 +829,15 @@ fn run() -> Result<u8, String> {
     api_specs::compare(&mut api_specs, &threat_model);
     let scanner_signals = scanners::signals(&scanner_report);
     let mut public_stack = components::public_summary(&stack);
+    if let Some(description) = cli.project_description.as_deref() {
+        if description.trim().is_empty()
+            || description.chars().count() > 500
+            || description.chars().any(char::is_control)
+        {
+            return Err("--project-description must be 1-500 printable characters".into());
+        }
+        public_stack["project_description"] = json!(description.trim());
+    }
     if let Some(brief_path) = cli.audit_brief.as_deref() {
         let bytes = fs::read(brief_path).map_err(|e| format!("Audit brief: {e}"))?;
         if bytes.len() > 8 * 1024 {
@@ -895,7 +905,14 @@ fn run() -> Result<u8, String> {
     let document_limit = cli.context_limit.unwrap_or(10);
     let (mut plan, checks) = api.prepare(&public_stack, &counts, &scanner_signals);
     if mode == "full" && api.active() {
-        api.document(&mut plan, &stack, document_limit, cli.refresh_context);
+        let mut context_stack = stack.clone();
+        context_stack["project_description"] = public_stack["project_description"].clone();
+        api.document(
+            &mut plan,
+            &context_stack,
+            document_limit,
+            cli.refresh_context,
+        );
     }
     let repository_investigation = if cli.agent_repository_tools {
         let mut inspector = repo_tools::Inspector::new(&root, &files, &api_specs)?;
@@ -1099,7 +1116,7 @@ fn run() -> Result<u8, String> {
     if !quality_summary.is_null() {
         plan["quality"] = quality_summary;
     }
-    let score = api.finish(&mut plan, &summary, &mut hits, &index);
+    let score = api.finish(&mut plan, &summary, &mut hits, &index, &stack);
     let mut decision = if hits.iter().any(|hit| hit["test_only"] != true)
         || counts["failed"] != 0
         || scanner_report["count"].as_u64().unwrap_or(0) > 0

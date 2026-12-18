@@ -89,18 +89,24 @@ function perplexityWorkflow(){
  }
  return `<div class="flow-page-intro"><p>Every number below comes from the saved report’s API events or evidence registry. A tool’s output is attributed to a finding only when the report records that link.</p></div>${perplexityOverview()}${panel('API usage by component',workflowUsage(f))}${workflowSources(f)}${workflowOutcomes(f)}`;
 }
+function riskSeverityParts(value){
+ const raw=String(value||'unknown').trim();
+ const match=/^(critical|high|medium|low|info)\b\s*(.*)$/i.exec(raw);
+ if(!match)return {level:'unknown',note:raw==='unknown'?'':raw};
+ return {level:match[1].toLowerCase(),note:match[2].replace(/^\((.*)\)$/,'$1').replace(/^[—–:-]\s*/,'').trim()};
+}
 function riskOverview(review){
  const validation=review.breachloom_validation||{},current=validation.findings||[],related=validation.related_project_findings||[];
  const verdictIds=new Set(current.flatMap(item=>[...(item.case_ids||[]),...(item.signal_ids||[])]));
- const rows=[...current.filter(item=>item.status==='confirmed').map(item=>({...item,_scope:'Confirmed · this assessment'})),
-  ...related.filter(item=>item.status==='confirmed').map(item=>({...item,_scope:'Confirmed · other same-host assessment'})),
-  ...current.filter(item=>item.status==='proposed').map(item=>({...item,_scope:'Proposed · this assessment'})),
-  ...auditRows(review,'source_supported_candidates').filter(item=>!verdictIds.has(item.id)).map(item=>({...item,_scope:'Source lead · runtime unverified'}))];
+ const rows=[...current.filter(item=>item.status==='confirmed').map(item=>({...item,_scope:'Confirmed · this assessment',_kind:'current'})),
+  ...related.filter(item=>item.status==='confirmed').map(item=>({...item,_scope:'Confirmed · other same-host assessment',_kind:'related'})),
+  ...current.filter(item=>item.status==='proposed').map(item=>({...item,_scope:'Proposed · this assessment',_kind:'current'})),
+  ...auditRows(review,'source_supported_candidates').filter(item=>!verdictIds.has(item.id)).map(item=>({...item,_scope:'Source lead · runtime unverified',_kind:'source'}))];
  const order={critical:0,high:1,medium:2,low:3,info:4};
- rows.sort((a,b)=>(order[a.severity]??5)-(order[b.severity]??5)||a._scope.localeCompare(b._scope));
+ rows.sort((a,b)=>(order[riskSeverityParts(a.severity).level]??5)-(order[riskSeverityParts(b.severity).level]??5)||a._scope.localeCompare(b._scope));
  if(!rows.length)return '';
  const visible=rows.slice(0,10);
- const list=visible.map(item=>`<a class="risk-row" href="#bugs"><span class="risk-sev ${esc(item.severity||'unknown')}">${esc(item.severity||'unknown')}</span><span class="risk-title">${esc(item.title||'Untitled finding')}</span><span class="risk-scope">${esc(item._scope)}</span></a>`).join('');
+ const list=visible.map(item=>{const severity=riskSeverityParts(item.severity);return `<a class="risk-row" href="${item.id?'#bugs/finding/'+item._kind+'/'+encodeURIComponent(item.id):'#bugs'}"><span class="risk-sev ${esc(severity.level)}">${esc(severity.level)}</span><span class="risk-title">${esc(item.title||'Untitled finding')}${severity.note?`<small class="risk-qualifier">${esc(severity.note)}</small>`:''}</span><span class="risk-scope">${esc(item._scope)}</span></a>`}).join('');
  const rejected=current.filter(item=>item.status==='rejected').length;
  return `<section class="risk-overview"><div class="row"><div><p class="flow-eyebrow">RISK REGISTER</p><h2>Vulnerabilities by risk</h2></div><a class="more" href="#bugs">All evidence →</a></div><p class="sub">Confirmed findings from other same-host assessments are labeled separately. Source leads and proposed verdicts remain unverified. ${rejected} rejected ${rejected===1?'lead':'leads'} excluded.</p><div class="risk-list">${list}</div>${rows.length>visible.length?`<p class="sub">Showing ${visible.length} of ${rows.length}; open Findings & hypotheses for the full registry.</p>`:''}</section>`;
 }

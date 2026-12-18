@@ -48,7 +48,7 @@ def evidence_priority(item, focus_ids, focus_files):
     score += 40 * (location.get("file") in focus_files)
     score += 30 * bool(item.get("scanner_leads")) + 25 * bool(item.get("flow_ids"))
     score += 12 * bool(item.get("sink_ids")) + 5 * bool(item.get("input_ids"))
-    score += 4 * any(term in path for term in ("auth", "admin", "proxy", "mcp", "a2a", "agent", "workspace", "credential"))
+    score += 4 * any(term in path for term in ("auth", "admin", "proxy", "credential", "permission", "secret"))
     return score
 
 
