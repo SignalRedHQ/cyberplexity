@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -27,44 +29,58 @@ def standard_script() -> bytes:
     return script.encode()
 
 
-def report_paths() -> list[Path]:
-    if not REPORTS.is_dir():
-        return []
-    return sorted((path for path in REPORTS.glob("*/*.json")
-                   if path.is_file() and not path.is_symlink()
-                   and path.resolve().is_relative_to(REPORTS.resolve())
-                   and path.stat().st_size <= MAX_REPORT_BYTES),
-                  key=lambda path: (path.parent.name.lower(), -path.stat().st_mtime, path.name))
-
-
-def catalog() -> dict:
-    rows = []
-    for path in report_paths():
-        try:
-            report = json.loads(path.read_bytes())
-            if report.get("schema_version") != 8:
-                continue
-            relative = path.relative_to(REPORTS)
-            rows.append({"project": relative.parts[0], "path": relative.as_posix(),
-                         "label": path.stem.replace("-", " ").replace("_", " "),
-                         "kind": "AWS audit" if report.get("report_kind") == "aws" else "Source review"})
-        except (OSError, ValueError, TypeError):
-            continue
-    return {"reports": rows}
+def is_report_path(path: Path) -> bool:
+    return (path.name.endswith((".json", ".json.gz"))
+            and not path.parent.is_symlink() and not path.is_symlink() and path.is_file())
 
 
 def report_file(raw: str) -> Path | None:
     parts = unquote(raw).split("/")
-    if len(parts) != 2 or any(part in ("", ".", "..") for part in parts):
+    if len(parts) != 2 or any(part in ("", ".", "..") or "\x00" in part for part in parts):
         return None
     path = REPORTS.joinpath(*parts)
-    if path.suffix != ".json" or path.is_symlink() or not path.is_file():
+    return path if is_report_path(path) else None
+
+
+
+def reject_nonfinite(value: str):
+    raise ValueError("Non-finite number in JSON")
+
+
+def read_report(path: Path, *, metadata_only=False) -> tuple[bytes, str] | None:
+    """Use the same acceptance rules for the catalog and direct downloads."""
+    try:
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rb") as stream:
+            payload = stream.read(MAX_REPORT_BYTES + 1)
+        if len(payload) > MAX_REPORT_BYTES:
+            return None
+        report = json.loads(payload.decode("utf-8-sig"), parse_constant=reject_nonfinite)
+        if not isinstance(report, dict) or report.get("schema_version") != 8:
+            return None
+        return (b"" if metadata_only else payload), "AWS audit" if report.get("report_kind") == "aws" else "Source review"
+    except (OSError, EOFError, ValueError, RecursionError, zlib.error):
         return None
-    if not path.resolve().is_relative_to(REPORTS.resolve()):
-        return None
-    if path.stat().st_size > MAX_REPORT_BYTES:
-        return None
-    return path
+
+
+def catalog() -> dict:
+    rows = []
+    for path in REPORTS.glob("*/*"):
+        relative = path.relative_to(REPORTS)
+        try:
+            if not is_report_path(path):
+                continue
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        result = read_report(path, metadata_only=True)
+        if result is None:
+            continue
+        label = path.name.removesuffix(".gz").removesuffix(".json")
+        rows.append((relative.parts[0].lower(), -modified, path.name, {
+            "project": relative.parts[0], "path": relative.as_posix(),
+            "label": label.replace("-", " ").replace("_", " "), "kind": result[1]}))
+    return {"reports": [row[-1] for row in sorted(rows, key=lambda row: row[:3])]}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -81,10 +97,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(json.dumps(catalog()).encode(), "application/json; charset=utf-8")
         elif route.startswith("/reports/"):
             path = report_file(route.removeprefix("/reports/"))
-            if path is None:
+            result = read_report(path) if path else None
+            if result is None:
                 self.send_error(404)
             else:
-                self.send_bytes(path.read_bytes(), "application/json; charset=utf-8")
+                self.send_bytes(result[0], "application/json; charset=utf-8")
         elif route == "/assets/app.js":
             self.send_bytes(standard_script(), "text/javascript; charset=utf-8")
         else:

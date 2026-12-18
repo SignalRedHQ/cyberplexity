@@ -47,7 +47,11 @@ mkdir -p reports/example
 python3 scripts/view_reports.py
 ```
 
-Open `http://127.0.0.1:8765/` and select a JSON report. The command above is an offline baseline. For Perplexity research and iterative source-audit waves, set `PERPLEXITY_API_KEY` and run:
+Open `http://127.0.0.1:8765/` and select a report. The viewer accepts schema 8 files under `reports/<project>/` ending in `.json` or `.json.gz` up to 64 MiB after decompression. To refresh an older standalone page from its saved data, run `python3 scripts/render_report_html.py --report reports/example/review.json --output reports/example/review.html`.
+
+Review plan groups unsupported version changes under **Excluded advice** when the referenced package, manifest and action disagree or lack evidence. The check establishes package identity only. Verify the proposed version separately. **Export JSON** retains the original evidence, including excluded text.
+
+The command above is an offline baseline. For Perplexity research and iterative source-audit waves, set `PERPLEXITY_API_KEY` and run:
 
 ```bash
 ./target/release/cyberplexity /path/to/repository --full \
