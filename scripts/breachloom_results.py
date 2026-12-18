@@ -48,29 +48,56 @@ def explicit_ids(attributes, plural, singular, known):
     return [value for value in values if value in known], [value for value in values if value not in known]
 
 
-def imported_finding_links(base, import_id, source_jsonl, audit_id, token, fetch):
+def import_rows(source):
+    """Parse the uploaded import source: a JSON array, one JSON object, or JSONL."""
+    try:
+        parsed = json.loads(source)
+    except ValueError:
+        parsed = [json.loads(line) for line in source.splitlines() if line.strip()]
+    rows = parsed if isinstance(parsed, list) else [parsed]
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError("finding import source rows must be JSON objects")
+    return rows
+
+
+def imported_finding_links(base, import_id, source_file, audit_id, token, fetch):
     """Resolve links through the applied import receipt, never by title similarity."""
-    source = source_jsonl.read_bytes()
+    source = source_file.read_bytes()
     receipt = fetch(base + f"/finding-imports/{uuid.UUID(import_id)}", token)
     if receipt.get("audit_run_id") != audit_id or receipt.get("status") != "applied":
         raise ValueError("finding import is not applied to the selected audit")
     if receipt.get("source_sha256") != hashlib.sha256(source).hexdigest():
-        raise ValueError("finding import source hash does not match the local JSONL")
-    lines = [json.loads(line) for line in source.splitlines() if line.strip()]
+        raise ValueError("finding import source hash does not match the local file")
+    rows = import_rows(source)
+    by_id = {}
+    for row in rows:
+        if isinstance(row.get("id"), str):
+            by_id.setdefault(row["id"], []).append(row)
     links = {}
     for candidate in receipt.get("candidates") or []:
         finding_id = candidate.get("finding_id")
-        source_key = candidate.get("source_key", "")
-        if not finding_id or not source_key.startswith("row-"):
+        source_key = candidate.get("source_key")
+        if not finding_id or not isinstance(source_key, str):
             continue
-        try:
-            row_number = int(source_key[4:])
-            source_row = lines[row_number - 1]
-        except (ValueError, IndexError):
-            raise ValueError("finding import contains an invalid row reference")
-        if row_number < 1:
-            raise ValueError("finding import contains an invalid row reference")
-        links[str(uuid.UUID(finding_id))] = source_row.get("attributes") or {}
+        if source_key.startswith("row-"):
+            try:
+                row_number = int(source_key[4:])
+            except ValueError:
+                raise ValueError("finding import contains an invalid row reference")
+            if not 1 <= row_number <= len(rows):
+                raise ValueError("finding import contains an invalid row reference")
+            source_row = rows[row_number - 1]
+        else:
+            # The receipt may key a candidate by the row's own exact ID.
+            matches = by_id.get(source_key, [])
+            if len(matches) != 1:
+                raise ValueError("finding import contains an invalid row reference")
+            source_row = matches[0]
+        attributes = source_row.get("attributes") or {}
+        if not attributes and isinstance(source_row.get("id"), str):
+            # Rows without attributes carry the Cyberplexity finding ID as their ID.
+            attributes = {"cyberplexity_signal_ids": [source_row["id"]]}
+        links[str(uuid.UUID(finding_id))] = attributes
     return links
 
 
@@ -105,6 +132,10 @@ def collect(base_url, project_id, audit_id, report, token, fetch=get_json,
     summaries = [row for row in project_summaries if row.get("audit_run_id") in (None, audit_id)]
     case_ids, signal_ids = known_ids(report)
     import_links = imported_finding_links(base, import_id, source_jsonl, audit_id, token, fetch) if import_id else {}
+    # The findings list can omit states such as duplicate. The applied receipt
+    # names every materialized finding, so add the ones the list left out.
+    listed = {row.get("id") for row in summaries}
+    summaries += [{"id": finding_id} for finding_id in import_links if finding_id not in listed]
     rows = []
     unknown = []
     for summary in summaries[:MAX_FINDINGS]:
