@@ -80,7 +80,7 @@ def run_config(name, tools, args, baseline, out):
         "--max-waves", str(args.waves), "--areas-per-wave", str(args.areas), "--passes-per-area", str(args.passes),
         "--max-tool-calls", str(args.tool_calls), "--max-minutes", str(args.minutes), "--validation", "none",
         "--max-stagnant-waves", "0", "--model", args.model, "--perplexity-tools", tools,
-        "--parallel-areas", str(1 if tools == "none" else args.parallel), "--tool-cache", str(out / "tool-cache")]
+        "--parallel-areas", str(1 if tools == "none" else args.parallel), "--tool-cache", str(args.tool_cache or out / "tool-cache")]
     for prefix in args.exclude_prefix:
         command += ["--exclude-prefix", prefix]
     if args.scout_model:
@@ -119,6 +119,7 @@ def main():
     parser.add_argument("--baseline", type=Path, help="Reuse an existing baseline report")
     parser.add_argument("--audit-brief", type=Path)
     parser.add_argument("--exclude-prefix", action="append", default=[])
+    parser.add_argument("--tool-cache", type=Path, help="Reuse an embedding index folder across runs")
     parser.add_argument("--model", default="anthropic/claude-sonnet-5-5")
     parser.add_argument("--scout-model")
     parser.add_argument("--waves", type=int, default=1)

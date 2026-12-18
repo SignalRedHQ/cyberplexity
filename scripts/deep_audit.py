@@ -316,10 +316,10 @@ def source_paths(root, exclude=()):
     """Supported source files under ROOT, minus EXCLUDE path prefixes."""
     found = []
     exclude = tuple(prefix.strip("/") for prefix in exclude if prefix.strip("/"))
-    names = {prefix for prefix in exclude if "/" not in prefix}  # a bare name matches at any depth
+    anywhere = {prefix for prefix in exclude if "/" not in prefix}  # a bare name matches at any depth
     for base, dirs, names in os.walk(root, followlinks=False):
         relative = Path(base).relative_to(root).as_posix()
-        dirs[:] = [d for d in dirs if d not in SKIP and d not in names and not (Path(base) / d).is_symlink()
+        dirs[:] = [d for d in dirs if d not in SKIP and d not in anywhere and not (Path(base) / d).is_symlink()
             and not any((d if relative == "." else f"{relative}/{d}") == prefix for prefix in exclude)]
         for name in names:
             file = Path(base) / name

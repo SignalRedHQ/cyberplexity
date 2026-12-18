@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -61,11 +62,12 @@ DOC_SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv"
 MAX_DOC_CHUNKS = 6000
 BY_DESIGN_ABOVE = 0.9
 MODEL_QUESTIONS = ("security model, threat model and trust assumptions of this project",
-    "who is trusted: operators, administrators, API clients, tenants, model files, plugins and peers",
+    "who is trusted: operators, administrators, API clients, tenants, plugins, peers and loaded files",
     "authentication, API keys and exposing the server to untrusted networks or users",
     "known security limitations, non-goals and what is not considered a vulnerability",
     "isolation between users, tenants or requests; what is and is not guaranteed",
-    "running untrusted code, models, templates or remote content: documented risks")
+    "running untrusted code, plugins, templates, data files or remote content: documented risks")
+RESEARCH_LIMIT = 300  # distinct public research requests in one campaign
 SCREEN_BELOW = 0.12
 DUPLICATE_ABOVE = 0.93
 DEEP_ROUTE = ("The area handles authentication, authorization, sessions or tenant boundaries, money, "
@@ -97,6 +99,13 @@ RULES = ("You are performing a real source security audit, not a generic vulnera
     "power, is not a candidate: record it under gaps as 'by design' with the document path. "
     "Code given to you under 'Relevant code' is already read: do not read it again. "
     "Return the required JSON, with at most three high-value candidates and concise lists.")
+
+
+def inside(path, prefix):
+    """True when PATH is PREFIX itself or lies under it as a directory."""
+    return not prefix or path == prefix or path.startswith(prefix.rstrip("/") + "/")
+
+
 def _tool(name, description, properties):
     return {"type": "function", "name": name, "description": description, "strict": True,
         "parameters": {"type": "object", "properties": properties, "required": list(properties),
@@ -106,7 +115,7 @@ def _tool(name, description, properties):
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
 TOOL_SCHEMAS = {
     "embeddings": _tool("find_related_code", "Semantic search over the whole project. Describe behavior, for example "
-        "'where is ownership of an order checked'. Returns the best matching numbered source, quotable as read, plus "
+        "'where a caller's access to a record is checked'. Returns the best matching numbered source, quotable as read, plus "
         "pointers to further ranges. Empty prefix searches everywhere. Read-only.",
         {"question": STRING, "prefix": STRING}),
     "semgrep": _tool("run_semgrep_pattern", "Run one Semgrep pattern locally to list every match of a code shape, for "
@@ -159,6 +168,7 @@ class Toolkit:
         self.deadline = deadline
         self.events, self.errors = [], []
         self.lock = threading.Lock()
+        self.setup = threading.RLock()  # one-time, campaign-wide derivations
         self.chunks, self.vectors, self.queries, self.searches, self.plans = [], None, {}, {}, {}
         self.doc_chunks, self.doc_vectors, self.security_model, self.known = [], None, "", []
         self.dependencies = None
@@ -244,7 +254,7 @@ class Toolkit:
         norm = sum(value * value for value in values) ** 0.5 or 1.0
         return [value / norm for value in values]
 
-    def windows(self, paths, lines_per_chunk, step, limit):
+    def windows(self, paths, lines_per_chunk, step, limit, sample=True):
         chunks = []
         for path in paths:
             try:
@@ -258,8 +268,9 @@ class Toolkit:
                         "last": min(len(lines), first + lines_per_chunk), "text": f"{path}\n{body[:CHUNK_CHARS]}"})
                 if first + lines_per_chunk >= len(lines):
                     break
-        if len(chunks) > limit:  # sample evenly instead of dropping whole directories
-            chunks = [chunks[int(i * len(chunks) / limit)] for i in range(limit)]
+        if len(chunks) > limit:
+            # Code is sampled evenly so no directory is dropped; ranked input keeps its head.
+            chunks = [chunks[int(i * len(chunks) / limit)] for i in range(limit)] if sample else chunks[:limit]
         for chunk in chunks:
             chunk["hash"] = hashlib.sha256(chunk["text"].encode()).hexdigest()
         return chunks
@@ -276,7 +287,7 @@ class Toolkit:
         missing = list({chunk["hash"]: chunk for chunk in chunks if chunk["hash"] not in known}.values())
         batches, batch, size = [], [], 0
         for chunk in missing + [None]:
-            if chunk is None or len(batch) == 96 or size + len(chunk["text"]) > 240_000:
+            if chunk is None or len(batch) == 96 or size + len(chunk["text"]) > 150_000:
                 if batch:
                     batches.append(batch)
                 batch, size = [], 0
@@ -284,11 +295,22 @@ class Toolkit:
                 batch.append(chunk)
                 size += len(chunk["text"])
         def embed_batch(items):
-            return items, self.embed([item["text"] for item in items], "document", stage)
+            """Embed a batch; a rejected batch is halved until the text the service refuses is isolated and skipped."""
+            try:
+                return list(zip(items, self.embed([item["text"] for item in items], "document", stage)))
+            except RuntimeError as exc:
+                if "HTTP 400" not in str(exc):
+                    raise
+                if len(items) == 1:
+                    return []
+                middle = len(items) // 2
+                return embed_batch(items[:middle]) + embed_batch(items[middle:])
         with ThreadPoolExecutor(max_workers=4) as pool:
-            for items, vectors in pool.map(embed_batch, batches):
-                for item, vector in zip(items, vectors):
+            for pairs in pool.map(embed_batch, batches):
+                for item, vector in pairs:
                     known[item["hash"]] = vector
+        skipped = sum(chunk["hash"] not in known for chunk in chunks)
+        chunks[:] = [chunk for chunk in chunks if chunk["hash"] in known]
         if store and missing:
             store.parent.mkdir(parents=True, exist_ok=True)
             wanted = {chunk["hash"] for chunk in chunks}
@@ -299,7 +321,8 @@ class Toolkit:
             vectors = matrix / numpy.maximum(numpy.linalg.norm(matrix, axis=1, keepdims=True), 1.0)
         else:
             vectors = [self.decode(known[chunk["hash"]]) for chunk in chunks]
-        return vectors, {"chunks": len(chunks), "embedded_now": len(missing), "reused": len(chunks) - len(missing)}
+        return vectors, {"chunks": len(chunks), "embedded_now": len(missing) - skipped,
+            "reused": len(chunks) - len(missing) + skipped, "skipped": skipped}
 
     def build_index(self):
         chunks = self.windows(self.paths, CHUNK_LINES, CHUNK_STEP, MAX_CHUNKS)
@@ -317,12 +340,16 @@ class Toolkit:
                 and (d if relative == "." else f"{relative}/{d}") not in self.exclude and d not in self.exclude]
             for name in names:
                 file = Path(base) / name
-                if file.suffix.lower() in DOC_SUFFIXES and not file.is_symlink() and file.stat().st_size <= 400_000:
+                try:
+                    wanted = file.suffix.lower() in DOC_SUFFIXES and not file.is_symlink() and file.stat().st_size <= 400_000
+                except OSError:
+                    continue
+                if wanted:
                     found.append(file.relative_to(self.root).as_posix())
         def rank(path):
             lower = path.lower()
             return (0 if "security" in lower or "threat" in lower else 1 if "/" not in path else 2, lower)
-        chunks = self.windows(sorted(found, key=rank), 45, 38, MAX_DOC_CHUNKS)
+        chunks = self.windows(sorted(found, key=rank), 45, 38, MAX_DOC_CHUNKS, sample=False)
         self.doc_vectors, self.doc_stats = self.vectorize(chunks, "docs", "embeddings:docs")
         self.doc_chunks = chunks
 
@@ -355,6 +382,10 @@ class Toolkit:
 
     def derive_security_model(self):
         """Summarize, once, what the project's own documentation says about trust and intended behavior."""
+        with self.setup:
+            return self._derive_security_model()
+
+    def _derive_security_model(self):
         if "docs" not in self.features or not self.doc_chunks or self.security_model:
             return self.security_model
         passages, seen = [], set()
@@ -403,9 +434,7 @@ class Toolkit:
         ranked, seen = [], set()
         for index in sorted(range(len(scores)), key=lambda i: -scores[i]):
             chunk = self.chunks[index]
-            if prefix and not chunk["path"].startswith(prefix):
-                continue
-            if outside and (chunk["path"] == outside or chunk["path"].startswith(outside.rstrip("/") + "/")):
+            if not inside(chunk["path"], prefix) or (outside and inside(chunk["path"], outside)):
                 continue
             if (chunk["path"], chunk["first"] // CHUNK_LINES) in seen:
                 continue
@@ -458,7 +487,7 @@ class Toolkit:
         """Titles other areas have already recorded, so this area does not spend effort restating them."""
         with self.lock:
             rows = list(self.known)
-        outside = [row for row in rows if not any(str(ref.get("path", "")).startswith(prefix.rstrip("/") + "/")
+        outside = [row for row in rows if not any(inside(str(ref.get("path", "")), prefix)
             for ref in row.get("references") or [])]
         return [f"{row.get('title')} ({(row.get('references') or [{}])[0].get('path')})" for row in outside[-limit:]]
 
@@ -546,7 +575,7 @@ class Toolkit:
         key = json.dumps([queries, sites])
         with self.lock:
             cached = self.searches.get(key)
-            if cached is None and len(self.searches) >= 40:
+            if cached is None and len(self.searches) >= RESEARCH_LIMIT:
                 return {"error": "research budget exhausted"}
         if cached is not None:
             return cached
@@ -596,10 +625,12 @@ class Toolkit:
         Search finds advisories for a few dependencies at a time, Context reads the pages, Decisions
         judges whether the pinned version is affected, and Embeddings finds the code that uses it.
         """
-        with self.lock:
-            if self.dependencies is not None or not {"search", "decisions"} <= self.features:
-                return self.dependencies or []
-            self.dependencies = []
+        with self.setup:
+            if self.dependencies is None:
+                self.dependencies = self._dependency_leads() if {"search", "decisions"} <= self.features else []
+            return self.dependencies
+
+    def _dependency_leads(self):
         pinned, seen = [], set()
         for manifest in (self.report.get("inventory") or {}).get("manifests") or []:
             for component in manifest.get("components") or []:
@@ -638,8 +669,6 @@ class Toolkit:
                 leads.append(dict(dependency, affected_probability=round(affected, 3),
                     advisory={"url": mentions[0]["url"], "excerpt": mentions[0]["passage"][:500]},
                     possibly_used_at=[{"path": hit["path"], "first_line": hit["first_line"]} for hit in used]))
-        with self.lock:
-            self.dependencies = leads
         return leads
 
     def public_check(self, case):
@@ -693,7 +722,7 @@ class Toolkit:
             file = location.get("file") or ""
             dependency = next((item.get("dependency") for item in finding.get("evidence") or []
                 if isinstance(item, dict) and item.get("dependency")), None)
-            if prefix and not (file.startswith(prefix) or dependency):
+            if prefix and not ((file and inside(file, prefix)) or dependency):
                 continue
             leads.append({"title": str(finding.get("title") or "")[:160], "severity": finding.get("severity"),
                 "file": file or None, "line": location.get("line"),
@@ -716,6 +745,7 @@ class Toolkit:
         if not binary or not rules or not target.is_relative_to(self.root.resolve()) or not target.exists():
             return {"error": "semgrep unavailable, no valid pattern, or invalid prefix"}
         started = time.monotonic()
+        by_id = {rule["id"]: rule for rule in rules}
         with tempfile.TemporaryDirectory() as scratch:
             config = Path(scratch) / "rules.json"
             config.write_text(json.dumps({"rules": rules}))
@@ -734,9 +764,9 @@ class Toolkit:
                 relative = path.resolve().relative_to(self.root.resolve()).as_posix()
             except ValueError:
                 continue
-            rule = rules[int(str(row.get("check_id", "q0")).rsplit("q", 1)[-1])] if str(row.get("check_id", "")).rsplit("q", 1)[-1].isdigit() else rules[0]
+            number = re.search(r"q(\d+)$", str(row.get("check_id") or ""))
             matches.append({"path": relative, "line": (row.get("start") or {}).get("line"),
-                "purpose": rule["message"], "snippet": str((row.get("extra") or {}).get("lines") or "")[:200]})
+                "purpose": by_id.get(number.group(0) if number else "", rules[0])["message"], "snippet": str((row.get("extra") or {}).get("lines") or "")[:200]})
         with self.lock:
             self.events.append({"stage": "semgrep:" + stage, "endpoint": "local", "model": None, "status": 0,
                 "elapsed_ms": int((time.monotonic() - started) * 1000),
@@ -774,8 +804,7 @@ class Toolkit:
         return matches
 
     def pattern_leads(self, prefix, lens, limit=10):
-        inside = lambda path: path == prefix or path.startswith(prefix.rstrip("/") + "/")
-        return [match for match in self.plans.get(lens, []) if inside(match["path"])][:limit]
+        return [match for match in self.plans.get(lens, []) if inside(match["path"], prefix)][:limit]
 
     # ---- prioritization --------------------------------------------------
     def rerank(self, catalog, lens, languages=()):
@@ -793,14 +822,14 @@ class Toolkit:
         leads = self.scanner_leads("") if "research" in self.features else []
         cards = []
         for area in catalog:
-            inside = lambda path, prefix=area["prefix"]: path == prefix or path.startswith(prefix.rstrip("/") + "/")
-            area_hits = [hit for hit in hits if inside(hit["path"])]
-            mine = [match for match in patterns if inside(match["path"])]
+            prefix = area["prefix"]
+            area_hits = [hit for hit in hits if inside(hit["path"], prefix)]
+            mine = [match for match in patterns if inside(match["path"], prefix)]
             cards.append(dict(area, semantic_score=max((hit["score"] for hit in area_hits), default=0.0),
                 semantic_hits=len(area_hits), pattern_leads=len(mine),
                 pattern_purposes=sorted({match["purpose"] for match in mine})[:4],
-                dependency_leads=sum(inside(path) for path in advisories),
-                scanner_leads=sum(inside(lead["file"]) for lead in leads if lead.get("file"))))
+                dependency_leads=sum(inside(path, prefix) for path in advisories),
+                scanner_leads=sum(inside(lead["file"], prefix) for lead in leads if lead.get("file"))))
         for card in cards:
             card["priority_score"] = round(card["priority_score"] + 120 * card["semantic_score"]
                 + 6 * min(card["pattern_leads"], 8) + 12 * min(card["scanner_leads"], 5)
@@ -846,9 +875,8 @@ class Toolkit:
                     outside=prefix, limit=5, stage="embeddings:context")
             except (RuntimeError, ValueError) as exc:
                 self.disable("embeddings", exc)
-        inside = lambda path: path == prefix or path.startswith(prefix.rstrip("/") + "/")
         context["dependency_advisories"] = [lead for lead in self.dependency_leads()
-            if any(inside(site["path"]) for site in lead["possibly_used_at"])]
+            if any(inside(site["path"], prefix) for site in lead["possibly_used_at"])]
         if "semgrep" in self.features:
             context["pattern_matches"] = self.pattern_leads(prefix, lens)
         if "research" in self.features:

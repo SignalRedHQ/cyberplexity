@@ -66,6 +66,71 @@ class AuditEvidenceTests(unittest.TestCase):
             refs = deep_audit.grounded_refs(raw, inspector)
             self.assertEqual(len(refs), 2)
 
+    def test_large_areas_split_and_excluded_paths_are_left_out(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for folder, count in (("pkg/api", 30), ("pkg/core/engine", 45), ("pkg/core", 3), ("pkg/tests", 2), ("vendor_copy", 2)):
+                (root / folder).mkdir(parents=True, exist_ok=True)
+                for index in range(count):
+                    (root / folder / f"m{index}.py").write_text("x = 1\n")
+            paths = deep_audit.source_paths(root, ["tests", "vendor_copy"])
+            self.assertEqual(len(paths), 78)
+            areas, total = deep_audit.choose_areas(paths, "", {}, 100, [])
+            sizes = {area["prefix"]: area["file_count"] for area in areas}
+            self.assertEqual(sizes, {"pkg/api": 30, "pkg/core": 3, "pkg/core/engine": 45})
+            self.assertEqual(total, 3)
+            exact, _ = deep_audit.choose_areas(paths, "", {}, 1, ["pkg/core"])
+            self.assertEqual(exact[0]["prefix"], "pkg/core")
+
+    def test_design_intent_decides_a_challenged_candidate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "a.py").write_text("first = 1\nsecond = 2\nthird = 3\n")
+            verifier = deep_audit.Inspector(root, ["a.py"], 4)
+            verifier.call("read_project_code", {"path": "a.py", "start_line": 1, "line_count": 3})
+            refs = [{"path": "a.py", "line": 1, "quote": "first = 1", "role": "x"},
+                    {"path": "a.py", "line": 2, "quote": "second = 2", "role": "y"}]
+            outcomes = {}
+            for name, verdict in (
+                    ("supported", {"verdict": "supported", "design_intent": "not_documented"}),
+                    ("guarantee", {"verdict": "supported", "design_intent": "violates_documented_guarantee"}),
+                    ("intended", {"verdict": "rejected", "design_intent": "documented_as_intended"}),
+                    ("conflict", {"verdict": "supported", "design_intent": "outside_documented_security_model"}),
+                    ("rejected", {"verdict": "rejected"}), ("missing", {})):
+                output = {"source_supported_candidates": [], "unresolved_hypotheses": [], "rejected_candidates": []}
+                case = {"id": name, "triage": {"public_passages": [{"url": "u"}]}}
+                deep_audit.settle(case, dict(verdict, references=refs, reason="r"), verifier, output)
+                outcomes[name] = (case["state"], next(key for key, rows in output.items() if rows))
+                self.assertNotIn("public_passages", case["triage"])
+            self.assertEqual(outcomes, {
+                "supported": ("source_supported_candidate", "source_supported_candidates"),
+                "guarantee": ("source_supported_candidate", "source_supported_candidates"),
+                "intended": ("rejected_as_documented_design", "rejected_candidates"),
+                "conflict": ("design_intent_conflict", "unresolved_hypotheses"),
+                "rejected": ("rejected_by_source_challenge", "rejected_candidates"),
+                "missing": ("unresolved_after_challenge", "unresolved_hypotheses")})
+
+    def test_grouped_challenge_shares_cited_code_once(self):
+        class Kit:
+            features = {"docs", "embeddings"}
+            def doc_passages(self, question, limit, chars):
+                return [{"path": "SECURITY.md", "text": "admins are trusted"}]
+            def cited_code(self, case, inspector):
+                return [{"path": ref["path"], "cited_line": ref["line"], "code": "1: x"} for ref in case["references"]]
+        cases = [{"id": "P-1", "title": "A", "violating_condition": "a", "source_reads": {"big": 1}, "area": "x",
+                  "references": [{"path": "a.py", "line": 5}], "triage": {"public_passages": [{"url": "https://e.example"}]}},
+                 {"id": "P-2", "title": "B", "violating_condition": "b", "references": [{"path": "a.py", "line": 9}], "triage": {}}]
+        prompt, schema = deep_audit.challenge_request(cases, Kit(), None)
+        blocks = json.loads(prompt.split("Candidates:\n", 1)[1])
+        self.assertEqual([len(block["cited_code_already_read"]) for block in blocks], [1, 0])
+        self.assertNotIn("source_reads", blocks[0]["candidate"])
+        self.assertEqual(blocks[0]["public_pages_about_this_behavior"], [{"url": "https://e.example"}])
+        self.assertNotIn("public_pages_about_this_behavior", blocks[1])
+        verdict = schema["properties"]["verdicts"]["items"]
+        self.assertEqual(verdict["properties"]["id"]["enum"], ["P-1", "P-2"])
+        self.assertIn("design_intent", verdict["required"])
+        self.assertNotIn("design_intent", deep_audit.VERIFY_SCHEMA["properties"])
+
 
 if __name__ == "__main__":
     unittest.main()

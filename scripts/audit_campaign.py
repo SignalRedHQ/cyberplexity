@@ -406,7 +406,8 @@ def run(args):
                 exclude_prefix=getattr(args, "exclude_prefix", None),
                 audit_lens=lens, max_requests=max(1, remaining_requests) if args.max_requests else 0,
                 toolkit=toolkit, perplexity_tools="none",
-                known_candidates=list(state["source_supported_candidates"]) + list(state["unresolved_hypotheses"]))
+                known_candidates=[case for family in ("source_supported_candidates", "unresolved_hypotheses",
+                    "rejected_candidates") for case in state[family]])
             print(f"  [{position}/{len(chosen)}] {area['prefix']}", file=sys.stderr, flush=True)
             try:
                 return deep_audit.audit(options)
