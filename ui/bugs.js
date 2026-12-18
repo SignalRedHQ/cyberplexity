@@ -7,12 +7,38 @@ function focusRiskFinding(kind,encodedId){
  try{id=decodeURIComponent(encodedId)}catch{return}
  const marker=[...document.querySelectorAll('.risk-anchor')].find(node=>node.dataset.riskKind===kind&&node.dataset.riskId===id);
  if(!marker)return;
- const row=marker.closest('tr');
+ const row=marker.closest('.report-item');
  row?.classList.add('risk-target');
  row?.scrollIntoView({block:'center'});
+ if(row)openReader(row.querySelector('.inspect'));
 }
 
 
+function reportItem(kind,f,state,fields,extra=''){
+ const severity=riskSeverityParts(f.severity);
+ const title=f.title||f.statement||f.id||'Untitled';
+ const meta=[f._display_id||f.id,f.environment||f.scope].filter(Boolean).join(' · ');
+ const detail=[['Risk qualification',severity.note],...fields].filter(([,value])=>value).map(([label,value])=>readerField(label,markdown(value))).join('');
+ const tag=`<span class="risk-sev ${esc(severity.level)}">${esc(severity.level)}</span>`;
+ const status=`<span class="item-status" data-state="${esc(state)}">${esc(String(state||'Unverified').replaceAll('_',' '))}</span>`;
+ return `<div class="report-item">${riskMarker(kind,f)}<button class="inspect" aria-haspopup="dialog">${tag}<span class="item-title" data-title="${esc(title)}">${mdTitle(title)}</span>${status}<span aria-hidden="true">›</span></button><template><div class="reader-meta">${tag}${status}${esc(meta)}</div>${detail}${extra}</template></div>`;
+}
+function runtimeItems(review,related=false){
+ const v=review.breachloom_validation;
+ const rank={confirmed:0,proposed:1,duplicate:3,rejected:4};
+ const items=[...(related?v.related_project_findings:v.findings)];
+ return items.sort((a,b)=>(rank[a.status]??2)-(rank[b.status]??2)).map(f=>{
+  const manual=review.manual_runtime_review?.finding_id===f.id?review.manual_runtime_review:null;
+  return reportItem(related?'related':'current',f,f.status||'Unverified',[
+   ['Classification',manual?.classification||f.classification],['Observed behavior',f.description],
+   ['Verdict basis',f.verdict_reason],['Impact',f.impact],['Recommended fix',f.remediation],
+   ['Hosts',f.affected_hosts?.join(', ')],['Source references',[...(f.case_ids||[]),...(f.signal_ids||[])].join(', ')],
+   ['Manual source correlation',manual?.source_path],['Exposure limits',manual?.exposure_limit],['Link basis',manual?.link_basis?.replaceAll('_',' ')],
+   ['Assessment',[f.audit_id||v.audit_id,f.audit_status||v.audit_status].filter(Boolean).join(' · ')],
+   ['Evidence',related?'':[(f.proof_present?'Proof text recorded':'No proof in exported detail'),(f.evidence_count||0)+' inline evidence items',(f.retest_count||0)+' retests'].join(' · ')]
+  ]);
+ }).join('');
+}
 function showSecurityBugs(){
  const review=d.security_review,tm=review.threat_model||{},analysis=tm.agent_analysis||{};
  const ideas=analysis.attack_ideas||[],invariants=analysis.invariants||[],findings=review.findings||[];
@@ -37,22 +63,14 @@ function showSecurityBugs(){
   const loc=item.location;
   return esc(id)+' · '+esc(loc?loc.file+':'+loc.line:item.method+' '+item.path);
  };
- const headline=`<div class="fixStats"><div><strong>${fmt(validated)}</strong> this triage confirmed</div><div><strong>${fmt(related)}</strong> other assessments confirmed</div><div><strong>${fmt(rejected)}</strong> rejected on deployment</div><div><strong>${fmt(proposed)}</strong> awaiting validation</div><div><strong>${fmt(sourceFindings.length)}</strong> source candidates</div><div><strong>${fmt(scannerFindings.length)}</strong> scanner signals</div>${unresolved.length?`<div><strong>${fmt(unresolved.length)}</strong> unresolved source hypotheses</div>`:''}${ideas.length?`<div><strong>${fmt(ideas.length)}</strong> attack hypotheses</div>`:''}</div>`;
- const intro=review.breachloom_validation?`Breachloom reported ${validated} confirmed, ${rejected} rejected on the tested deployment, and ${proposed} awaiting validation in this ${review.breachloom_validation.audit_status} triage. ${related} confirmed findings belong to other same-host project assessments. Source code candidates and scanner signals remain separate from live proof.`:(review.executive_summary||analysis.summary||'');
- $('#content').insertAdjacentHTML('beforeend',headline+`<p class="note">${esc(intro)}</p>`);
- if(review.breachloom_validation?.findings?.length){
-  const rows=review.breachloom_validation.findings.map(f=>{
-   const classification=(review.manual_runtime_review?.finding_id===f.id&&review.manual_runtime_review.classification)||f.classification;
-   const correlation=review.manual_runtime_review?.finding_id===f.id?`<details><summary>Manual source correlation</summary><p>${esc(review.manual_runtime_review.source_path)}</p><p>${esc(review.manual_runtime_review.exposure_limit)}</p><small>${esc((review.manual_runtime_review.link_basis||'').replaceAll('_',' '))}</small></details>`:'';
-   const fix=f.remediation?`<details><summary>Recommended fix</summary><p>${esc(f.remediation)}</p></details>`:'';
-   return [riskMarker('current',f)+(classification?`<strong>${esc(classification)}</strong><br>`:'')+esc(f.title)+(f.verdict_reason?'<small><b>Validation:</b> '+esc(f.verdict_reason)+'</small>':'<small>'+esc(f.description||'No observation summary supplied')+'</small>')+correlation+fix,badge(f.status,true)+'<small>'+esc(f.severity||'unknown')+'</small>',esc(f.impact||'Impact not supplied')];
-  });
-  $('#content').insertAdjacentHTML('beforeend',panel('Runtime findings',`<p class="sub">Breachloom reported these states during its ${esc(review.breachloom_validation.audit_status)} audit. Open Security review for source IDs and evidence counts.</p>${table(['Observation','Reported state','Impact'],rows)}`));
- }
- if(related){
-  const rows=review.breachloom_validation.related_project_findings.map(f=>[riskMarker('related',f)+esc(f.title)+'<small>Assessment '+esc(f.audit_id)+' · '+esc(f.audit_status||'unknown')+'</small>',badge(f.severity||'unknown',true),esc(f.description||'Observation not supplied')+'<details><summary>Impact and remediation</summary><p>'+esc(f.impact||'Impact not supplied')+'</p><p>'+esc(f.remediation||'Remediation not supplied')+'</p></details>']);
-  $('#content').insertAdjacentHTML('beforeend',panel('Confirmed in other same-host assessments',`<p class="sub">These findings were reported in separate Breachloom assessments. Check each assessment outcome and evidence before remediation.</p>${table(['Finding','Severity','Observed behavior'],rows)}`));
- }
+ const stats=[[validated,'Confirmed'],[related,'Other assessments'],[proposed,'Pending'],[rejected,'Rejected'],
+  [sourceFindings.length,'Source leads'],[scannerFindings.length,'Signals'],[unresolved.length,'Unresolved'],[ideas.length,'Hypotheses']];
+ const headline=`<div class="finding-stats">${stats.filter(([n,label])=>n||label==='Confirmed').map(([n,label])=>`<div><strong>${fmt(n)}</strong>${label}</div>`).join('')}</div>`;
+ $('#content').insertAdjacentHTML('beforeend',headline);
+ if(review.breachloom_validation?.findings?.length)
+  $('#content').insertAdjacentHTML('beforeend',panel('Runtime findings',runtimeItems(review)));
+ if(related)
+  $('#content').insertAdjacentHTML('beforeend',panel('Confirmed in other same-host assessments',runtimeItems(review,true)));
  if(sourceFindings.length){
   const rank=f=>{const words=(String(f.severity||'').toLowerCase().split('(')[0].match(/critical|high|medium|low|info/g)||[]);return Math.min(...words.map(word=>({critical:0,high:1,medium:2,low:3,info:4})[word]),5);};
   const priorityIds=(review.next_actions||[]).map(action=>/^Validate ([A-Za-z0-9-]+):/.exec(action)?.[1]).filter(Boolean);
@@ -62,10 +80,12 @@ function showSecurityBugs(){
    const entry=candidateEntryPath(f);
    const probe=f.local_validation,observed=readableProbe(typeof probe==='string'?probe:[probe?.static,probe?.dynamic].filter(Boolean).join(' '));
    const probeDetail=observed?`<details><summary>Local source probe</summary><p>${esc(observed)}</p>${probe?.not_run?`<p><b>Not checked:</b> ${esc(probe.not_run)}</p>`:''}</details>`:'';
-   const severity=riskSeverityParts(f.severity);
-   return [riskMarker('source',f)+'<strong>'+esc(f._display_id||f.id||'Unnumbered')+'</strong> · '+esc(f.title)+(severity.note?'<small>'+esc(severity.note)+'</small>':'')+'<small>'+esc(entry)+'</small>'+probeDetail+(runtime?.verdict_reason?'<small><b>Runtime verdict basis:</b> '+esc(runtime.verdict_reason)+'</small>':''),badge(runtime?runtime.status:'Source only',true)+'<small>'+esc(severity.level)+' source rating</small>',esc(f.validation_step||f.next_test||f.next_validation||'Design a controlled regression test').replaceAll('/','/<wbr>')];
+   return reportItem('source',f,runtime?.status||'Source only',[
+    ['Source path',entry],['Description',f.description],['Impact',f.impact],
+    ['Runtime verdict basis',runtime?.verdict_reason],['Next check',f.validation_step||f.next_test||f.next_validation||'Design a controlled regression test'],
+    ['Remediation',f.remediation]],probeDetail);
   });
-  $('#content').insertAdjacentHTML('beforeend',panel('Source leads and runtime outcome',`<p class="sub">Source conditions are separate from deployed impact. Rejected means Breachloom did not validate impact on the approved deployment.</p>${table(['Candidate','Reported state','Next check'],rows)}`));
+  $('#content').insertAdjacentHTML('beforeend',panel('Source leads and runtime outcome','<p class="sub">Risk reflects the source rating. Status reflects deployment validation.</p>'+rows.join('')));
  }
  if(unresolved.length){
   const rows=unresolved.map(h=>[esc((h._display_id||h.id||'')+' · '+(h.title||h.statement||'')),esc(h.followup?.assessment||h.why_unresolved||h.reason||'Evidence incomplete'),esc(h.followup?.next_test||h.next_validation||h.next_check||h.next_test||'Trace and validate the source path')]);

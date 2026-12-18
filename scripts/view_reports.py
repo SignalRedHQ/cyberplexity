@@ -17,7 +17,7 @@ import view_runs
 ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "reports"
 MAX_REPORT_BYTES = 64 * 1024 * 1024
-APP_PARTS = {"/*TRACE*/": "trace.js", "/*BUGS*/": "bugs.js",
+APP_PARTS = {"/*MARKDOWN*/": "vendor/markdown-it.min.js", "/*TRACE*/": "trace.js", "/*BUGS*/": "bugs.js",
              "/*QUALITY*/": "quality.js", "/*ECONOMY*/": "economy.js",
              "/*CONTEXT*/": "context.js", "/*WORKFLOW*/": "workflow.js",
              "/*AWS*/": "aws_sections.js"}
