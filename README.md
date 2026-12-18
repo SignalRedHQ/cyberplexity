@@ -85,8 +85,9 @@ Full mode runs the source audit in waves, one security lens per wave. Each wave 
 4. **Rank.** Decisions scores every area for the likelihood of a finding from the semantic, pattern, scanner and dependency leads. Areas it rates very unlikely are skipped and listed in the report.
 5. **Audit.** Areas run in parallel. A cheaper scout model maps each area first, starting from the area's most relevant code, and the Orchestrator decides which areas get the main model for the second pass. The Agent can search code by meaning, run its own Semgrep pattern, jump to lines in a file, query the documentation, and research public sources with its own queries and sites (one batched Search, then Context).
 6. **Triage.** Each candidate is deduplicated (Embeddings, then Decisions for candidates citing the same code), looked up on the public web, and scored by Decisions: is the flaw shown by the quoted code, is it guarded, is it documented as intended, is it already public.
-7. **Challenge.** Surviving candidates of one area are challenged together by the main model, which must give a design-intent verdict with a document reference. Behavior documented as intended is rejected; code that breaks a documented guarantee is marked as such.
-8. **Combine.** The Orchestrator proposes attack chains from the supported candidates only.
+7. **Challenge.** Surviving candidates of one area are challenged together by the main model, which must try to disprove each one and give a design-intent verdict with a document reference. Behavior documented as intended is rejected; code that breaks a documented guarantee is marked as such.
+8. **Final review.** Every supported candidate gets one more independent pass whose only job is to disprove it. Before it, the harness finds code where the switch that enables the affected surface meets the control said to be missing (for example startup validation that refuses the combination, in any language) and puts it in front of the reviewer.
+9. **Combine.** The Orchestrator proposes attack chains from the supported candidates only.
 
 The report records spend per tool, what each contributed and the documented security model under `security_review.perplexity_audit`. Use `--audit-perplexity-tools` to turn stages off (`none` restores the plain Agent loop, `-search` drops one), `--audit-parallel-areas` for concurrency and `--audit-scout-model` to choose the scout.
 
@@ -97,7 +98,9 @@ The public lookup sends the project folder name and the candidate's one-line tit
 | Workflow | Seeded flaws found | Supported candidates | By-design or decoy reports | Spend | Wall time |
 | --- | --- | --- | --- | --- | --- |
 | Agent loop only (`none`) | 12 | 43 | 6 | $3.04 | 17 min |
-| All tools | 12 | 14 | 0 | $1.37 | 5 min |
+| All tools | 13 | 15 | 0 | $2.15 | 6 min |
+
+About a third of the all-tools spend is the final review; Embeddings, Decisions, Search, Context and the Orchestrator together cost under $0.30 of it.
 
 The whole workflow can also run inside [Perplexity Computer](docs/perplexity-computer.md) using the packaged Computer skill, or in Perplexity Agent Sandbox using a pinned checkout and the remote runner. Those routes can execute Semgrep, available npm/pnpm and Rust dependency audits, Snyk when configured, and CodeQL when its use is permitted. Each scanner gets a scope and execution receipt; unavailable tools do not count as completed scans.
 
