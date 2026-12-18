@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 
-ASSETS = {"/*STYLE*/": "style.css", "/*APP*/": "app.js", "/*TRACE*/": "trace.js",
+ASSETS = {"/*STYLE*/": "style.css", "/*APP*/": "app.js", "/*MARKDOWN*/": "vendor/markdown-it.min.js", "/*TRACE*/": "trace.js",
     "/*BUGS*/": "bugs.js", "/*QUALITY*/": "quality.js", "/*ECONOMY*/": "economy.js",
     "/*CONTEXT*/": "context.js", "/*WORKFLOW*/": "workflow.js",
     "/*AWS*/": "aws_sections.js"}

@@ -1,6 +1,38 @@
 'use strict';
 const $=s=>document.querySelector(s), d=JSON.parse($('#data').textContent);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/*MARKDOWN*/
+// Report text can contain arbitrary repository content. Keep HTML inert and
+// never fetch images or resolve relative links against the local viewer.
+const md=window.markdownit({html:false,breaks:true}).disable(['image','code']);
+md.validateLink=url=>/^https?:\/\//i.test(url);
+md.renderer.rules.link_open=(tokens,index,options,env,self)=>{
+ tokens[index].attrSet('target','_blank');
+ tokens[index].attrSet('rel','noopener noreferrer');
+ return self.renderToken(tokens,index,options);
+};
+const inlineMd=window.markdownit({html:false}).disable(['image','link','autolink']);
+const mdTitle=value=>inlineMd.renderInline(String(value??''));
+function markdown(value){
+ const text=String(value??'');
+ // A short code sample may have both fences on the same line.
+ const sample=/^\x60{3}([^\n\x60]+)\x60{3}$/.exec(text.trim());
+ return '<div class="report-md">'+(sample?'<pre><code>'+esc(sample[1])+'</code></pre>':md.render(text))+'</div>';
+}
+function formatReportText(container){
+ // Only format prose nodes. Leave existing links, controls and source code intact.
+ const nodes=container.querySelectorAll('.prose, .case-card p, .case-card h3, .case-rules li, .reader-field div, .reader-body p, .cell-value, .cell-value small, .cell-value p');
+ for(const el of nodes){
+  if(el.closest('.report-md, code, pre, a, .md-inline'))continue;
+  for(const node of [...el.childNodes]){
+   if(node.nodeType!==Node.TEXT_NODE||!/[\x60*_[~]|^\s*(?:#|>|-|\d+\.)\s/m.test(node.data))continue;
+   const block=el.childNodes.length===1&&el.matches('.prose,.reader-field>div,.cell-value');
+   const fragment=document.createElement('template');
+   fragment.innerHTML=block?markdown(node.data):'<span class="md-inline">'+mdTitle(node.data)+'</span>';
+   node.replaceWith(fragment.content);
+  }
+ }
+}
 const plainScannerMessage=v=>String(v??'').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1');
 const symbols={
 quality:'M3 6l2 2 3-4 M11 6h10 M3 13l2 2 3-4 M11 13h10 M3 20l2 2 3-4 M11 20h10',
@@ -222,8 +254,53 @@ const tableColumnRole=heading=>{
 const table=(heads,rows,className='')=>{
  if(!rows.length)return blank('No entries to display.');
  const roles=heads.map(tableColumnRole);
- return `<div class="table-scroll"><table${className?` class="${esc(className)}"`:''}><thead><tr>${heads.map((h,i)=>`<th class="col-${roles[i]}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((c,i)=>`<td class="col-${roles[i]||'detail'}" data-label="${esc(heads[i]||'Detail')}">${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+ const inspect=rows.some(row=>row.some(c=>String(c).length>95))&&!rows.some(row=>row.some(c=>String(c).includes('<button')));
+ const cell=(c,i)=>`<td class="col-${roles[i]||'detail'}" data-label="${esc(heads[i]||'Detail')}"><div class="cell-value">${c}</div></td>`;
+ return `<div class="table-scroll${inspect?' inspectable':''}"><table${className?` class="${esc(className)}"`:''}><thead><tr>${heads.map((h,i)=>`<th class="col-${roles[i]}">${esc(h)}</th>`).join('')}${inspect?'<th aria-label="Details"></th>':''}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(cell).join('')}${inspect?'<td class="inspect-action"><button class="inspect" aria-label="View row details">›</button></td>':''}</tr>`).join('')}</tbody></table></div>`;
 };
+const reader=document.createElement('dialog');
+reader.className='report-reader';
+reader.setAttribute('aria-labelledby','reader-title');
+document.body.append(reader);
+function openReader(button){
+ const row=button.closest('tr, .report-item');
+ const section=row.closest('.panel')?.querySelector('h2')?.textContent||'Report details';
+ const template=row.querySelector('template');
+ let body,title;
+ if(template){
+  title=row.querySelector('.item-title').dataset.title;
+  body=template.innerHTML;
+ }else{
+  const cells=[...row.querySelectorAll('td[data-label]')];
+  const first=cells[0].querySelector('.cell-value').cloneNode(true);
+  first.querySelectorAll('small,details').forEach(node=>node.remove());
+  title=first.textContent.trim();
+  const useTitle=title.length>0&&title.length<150&&!first.querySelector('a,.report-md,.md-inline')&&!cells[0].querySelector('small,details');
+  if(!useTitle)title=section;
+  body=cells.slice(useTitle?1:0).map(cell=>readerField(cell.dataset.label,cell.firstElementChild.innerHTML)).join('');
+ }
+ reader.innerHTML=`<header><span class="caps">${esc(title===section?'Report details':section)}</span><button autofocus aria-label="Close details">×</button></header><div class="reader-body"><h2 id="reader-title">${mdTitle(title)}</h2>${body}</div>`;
+ formatReportText(reader);
+ reader.querySelectorAll('details').forEach(el=>el.open=true);
+ reader.querySelector('button').onclick=()=>reader.close();
+ if(!reader.open)reader.showModal();
+ reader.scrollTop=0;
+}
+function readerField(label,html){
+ return html?`<section class="reader-field"><h3>${esc(label)}</h3><div>${html}</div></section>`:'';
+}
+reader.onclick=e=>{
+ if(e.target!==reader)return;
+ const r=reader.getBoundingClientRect();
+ if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)reader.close();
+};
+$('#content').addEventListener('click',event=>{
+ const row=event.target.closest('.inspectable>table>tbody>tr,.report-item');
+ if(!row||event.target.closest('a,summary,input,select,button:not(.inspect)'))return;
+ if(!event.target.closest('.inspect')&&window.getSelection()?.toString())return;
+ const button=row.querySelector('.inspect');
+ if(button){button.focus({preventScroll:true});openReader(button)}
+});
 function wave(){
  let paths='';
  for(let i=0;i<35;i++){
@@ -352,6 +429,7 @@ function list(title,rows,category,draw,onFilter,include=()=>true){
   const results=rows.filter(o=>include(o)&&(!v||category(o)===v)&&Object.values(o).join(' ').toLowerCase().includes(q));
   if(onFilter)onFilter(results);
   $('#list').innerHTML=draw(results.slice(0,limit));
+  formatReportText($('#list'));
   $('#counter').textContent=results.length+' of '+rows.length+' entries';
   $('#more').style.display=results.length>limit?'inline-flex':'none';
  }
@@ -369,6 +447,7 @@ function pagedTablePanel(name,intro,headers,items,row,tableClass=''){
   section.querySelector('.page-count').textContent=`Showing ${Math.min(limit,matches.length)} of ${matches.length} matching records (${items.length} total)`;
   const markup=table(headers,matches.slice(0,limit).map(row));
   section.querySelector('.page-results').innerHTML=tableClass?markup.replace('<table>','<table class="'+tableClass+'">'):markup;
+  formatReportText(section.querySelector('.page-results'));
   more.hidden=matches.length<=limit;
  }
  search.oninput=()=>{limit=40;render()};more.onclick=()=>{limit+=40;render()};render();
@@ -413,6 +492,7 @@ function plan(){
 /*WORKFLOW*/
 /*AWS*/
 function route(){
+ if(reader.open)reader.close();
  clearInterval(timer);timer=null;const [hash,step,kind,...findingParts]=location.hash.slice(1).split('/'); const key=Object.hasOwn(nav,hash)?hash:'overview';
  $('nav').innerHTML=Object.entries(nav).map(([k,v])=>`<a href="#${k}" ${k===key?'aria-current="page"':''}>${icon(k)}${v}</a>`).join('');
  $('#section').textContent=nav[key];document.title=nav[key]+' · '+d.project+' · Cyberplexity';
@@ -422,7 +502,7 @@ function route(){
  const requestLabel=recordedCalls?`${fmt(recordedCalls)} API calls recorded${apiEvents.length&&costsReported<apiEvents.length?' · cost partly unreported':''}`:'API calls not recorded';
  const hero=`<div class="hero">${key==='overview'&&!isAws?wave():''}${badge(isAws?'Read-only configuration audit':verdict,isAws||d.decision!=='no_flags_in_checked_evidence'||Boolean(audit))}<h1>${key==='overview'&&hasWorkflow?'Perplexity-Powered Security Workflow':key==='overview'?'Review overview':nav[key]}</h1><p>${esc(date)} &nbsp; · &nbsp; ${isAws?'AWS configuration review':mode+' review'} &nbsp; · &nbsp; ${isAws?esc(aws.findings.length)+' findings recorded':esc(requestLabel)}</p></div>`;
  $('#content').innerHTML=hero;
- if(isAws){$('#content').insertAdjacentHTML('beforeend',awsPage(key,step));window.scrollTo(0,0);return;}
+ if(isAws){$('#content').insertAdjacentHTML('beforeend',awsPage(key,step));formatReportText($('#content'));window.scrollTo(0,0);return;}
  if(['overview','plan','sources'].includes(key))$('#content').insertAdjacentHTML('beforeend',adviceNotice(key));
  if(key==='workflow')$('#content').insertAdjacentHTML('beforeend',perplexityWorkflow());
  if(key==='quality')showQuality();
@@ -511,15 +591,9 @@ function route(){
    const v=review.breachloom_validation;
    const limits=v.audit_limitations?.length?`<details><summary>${v.audit_limitations.length} audit limitations</summary><ul>${v.audit_limitations.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></details>`:'';
    const note=`<p>Breachloom audit ${esc(v.audit_id)} · ${esc(v.audit_status)}${v.audit_outcome?' · '+esc(v.audit_outcome.replaceAll('_',' ')):''} · ${esc(v.findings.length)} imported findings${v.partial?' · partial export':''}. Statuses are reported by Breachloom; source IDs are linked through exact finding attributes or the verified import receipt.</p>${limits}`;
-   const rows=v.findings.map(f=>[
-    esc(f.title)+'<small>'+esc(f.id)+'</small>'+(f.verdict_reason?'<small><b>Verdict basis:</b> '+esc(f.verdict_reason)+'</small>':f.description?'<small>'+esc(f.description)+'</small>':'')+(f.impact?'<small>Claimed impact: '+esc(f.impact)+'</small>':''),badge(f.status,true)+'<small>'+esc(f.severity||'unknown')+'</small>',
-    esc([...(f.case_ids||[]),...(f.signal_ids||[])].join(', ')||'unlinked'),
-    esc(f.proof_present?'Proof text recorded':'No proof in exported detail')+'<small>'+esc(f.evidence_count||0)+' inline evidence items · '+esc(f.retest_count||0)+' retests</small>'
-   ]);
-   $('#content').insertAdjacentHTML('beforeend',panel('Breachloom validation',note+table(['Finding','Reported state','Explicit source IDs','Evidence'],rows)));
+   $('#content').insertAdjacentHTML('beforeend',panel('Breachloom validation',note+runtimeItems(review)));
    if(v.related_project_findings?.length){
-    const relatedRows=v.related_project_findings.map(f=>[esc(f.title)+'<small>'+esc(f.audit_id)+' · assessment '+esc(f.audit_status||'unknown')+'</small>',badge(f.severity||'unknown',true),esc((f.affected_hosts||[]).join(', ')),esc(f.description||'No description supplied')]);
-    const relatedTable=table(['Finding','Severity','Hosts','Observed behavior'],relatedRows).replace('<table>','<table class="related-findings">');
+    const relatedTable=runtimeItems(review,true);
     $('#content').insertAdjacentHTML('beforeend',panel('Confirmed in other same-host assessments',`<p class="sub">These findings belong to other assessments in the same Breachloom project. Assessment outcome and evidence may differ; inspect each before remediation.</p>${relatedTable}`));
    }
   }
@@ -537,6 +611,7 @@ function route(){
  if(key==='inventory')list('Components',components,o=>o.kind,rows=>table(['Component','Version','Type'],rows.map(o=>[esc(o.name)+'<small>'+esc(o.manifest)+'</small>',esc(o.version)||'—',esc(o.kind)])));
  if(key==='sources'&&(r.context||r.targeted_refreshes?.length))$('#content').insertAdjacentHTML('beforeend',documentation());
  if(key==='sources')list('Sources',refs,o=>o.source_kind||(referenceURL(o.url)?.hostname||'Unavailable'),rows=>table(['Reference','Type','Domain','Batch'],rows.map(o=>[`${referenceLink(o.url,o.title||o.url)}`,esc((o.source_kind||'documentation').replaceAll('_',' ')),esc((referenceURL(o.url)?.hostname||'Unavailable')),o.batch])));
+ formatReportText($('#content'));
  window.scrollTo(0,0);
  if(key==='bugs'&&step==='finding')focusRiskFinding(kind,findingParts.join('/'));
 }

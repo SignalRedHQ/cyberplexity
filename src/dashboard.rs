@@ -17,6 +17,10 @@ pub fn render(data: &Value) -> String {
             ),
         )
         .replace("/*APP*/", include_str!("../ui/app.js"))
+        .replace(
+            "/*MARKDOWN*/",
+            include_str!("../ui/vendor/markdown-it.min.js"),
+        )
         .replace("/*TRACE*/", include_str!("../ui/trace.js"))
         .replace("/*BUGS*/", include_str!("../ui/bugs.js"))
         .replace("/*QUALITY*/", include_str!("../ui/quality.js"))

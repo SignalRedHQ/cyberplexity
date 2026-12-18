@@ -30,7 +30,10 @@ function awsWidgets(){
 }
 function awsFindingMarkup(finding,open=false){
  const resources=(finding.resources||[]).map(resource=>`<li class="aws-resource">${esc(resource)}</li>`).join('');
- return `<article class="aws-finding" id="${esc(finding.id)}"><div class="aws-finding-head"><div><div class="id">${esc(finding.id)} · ${esc(finding.environment||finding.scope||'scope not recorded')} · ${esc(String(finding.status||'unverified').replaceAll('_',' '))}</div><h2>${esc(finding.title)}</h2></div>${awsSeverity(finding.severity||'unknown')}</div><p><b>Observed:</b> ${esc(finding.observation||'No observation recorded.')}</p><p><b>Do next:</b> ${esc(finding.next_action||'Review this item.')}</p><p><b>Done when:</b> ${esc(finding.acceptance_test||'Validation criteria not recorded.')}</p><details ${open?'open':''}><summary>Resources, evidence and limits</summary><ul>${resources}</ul><p class="meta">Evidence: ${esc(finding.evidence_path||'not recorded')} · confidence ${esc(finding.confidence||'unknown')}</p><p class="meta">Limit: ${esc(finding.counterevidence_or_limit||'not recorded')}</p></details></article>`;
+ return reportItem('aws',finding,finding.status,[
+  ['Observed',finding.observation],['Do next',finding.next_action],['Done when',finding.acceptance_test],
+  ['Evidence',finding.evidence_path],['Confidence',finding.confidence],['Limits',finding.counterevidence_or_limit]
+ ],resources?readerField('Resources','<ul>'+resources+'</ul>'):'');
 }
 function awsFindings(selected){
  const rank={critical:0,high:1,medium:2,low:3};
@@ -44,7 +47,7 @@ function awsFindings(selected){
   counter.textContent=`Showing ${rows.length} of ${sorted.length} findings`;
  }
  input.addEventListener('input',update);select.addEventListener('change',update);update();
- if(selected){const target=document.getElementById(selected);if(target)requestAnimationFrame(()=>target.scrollIntoView({block:'start'}));}
+ if(selected){const target=[...list.querySelectorAll('.risk-anchor')].find(el=>el.dataset.riskId===selected);if(target)openReader(target.parentElement.querySelector('.inspect'));}
 }
 function awsBoundaries(){
  const rows=(aws.trust_boundaries||[]).map(edge=>[esc(edge.direction||''),esc(edge.path||''),esc(edge.decision||'')]);
