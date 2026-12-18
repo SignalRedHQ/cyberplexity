@@ -12,6 +12,7 @@
 <body>
 <aside>
 <div class="brand"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true"><path d="M18 2 34 11 18 20 2 11Z M2 18 18 27 34 18 M2 25 18 34 34 25 M18 2V20 M10 6.5 26 15.5 M26 6.5 10 15.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg>cyberplexity</div>
+<button id="new-project" class="primary-project">＋ New project</button>
 <div class="caps">Workspace</div>
 <nav aria-label="Review sections"></nav>
 <footer><span class="caps">Review scope</span><p id="scope"></p></footer>
@@ -19,9 +20,28 @@
 <div class="page">
 <header><div class="crumb"><span id="cube"></span><strong id="project"></strong><span class="slash">/</span><span id="section"></span></div>
 <div class="actions"><label class="viewer-picker-label" for="report-picker">Report</label><select id="report-picker" aria-label="Select report"></select><button id="theme" aria-label="Toggle color theme" title="Toggle color theme"></button><button id="save">Export JSON</button></div></header>
+<section id="monitor" hidden aria-label="Live progress">
+<div class="live-top"><strong id="live-status" role="status"></strong><span id="live-time"></span><button id="live-pause">Pause updates</button><button id="live-refresh">Refresh report</button></div>
+<div class="live-stats"><strong id="live-wave"></strong><span id="live-count"></span></div>
+<progress id="live-bar" aria-label="Current wave progress"></progress>
+<div class="live-stats"><span id="live-tools"></span><span id="live-events"></span></div>
+<small id="live-saved"></small>
+</section>
 <main id="content"><div class="hero"><h1>Reports</h1><p>Select a project report above.</p></div></main>
 </div>
 <script id="data" type="application/json"></script>
+<dialog id="project-dialog" aria-labelledby="project-title">
+<form id="project-form">
+<div class="row"><h2 id="project-title">New project</h2><button type="button" id="close-project" aria-label="Close">✕</button></div>
+<p>Organize saved reports on this computer. The repository is a reference only.</p>
+<label>Repository URL or local folder<input id="repo-source" required maxlength="2048" placeholder="https://example.org/team/repo.git or /path/to/repo" autofocus></label>
+<label>Project name<input id="folder-name" required maxlength="80" placeholder="my-project"></label>
+<small id="folder-preview"></small>
+<label>Report order<select id="report-order"><option value="newest">Newest first</option><option value="alphabetical">Alphabetical</option></select></label>
+<p id="project-error" role="alert"></p>
+<div class="actions"><button type="button" id="cancel-project">Cancel</button><button type="submit" class="primary-project">Create project</button></div>
+</form></dialog>
+<script src="/assets/projects.js"></script>
 <script src="/assets/boot.js"></script>
 </body>
 </html>

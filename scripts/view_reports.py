@@ -6,6 +6,7 @@ import argparse
 import gzip
 import json
 import zlib
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -83,7 +84,97 @@ def catalog() -> dict:
     return {"reports": [row[-1] for row in sorted(rows, key=lambda row: row[:3])]}
 
 
+PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+
+
+def project_record(data):
+    if not isinstance(data, dict) or set(data) - {"name", "repository", "order"}:
+        raise ValueError("Expected project name, repository and report order.")
+    name = data.get("name")
+    source = data.get("repository")
+    order = data.get("order", "newest")
+    if not isinstance(name, str) or not PROJECT_NAME.fullmatch(name) or name.endswith("."):
+        raise ValueError("Use a project name of up to 80 letters, numbers, dots, underscores or hyphens.")
+    if not isinstance(source, str) or not source or len(source) > 2048 or not source.isprintable():
+        raise ValueError("Enter a repository URL or local folder.")
+    if order not in ("newest", "alphabetical"):
+        raise ValueError("Choose a report order.")
+    if source.startswith(("/", "~/")):
+        local = Path(source).expanduser()
+        if not local.is_dir():
+            raise ValueError("Local folder does not exist.")
+        if local.resolve().is_relative_to(REPORTS.resolve()):
+            raise ValueError("Choose a source folder outside the reports directory.")
+    else:
+        url = urlsplit(source)
+        if (url.scheme not in ("https", "ssh") or not url.hostname or not url.path.strip("/")
+                or url.query or url.fragment or url.password is not None
+                or (url.username is not None and (url.scheme != "ssh" or url.username != "git"))
+                or any(c.isspace() for c in source)):
+            raise ValueError("Use a credential-free HTTPS or SSH URL, or an absolute local folder.")
+    return {"name": name, "repository": source, "order": order}
+
+
+def create_project(data):
+    project = project_record(data)
+    REPORTS.mkdir(mode=0o700, exist_ok=True)
+    directory = REPORTS / project["name"]
+    directory.mkdir(mode=0o700)
+    metadata = directory / ".project"
+    try:
+        with metadata.open("x", encoding="utf-8") as stream:
+            json.dump(project, stream)
+    except OSError:
+        metadata.unlink(missing_ok=True)
+        directory.rmdir()
+        raise
+    return project
+
+
+def projects():
+    result = []
+    for path in sorted(REPORTS.glob("*/.project")):
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open("rb") as stream:
+                record = json.loads(stream.read(16384))
+            if (isinstance(record, dict) and record.get("name") == path.parent.name
+                    and PROJECT_NAME.fullmatch(path.parent.name) and isinstance(record.get("repository"), str)):
+                result.append({key: record.get(key) for key in ("name", "repository", "order")})
+        except (ValueError, RecursionError, OSError):
+            continue
+    return result
+
+
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        host = self.headers.get("Host")
+        if (host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
+                or self.headers.get("Origin") != f"http://{host}"):
+            self.send_error(403)
+            return
+        if self.path != "/api/projects":
+            self.send_error(404)
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.send_error(415)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 16384:
+                self.send_error(413)
+                return
+            result = create_project(json.loads(self.rfile.read(length)))
+            code = 201
+        except FileExistsError:
+            code, result = 409, {"error": "Project already exists. Choose another name."}
+        except (ValueError, RecursionError) as error:
+            code, result = 400, {"error": str(error)}
+        except OSError:
+            code, result = 500, {"error": "Could not create the project folder."}
+        self.send_bytes(json.dumps(result).encode(), "application/json; charset=utf-8", code)
+
     def do_GET(self) -> None:
         allowed_hosts = {f"127.0.0.1:{self.server.server_port}",
                          f"localhost:{self.server.server_port}"}
@@ -91,12 +182,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         route = urlsplit(self.path).path
-        if route in ("/", "/index.html"):
+        watch = getattr(self.server, "watch", None)
+        if route == "/api/progress" and watch:
+            try:
+                progress = watch.progress()
+            except (ValueError, OSError):
+                self.send_error(503)
+                return
+            self.send_bytes(json.dumps(progress).encode(), "application/json; charset=utf-8")
+        elif route in ("/", "/index.html"):
             self.send_bytes((ROOT / "viewer/index.html").read_bytes(), "text/html; charset=utf-8")
         elif route == "/api/reports":
-            self.send_bytes(json.dumps(catalog()).encode(), "application/json; charset=utf-8")
+            data = catalog()
+            data["projects"] = projects()
+            if watch:
+                rows = [row for row in data["reports"] if row["path"] != watch.key]
+                data["reports"] = [{"project": watch.key.split("/")[0], "path": watch.key,
+                                    "label": watch.output.stem + " · monitor", "watch": True}, *rows]
+            self.send_bytes(json.dumps(data).encode(), "application/json; charset=utf-8")
         elif route.startswith("/reports/"):
-            path = report_file(route.removeprefix("/reports/"))
+            raw = route.removeprefix("/reports/")
+            path = watch.snapshot() if watch and unquote(raw) == watch.key else report_file(raw)
             result = read_report(path) if path else None
             if result is None:
                 self.send_error(404)
@@ -105,7 +211,8 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/assets/app.js":
             self.send_bytes(standard_script(), "text/javascript; charset=utf-8")
         else:
-            assets = {"/assets/boot.js": ("viewer/boot.js", "text/javascript"),
+            assets = {"/assets/projects.js": ("viewer/projects.js", "text/javascript"),
+                      "/assets/boot.js": ("viewer/boot.js", "text/javascript"),
                       "/assets/style.css": ("ui/style.css", "text/css"),
                       "/assets/aws.css": ("ui/aws_audit.css", "text/css"),
                       "/assets/viewer.css": ("viewer/viewer.css", "text/css")}
@@ -116,8 +223,8 @@ class Handler(BaseHTTPRequestHandler):
                 filename, content_type = asset
                 self.send_bytes((ROOT / filename).read_bytes(), content_type + "; charset=utf-8")
 
-    def send_bytes(self, payload: bytes, content_type: str) -> None:
-        self.send_response(200)
+    def send_bytes(self, payload: bytes, content_type: str, code=200) -> None:
+        self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
@@ -129,10 +236,19 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--watch-pid", type=int, help="Follow a running local report writer")
     args = parser.parse_args()
+    watch = None
+    if args.watch_pid:
+        from view_progress import Watch
+        try:
+            watch = Watch(args.watch_pid, REPORTS)
+        except (OSError, KeyError, ValueError) as error:
+            parser.error(f"Cannot attach viewer: {error}")
     if not 0 <= args.port <= 65535:
         parser.error("Port must be between 0 and 65535")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.watch = watch
     print(f"Open http://127.0.0.1:{server.server_port}/ in Chrome", flush=True)
     try:
         server.serve_forever()
