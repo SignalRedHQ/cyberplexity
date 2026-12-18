@@ -79,7 +79,7 @@ Add `--threat-analysis` when Semgrep is installed to run the bundled threat quer
 
 Full mode runs the source audit in waves, one security lens per wave. Each wave builds context before the Agent reads any code, in this order:
 
-1. **Index.** Embeddings index the checkout and its documentation once; the index is cached by content and reused across waves and runs.
+1. **Index.** Embeddings index the checkout and its documentation once; the vectors are cached by content hash under `~/.cache/cyberplexity/audit-index/` and reused across waves and runs.
 2. **Read the docs.** The project's own documentation is searched for its security model. An Orchestrator-routed model summarizes who is trusted, what is intended by design and what is out of scope; that summary sits in the cached system instructions of every later call.
 3. **Collect leads.** The Orchestrator plans Semgrep patterns for the lens and the harness runs them. Search finds advisories for pinned dependencies, Context reads the pages, Decisions judges whether the pinned version is affected and Embeddings locates where it is used.
 4. **Rank.** Decisions scores every area for the likelihood of a finding from the semantic, pattern, scanner and dependency leads. Areas it rates very unlikely are skipped and listed in the report.
