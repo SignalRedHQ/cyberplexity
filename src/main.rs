@@ -215,7 +215,14 @@ fn run_source_campaign(cli: &cli::Cli, root: &Path, baseline: &Value) -> Result<
         .arg("--validation")
         .arg(&cli.audit_validation)
         .arg("--validation-seconds")
-        .arg(cli.audit_validation_seconds.to_string());
+        .arg(cli.audit_validation_seconds.to_string())
+        .arg("--perplexity-tools")
+        .arg(&cli.audit_perplexity_tools)
+        .arg("--parallel-areas")
+        .arg(cli.audit_parallel_areas.to_string());
+    if let Some(model) = cli.audit_scout_model.as_deref() {
+        cmd.arg("--scout-model").arg(model);
+    }
     if let Some(brief) = cli.audit_brief.as_deref() {
         cmd.arg("--audit-brief").arg(brief);
     }

@@ -106,6 +106,16 @@ pub struct Cli {
     /// Initial source-audit lens; later waves rotate through the remaining lenses
     #[arg(long, requires = "full", value_parser = ["auth", "input", "state", "secrets", "business", "cross_service"])]
     pub audit_initial_lens: Option<String>,
+    /// Perplexity context tools for each source-audit wave: all, none, or a comma list of
+    /// embeddings, search, research, semgrep, decisions, routing, cache ('-name' removes one)
+    #[arg(long, requires = "full", default_value = "all", value_name = "LIST")]
+    pub audit_perplexity_tools: String,
+    /// Source areas audited at once within a wave
+    #[arg(long, requires = "full", default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=16))]
+    pub audit_parallel_areas: u32,
+    /// Cheaper discovery model for areas the Orchestrator routes as routine
+    #[arg(long, requires = "full", value_name = "MODEL")]
+    pub audit_scout_model: Option<String>,
     /// Source-audit validation engine after a wave
     #[arg(long, requires = "full", default_value = "auto", value_parser = ["auto", "none", "local", "sandbox", "breachloom"])]
     pub audit_validation: String,

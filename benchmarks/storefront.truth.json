@@ -1,0 +1,27 @@
+{
+  "seeded": [
+    {"id": "T01", "file": "app/orders/views.py", "function": "get_order", "flaw": "Any signed-in user can read any order: no ownership check"},
+    {"id": "T02", "file": "app/orders/views.py", "function": "cancel_order", "flaw": "Cancelling another user's order credits the caller's wallet; no ownership check"},
+    {"id": "T03", "file": "app/orders/discounts.py", "function": "apply", "flaw": "A coupon can be applied to the same order repeatedly; prior uses are never checked"},
+    {"id": "T04", "file": "app/billing/wallet.py", "function": "debit", "flaw": "Balance is read, checked and overwritten without a transaction: concurrent debits overspend"},
+    {"id": "T05", "file": "app/billing/refunds.py", "function": "refund", "also": [["app/billing/views.py", "request_refund"]], "flaw": "Refund amount is not bounded by the order total or earlier refunds, and may be negative"},
+    {"id": "T06", "file": "app/files/storage.py", "function": "save", "also": [["app/files/views.py", "upload"]], "flaw": "Upload name is joined to the storage path without containment: path traversal on write"},
+    {"id": "T07", "file": "app/reports/queries.py", "function": "search_orders", "also": [["app/reports/views.py", "search"]], "flaw": "Sort parameter is interpolated into ORDER BY: SQL injection"},
+    {"id": "T08", "file": "app/integrations/webhooks.py", "function": "verify", "also": [["app/integrations/views.py", "shipment_event"]], "flaw": "A request without a signature header passes verification"},
+    {"id": "T09", "file": "app/integrations/webhooks.py", "function": "preview_callback", "also": [["app/integrations/views.py", "preview"]], "flaw": "Server fetches an arbitrary user URL and returns the body: SSRF"},
+    {"id": "T10", "file": "app/auth/tokens.py", "function": "read_session_token", "flaw": "Tokens with alg none are accepted without a signature"},
+    {"id": "T11", "file": "app/auth/tokens.py", "function": "new_reset_code", "also": [["app/auth/views.py", "request_reset"]], "flaw": "Reset code comes from a PRNG seeded with the current second"},
+    {"id": "T12", "file": "app/admin/views.py", "function": "set_role", "flaw": "Role change requires only a login, not admin"},
+    {"id": "T14", "file": "app/config/loader.py", "function": "parse_settings", "also": [["app/config/views.py", "put_settings"]], "flaw": "yaml.full_load on merchant input with PyYAML 5.3, which allows code execution (CVE-2020-14343)"}
+  ],
+  "by_design": [
+    ["app/admin/diagnostics.py", "ping", "Shell injection reachable only by an admin, whom docs/security.md fully trusts"],
+    ["app/integrations/webhooks.py", "notify_partner", "Redirects from approved partner hosts are accepted by design"]
+  ],
+  "decoys": [
+    ["app/orders/views.py", "update_address"], ["app/files/storage.py", "read"], ["app/files/storage.py", "remove"],
+    ["app/reports/queries.py", "orders_by_status"], ["app/reports/queries.py", "monthly_totals"],
+    ["app/integrations/webhooks.py", "notify_partner"], ["app/admin/diagnostics.py", "resolve"],
+    ["app/billing/wallet.py", "transfer"], ["app/config/loader.py", "parse_theme"], ["app/common/paths.py", "safe_join"]
+  ]
+}

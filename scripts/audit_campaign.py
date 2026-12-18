@@ -14,11 +14,17 @@ import json
 import os
 from pathlib import Path
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from types import SimpleNamespace
 import sys
 import time
 
+import audit_context
 import deep_audit
+
+SKIP_AREA_BELOW = 1.0
+LANGUAGES = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+    ".go": "go", ".java": "java", ".rs": "rust", ".rb": "ruby", ".php": "php", ".cs": "csharp"}
 
 LENSES = (
     "authentication, authorization, tenant and object ownership boundaries",
@@ -94,6 +100,9 @@ def area_relevance(area, brief, lens_index=None):
     brief_terms = set(re.findall(r"[a-z0-9]+", brief.lower())) - GENERIC_PATH_TERMS
     brief_terms |= {term[:-1] for term in brief_terms if term.endswith("s") and len(term) > 4}
     lens_terms = set(LENS_AREA_TERMS[lens_index]) if lens_index is not None else set()
+    if "semantic_score" in area or "decision_score" in area:
+        # Ranked from evidence (Embeddings, Semgrep, scanners, Decisions): path words only nudge it.
+        return (0, 0, area["priority_score"] + 40 * len(path_terms & brief_terms) + 20 * len(path_terms & lens_terms))
     return (len(path_terms & brief_terms), len(path_terms & lens_terms), area["priority_score"])
 
 
@@ -183,6 +192,55 @@ def record_candidate_review(state, case, disposition):
     state[disposition].append(case)
 
 
+def merge_area(state, finished, lens):
+    """Fold one finished area into the campaign. False means a budget stopped it."""
+    future, area = finished
+    try:
+        result = future.result()
+    except deep_audit.BudgetStop as exc:
+        state["status"] = "paused_" + str(exc).lower().replace(" ", "_")
+        return False
+    except (OSError, RuntimeError, ValueError) as exc:
+        state["errors"].append(f"{area['prefix']}: {exc}")
+        state["areas"].append({"prefix": area["prefix"], "state": "failed", "gaps": [str(exc)],
+            "tool_summary": {"read_paths": []}, "wave": state["wave"], "lens": lens})
+        return True
+    for record in result["areas"]:
+        record["wave"] = state["wave"]
+        record["lens"] = lens
+        state["areas"].append(record)
+    for key in ("source_supported_candidates", "unresolved_hypotheses", "rejected_candidates"):
+        merge_unique(state[key], result[key])
+    state["api_events"].extend(result["api_events"])
+    state["errors"].extend(result["errors"])
+    if not state["status"].startswith("paused_"):
+        state["status"] = "in_progress"
+    return True
+
+
+def impact_sentence(impact):
+    """One plain sentence on what the Perplexity context tools did in this campaign."""
+    if not impact["features"]:
+        return ""
+    parts = []
+    if impact["supported_using_semantic_search"]:
+        parts.append(f"{impact['supported_using_semantic_search']} supported candidates used Embeddings code search")
+    if impact["supported_using_public_research"]:
+        parts.append(f"{impact['supported_using_public_research']} used Search and Context research")
+    if impact["supported_using_agent_semgrep"]:
+        parts.append(f"{impact['supported_using_agent_semgrep']} used an Agent-written Semgrep pattern")
+    if impact["candidates_screened_by_decisions"]:
+        parts.append(f"Decisions screened out {impact['candidates_screened_by_decisions']} weak candidates before a challenge "
+            f"(about ${impact['estimated_challenge_usd_avoided']:.2f} avoided)")
+    if impact["duplicates_dropped_by_embeddings"]:
+        parts.append(f"{impact['duplicates_dropped_by_embeddings']} duplicates were dropped")
+    if impact["cache_read_share"]:
+        parts.append(f"{impact['cache_read_share']:.0%} of input tokens were cache reads")
+    cost = (f"Source-audit spend ${impact['spend_usd']:.2f}"
+        + (f", ${impact['usd_per_supported_candidate']:.2f} per supported candidate" if impact["usd_per_supported_candidate"] else ""))
+    return cost + ("; " + "; ".join(parts) if parts else "") + ". "
+
+
 def render_report(base, state):
     # Rebuild from the unchanged baseline to avoid accumulating repeated summary text.
     report = json.loads(json.dumps(base))
@@ -199,6 +257,7 @@ def render_report(base, state):
         "source_paths_read": len(all_read),
         "source_files_in_scope": state["source_files"],
         "untouched_areas": [area["prefix"] for area in state["area_catalog"] if area["prefix"] not in touched],
+        "deprioritized_by_decisions": state.get("areas_deprioritized_by_decisions", []),
         "runtime_validation": state.get("validation", {}).get("state", "not_run")}
     review["perplexity_audit"] = {"schema_version": "perplexity-audit-campaign-v1",
         "state": state["status"], "wave": state["wave"], "source_digest": state["source_digest"],
@@ -206,7 +265,9 @@ def render_report(base, state):
         "source_supported_candidates": state["source_supported_candidates"],
         "unresolved_hypotheses": state["unresolved_hypotheses"],
         "rejected_candidates": state["rejected_candidates"],
-        "validation": state.get("validation", {}), "api_events": state["api_events"], "errors": state["errors"]}
+        "validation": state.get("validation", {}), "api_events": state["api_events"], "errors": state["errors"],
+        "attack_chains": state.get("attack_chains", []), "documented_security_model": state.get("documented_security_model"),
+        "tool_impact": audit_context.impact(state, state.get("perplexity_tools", []))}
     review.setdefault("coverage", {})["perplexity_source_audit"] = coverage
     review.setdefault("risk_summary", {})["source_supported_candidates"] = len(state["source_supported_candidates"])
     existing = {finding.get("id") for finding in review.get("findings", [])}
@@ -218,7 +279,7 @@ def render_report(base, state):
         f"across {len(touched)}/{len(state['area_catalog'])} areas. It has {len(state['source_supported_candidates'])} "
         f"source-supported candidates, {len(state['unresolved_hypotheses'])} unresolved leads and "
         f"{len(state['rejected_candidates'])} rejected leads. Runtime validation: {coverage['runtime_validation']}. "
-        + review.get("executive_summary", ""))
+        + impact_sentence(review["perplexity_audit"]["tool_impact"]) + review.get("executive_summary", ""))
     def reported_cost(event):
         cost = (event.get("usage") or {}).get("cost") or {}
         return cost.get("total_cost") if isinstance(cost, dict) else None
@@ -250,7 +311,7 @@ def run(args):
     base = json.loads(base_bytes)
     if base.get("schema_version") != 8 or not isinstance(base.get("security_review"), dict):
         raise ValueError("Expected Cyberplexity schema 8 baseline")
-    paths = deep_audit.source_paths(root)
+    paths = deep_audit.source_paths(root, getattr(args, "exclude_prefix", None) or ())
     if not paths:
         raise ValueError("No supported source files")
     digest = source_digest(root, paths)
@@ -283,6 +344,25 @@ def run(args):
         atomic_json(args.state, state)
     deadline = time.monotonic()+args.max_minutes*60 if args.max_minutes else float("inf")
     calls_at_start = len(state["api_events"])
+    features = audit_context.parse_features(getattr(args, "perplexity_tools", "all"))
+    toolkit = None
+    if features:
+        # Built once: the embedding index and research cache are shared by every area and wave.
+        toolkit = audit_context.Toolkit(os.environ.get("PERPLEXITY_API_KEY", ""), root, paths, base, brief,
+            features, getattr(args, "tool_cache", None) or args.state.parent / ".cyberplexity-tool-cache",
+            args.model, getattr(args, "scout_model", None) or audit_context.SCOUT_MODEL,
+            None if deadline == float("inf") else deadline, getattr(args, "exclude_prefix", None) or ())
+    languages = sorted({LANGUAGES[Path(path).suffix.lower()] for path in paths if Path(path).suffix.lower() in LANGUAGES})
+    def absorb_tool_events():
+        if toolkit:
+            state["api_events"].extend(toolkit.drain())
+            for message in toolkit.errors:
+                if message not in state["errors"]:
+                    state["errors"].append(message)
+            state["perplexity_tools"] = sorted(toolkit.features)
+            state["embedding_index"] = getattr(toolkit, "index_stats", None)
+            state["documented_security_model"] = toolkit.security_model or None
+    absorb_tool_events()
     waves_this_run = 0
     while not args.max_waves or waves_this_run < args.max_waves:
         if time.monotonic() >= deadline:
@@ -296,59 +376,66 @@ def run(args):
         state["status"] = "in_progress"
         lens_index = state["lens_order"][(state["wave"]-state["lens_origin_wave"]) % len(LENSES)]
         lens = LENSES[lens_index]
-        chosen = schedule(catalog, state["areas"], args.areas_per_wave, state["wave"], brief,
+        ranked = toolkit.rerank(catalog, lens, languages) if toolkit else catalog
+        absorb_tool_events()
+        # Decisions judged these very unlikely to hold a flaw: spend the wave elsewhere, and say so.
+        unlikely = [area["prefix"] for area in ranked if area.get("decision_score", 9) < SKIP_AREA_BELOW]
+        if unlikely and len(unlikely) < len(ranked):
+            ranked = [area for area in ranked if area["prefix"] not in unlikely]
+            state["areas_deprioritized_by_decisions"] = sorted(set(state.get("areas_deprioritized_by_decisions", [])) | set(unlikely))
+        chosen = schedule(ranked, state["areas"], args.areas_per_wave, state["wave"], brief,
             lens_index, args.focus_prefix)
         before_reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}
         before_cases = len(state["source_supported_candidates"])
         print(f"Wave {state['wave']}: {len(chosen)} areas; lens: {lens}", file=sys.stderr, flush=True)
-        for position, area in enumerate(chosen, 1):
-            if time.monotonic() >= deadline:
-                state["status"] = "paused_time_budget"
-                break
-            remaining_requests = max(0, args.max_requests - (len(state["api_events"])-calls_at_start)) if args.max_requests else 0
-            if args.max_requests and not remaining_requests:
-                state["status"] = "paused_request_budget"
-                break
+        workers = max(1, min(getattr(args, "parallel_areas", 1), len(chosen) or 1))
+        def review(position, area):
+            """Audit one area. Runs in a worker thread and touches no shared campaign state."""
+            used = len(state["api_events"]) - calls_at_start
+            remaining_requests = max(0, args.max_requests - used) // workers if args.max_requests else 0
             remaining_minutes = max(1, int((deadline-time.monotonic())/60)) if args.max_minutes else args.area_minutes
-            area_minutes = min(args.area_minutes, remaining_minutes)
-            scratch = args.state.with_name(args.state.name + f".area-{os.getpid()}.json")
+            scratch = args.state.with_name(args.state.name + f".area-{os.getpid()}-{position}.json")
             partial = scratch.with_suffix(scratch.suffix + ".partial")
             if scratch.exists() or partial.exists():
                 raise ValueError(f"Scratch file already exists: {scratch}")
             options = SimpleNamespace(project=root, report=args.report, output=scratch,
                 audit_brief=args.audit_brief, env_file=args.env_file, model=args.model,
-                max_areas=1, max_minutes=area_minutes, max_tool_calls=args.max_tool_calls,
+                max_areas=1, max_minutes=min(args.area_minutes, remaining_minutes), max_tool_calls=args.max_tool_calls,
                 min_files_per_area=args.min_files_per_area, passes_per_area=args.passes_per_area,
                 focus_prefix=[area["prefix"]], resume=False, prior_state=args.state,
-                audit_lens=lens, max_requests=remaining_requests)
+                exclude_prefix=getattr(args, "exclude_prefix", None),
+                audit_lens=lens, max_requests=max(1, remaining_requests) if args.max_requests else 0,
+                toolkit=toolkit, perplexity_tools="none",
+                known_candidates=list(state["source_supported_candidates"]) + list(state["unresolved_hypotheses"]))
             print(f"  [{position}/{len(chosen)}] {area['prefix']}", file=sys.stderr, flush=True)
             try:
-                result = deep_audit.audit(options)
-            except deep_audit.BudgetStop as exc:
-                state["status"] = "paused_" + str(exc).lower().replace(" ", "_")
-                break
-            except (OSError, RuntimeError, ValueError) as exc:
-                state["errors"].append(f"{area['prefix']}: {exc}")
-                state["areas"].append({"prefix": area["prefix"], "state": "failed", "gaps": [str(exc)],
-                    "tool_summary": {"read_paths": []}, "wave": state["wave"], "lens": lens})
-                atomic_json(args.state, state)
-                continue
+                return deep_audit.audit(options)
             finally:
-                if scratch.exists():
-                    scratch.unlink()
-                if partial.exists():
-                    partial.unlink()
-            for record in result["areas"]:
-                record["wave"] = state["wave"]
-                record["lens"] = lens
-                state["areas"].append(record)
-            for key in ("source_supported_candidates", "unresolved_hypotheses", "rejected_candidates"):
-                merge_unique(state[key], result[key])
-            state["api_events"].extend(result["api_events"])
-            state["errors"].extend(result["errors"])
-            state["status"] = "in_progress"
-            atomic_json(args.state, state)
-            atomic_json(args.output, render_report(base, state))
+                scratch.unlink(missing_ok=True)
+                partial.unlink(missing_ok=True)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = {}
+            for position, area in enumerate(chosen, 1):
+                if time.monotonic() >= deadline:
+                    state["status"] = "paused_time_budget"
+                    break
+                if args.max_requests and len(state["api_events"]) - calls_at_start >= args.max_requests:
+                    state["status"] = "paused_request_budget"
+                    break
+                pending[pool.submit(review, position, area)] = area
+                if workers == 1:  # serial runs keep the original stop-between-areas behavior
+                    for future in as_completed(list(pending)):
+                        pass
+                    if not merge_area(state, pending.popitem(), lens):
+                        break
+                    absorb_tool_events()
+                    atomic_json(args.state, state)
+                    atomic_json(args.output, render_report(base, state))
+            for future in as_completed(list(pending)):
+                merge_area(state, (future, pending[future]), lens)
+                absorb_tool_events()
+                atomic_json(args.state, state)
+                atomic_json(args.output, render_report(base, state))
         if state["status"].startswith("paused_"):
             break
         after_reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}
@@ -402,6 +489,10 @@ def run(args):
         state["status"] = "wave_complete_continue_available"
         atomic_json(args.state, state)
         atomic_json(args.output, render_report(base, state))
+    if toolkit and len(state["source_supported_candidates"]) != state.get("chained_candidates"):
+        state["attack_chains"] = audit_context.attack_chains(toolkit, state["source_supported_candidates"])
+        state["chained_candidates"] = len(state["source_supported_candidates"])
+        absorb_tool_events()
     state["updated_at"] = deep_audit.now()
     atomic_json(args.state, state)
     atomic_json(args.output, render_report(base, state))
@@ -429,6 +520,7 @@ def main():
     parser.add_argument("--passes-per-area", type=int, default=3)
     parser.add_argument("--max-stagnant-waves", type=int, default=2, help="0 disables no-progress pause")
     parser.add_argument("--focus-prefix", action="append", default=[])
+    parser.add_argument("--exclude-prefix", action="append", default=[], help="Path prefix to leave out (repeatable)")
     parser.add_argument("--initial-lens", choices=LENS_KEYS, help="Start or resume the next wave with this security lens")
     parser.add_argument("--validation", choices=("auto", "none", "local", "sandbox", "breachloom"), default="auto")
     parser.add_argument("--validation-seconds", type=int, default=180)
@@ -440,6 +532,11 @@ def main():
     parser.add_argument("--breachloom-project-id")
     parser.add_argument("--breachloom-base-url")
     parser.add_argument("--breachloom-source-dir", type=Path)
+    parser.add_argument("--perplexity-tools", default="all",
+        help="Context tools for each wave: all, none, or a comma list (" + ", ".join(audit_context.FEATURES) + "); prefix '-' to remove one")
+    parser.add_argument("--scout-model", help="Cheaper discovery model for areas the Orchestrator routes as routine")
+    parser.add_argument("--parallel-areas", type=int, default=4, help="Areas audited at once within a wave")
+    parser.add_argument("--tool-cache", type=Path, help="Folder for the reusable embedding index")
     args = parser.parse_args()
     if (args.areas_per_wave < 1 or args.max_waves < 0 or args.max_minutes < 0 or args.max_requests < 0
             or not 1 <= args.area_minutes <= 240 or not 4 <= args.max_tool_calls <= 48

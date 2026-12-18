@@ -20,12 +20,12 @@ Static tools can find useful signals but often leave the harder work to the revi
 
 | Perplexity tool | Use in Cyberplexity |
 | --- | --- |
-| [Search](https://docs.perplexity.ai/docs/search/quickstart) | Find public advisories, documentation, disclosures, and comparable product failures that suggest checks. |
-| [Context](https://docs.perplexity.ai/docs/context/quickstart) | Retrieve and inspect the actual pages behind selected links before citing them. |
-| [Embeddings](https://docs.perplexity.ai/docs/embeddings/quickstart) | Optionally rank local source regions against review questions; the local index keeps paths and evidence IDs. |
-| [Decisions](https://docs.perplexity.ai/docs/decisions/decisions) | Score which policy and quality observations merit human review. |
-| [Orchestrator](https://docs.perplexity.ai/docs/orchestrator/quickstart) | Route evidence summaries to an appropriate model for action planning. |
-| [Agent](https://docs.perplexity.ai/docs/agent-api/quickstart) | Read bounded source, build threat and role models, challenge hypotheses, and run iterative audit waves. |
+| [Search](https://docs.perplexity.ai/docs/search/quickstart) | Find public advisories, documentation, disclosures, and comparable product failures that suggest checks. During audit waves the Agent chooses the queries and sites; they go out as one batched request. |
+| [Context](https://docs.perplexity.ai/docs/context/quickstart) | Retrieve and inspect the actual pages behind selected links before citing them, scored for relevance and authority, so the Agent reads passages rather than search snippets. |
+| [Embeddings](https://docs.perplexity.ai/docs/embeddings/quickstart) | Index the checkout once and reuse it: rank areas, give each wave its most relevant code up front, answer the Agent's semantic code questions across areas, and drop duplicate candidates. |
+| [Decisions](https://docs.perplexity.ai/docs/decisions/decisions) | Score which policy and quality observations merit human review, rank source areas by likelihood of a finding from Semgrep, scanner and semantic leads, and screen candidates before the costly challenge pass. |
+| [Orchestrator](https://docs.perplexity.ai/docs/orchestrator/quickstart) | Route evidence summaries to an appropriate model, plan Semgrep patterns for each audit lens, and send routine source areas to a cheaper scout model. |
+| [Agent](https://docs.perplexity.ai/docs/agent-api/quickstart) | Read bounded source, build threat and role models, challenge hypotheses, and run iterative audit waves with local read, semantic search, Semgrep and research tools. |
 
 Perplexity Agent and Orchestrator are analysis teammates, not a red team service, they refuse pentesting requests. Source review also cannot establish behavior on a deployed system.
 
