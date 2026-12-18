@@ -593,7 +593,8 @@ def audit(args):
     if toolkit is None and getattr(args, "perplexity_tools", "none") != "none":
         import audit_context
         toolkit = audit_context.Toolkit(key, root, paths, report, brief,
-            audit_context.parse_features(args.perplexity_tools), getattr(args, "tool_cache", None),
+            audit_context.parse_features(args.perplexity_tools),
+            getattr(args, "tool_cache", None) or audit_context.default_cache(root),
             args.model, getattr(args, "scout_model", None) or audit_context.SCOUT_MODEL, agent.deadline,
             getattr(args, "exclude_prefix", None) or ())
     known_cases = list(getattr(args, "known_candidates", None) or [])

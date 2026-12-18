@@ -376,7 +376,7 @@ def run(args):
     if features:
         # Built once: the embedding index and research cache are shared by every area and wave.
         toolkit = audit_context.Toolkit(os.environ.get("PERPLEXITY_API_KEY", ""), root, paths, base, brief,
-            features, getattr(args, "tool_cache", None) or args.state.parent / ".cyberplexity-tool-cache",
+            features, getattr(args, "tool_cache", None) or audit_context.default_cache(root),
             args.model, getattr(args, "scout_model", None) or audit_context.SCOUT_MODEL,
             None if deadline == float("inf") else deadline, getattr(args, "exclude_prefix", None) or ())
     languages = sorted({LANGUAGES[Path(path).suffix.lower()] for path in paths if Path(path).suffix.lower() in LANGUAGES})
@@ -568,7 +568,8 @@ def main():
         help="Context tools for each wave: all, none, or a comma list (" + ", ".join(audit_context.FEATURES) + "); prefix '-' to remove one")
     parser.add_argument("--scout-model", help="Cheaper discovery model for areas the Orchestrator routes as routine")
     parser.add_argument("--parallel-areas", type=int, default=4, help="Areas audited at once within a wave")
-    parser.add_argument("--tool-cache", type=Path, help="Folder for the reusable embedding index")
+    parser.add_argument("--tool-cache", type=Path,
+        help="Folder for the reusable embedding index (default: a per-checkout folder under ~/.cache/cyberplexity)")
     parser.add_argument("--review-only", action="store_true",
         help="Run no new wave: give the supported candidates of an existing campaign their final review")
     parser.add_argument("--skip-final-review", action="store_true",

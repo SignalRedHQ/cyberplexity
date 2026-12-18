@@ -109,6 +109,13 @@ RULES = ("You are performing a real source security audit, not a generic vulnera
     "Return the required JSON, with at most three high-value candidates and concise lists.")
 
 
+def default_cache(root):
+    """A private per-user folder for one checkout's embedding index, reused by later runs."""
+    folder = Path.home() / ".cache/cyberplexity/audit-index" / hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16]
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
+
+
 def inside(path, prefix):
     """True when PATH is PREFIX itself or lies under it as a directory."""
     return not prefix or path == prefix or path.startswith(prefix.rstrip("/") + "/")
