@@ -75,6 +75,30 @@ To research comparable public products, add `--project-description "<public proj
 
 Add `--threat-analysis` when Semgrep is installed to run the bundled threat queries and Agent threat-modeling stage. `--embed-source` enables source-window retrieval through Embeddings. See `--help` for budgets, scanner imports, and specialist overrides.
 
+### How a source-audit wave uses Perplexity
+
+Full mode runs the source audit in waves, one security lens per wave. Each wave builds context before the Agent reads any code, in this order:
+
+1. **Index.** Embeddings index the checkout and its documentation once; the index is cached by content and reused across waves and runs.
+2. **Read the docs.** The project's own documentation is searched for its security model. An Orchestrator-routed model summarizes who is trusted, what is intended by design and what is out of scope; that summary sits in the cached system instructions of every later call.
+3. **Collect leads.** The Orchestrator plans Semgrep patterns for the lens and the harness runs them. Search finds advisories for pinned dependencies, Context reads the pages, Decisions judges whether the pinned version is affected and Embeddings locates where it is used.
+4. **Rank.** Decisions scores every area for the likelihood of a finding from the semantic, pattern, scanner and dependency leads. Areas it rates very unlikely are skipped and listed in the report.
+5. **Audit.** Areas run in parallel. A cheaper scout model maps each area first, starting from the area's most relevant code, and the Orchestrator decides which areas get the main model for the second pass. The Agent can search code by meaning, run its own Semgrep pattern, jump to lines in a file, query the documentation, and research public sources with its own queries and sites (one batched Search, then Context).
+6. **Triage.** Each candidate is deduplicated (Embeddings, then Decisions for candidates citing the same code), looked up on the public web, and scored by Decisions: is the flaw shown by the quoted code, is it guarded, is it documented as intended, is it already public.
+7. **Challenge.** Surviving candidates of one area are challenged together by the main model, which must give a design-intent verdict with a document reference. Behavior documented as intended is rejected; code that breaks a documented guarantee is marked as such.
+8. **Combine.** The Orchestrator proposes attack chains from the supported candidates only.
+
+The report records spend per tool, what each contributed and the documented security model under `security_review.perplexity_audit`. Use `--audit-perplexity-tools` to turn stages off (`none` restores the plain Agent loop, `-search` drops one), `--audit-parallel-areas` for concurrency and `--audit-scout-model` to choose the scout.
+
+The public lookup sends the project folder name and the candidate's one-line title to Perplexity Search. Remove `search` from the tool list when that is not acceptable.
+
+`python3 scripts/audit_benchmark.py` measures the workflow on the seeded fixture in `benchmarks/`, or on any checkout with `--project`. On the fixture's 13 seeded flaws, one wave with identical budgets gave (December 2026, one run each, so expect variance):
+
+| Workflow | Seeded flaws found | Supported candidates | By-design or decoy reports | Spend | Wall time |
+| --- | --- | --- | --- | --- | --- |
+| Agent loop only (`none`) | 12 | 43 | 6 | $3.04 | 17 min |
+| All tools | 12 | 14 | 0 | $1.37 | 5 min |
+
 The whole workflow can also run inside [Perplexity Computer](docs/perplexity-computer.md) using the packaged Computer skill, or in Perplexity Agent Sandbox using a pinned checkout and the remote runner. Those routes can execute Semgrep, available npm/pnpm and Rust dependency audits, Snyk when configured, and CodeQL when its use is permitted. Each scanner gets a scope and execution receipt; unavailable tools do not count as completed scans.
 
 ## Review roles and skills

@@ -81,7 +81,7 @@ class ToolkitTest(unittest.TestCase):
 
     def test_index_is_cached_and_search_returns_quotable_code(self):
         first = self.toolkit({"embeddings"})
-        self.assertEqual(first.index_stats, {"chunks": 4, "embedded_now": 4, "reused": 0})
+        self.assertEqual(first.index_stats, {"chunks": 4, "embedded_now": 4, "reused": 0, "skipped": 0})
         second = self.toolkit({"embeddings"})
         self.assertEqual(second.index_stats["reused"], 4)
         self.assertFalse([call for call in second.calls if call[1] == "embeddings:index"])
@@ -149,6 +149,76 @@ class ToolkitTest(unittest.TestCase):
             self.assertEqual(kit.plan_semgrep("lens", ["python"]), [])
             self.assertIn("error", kit.call("run_semgrep_pattern", {"language": "python", "pattern": "eval(...)", "prefix": ""}))
         self.assertTrue(any("Semgrep plan" in message for message in kit.errors))
+
+    def test_seed_covers_every_file_and_names_what_others_recorded(self):
+        kit = self.toolkit({"embeddings"})
+        inspector = deep_audit.Inspector(self.root, self.paths, 8, extra=kit.call)
+        area = {"prefix": "app", "all_paths": self.paths}
+        seeded = kit.seed(area, "owner checks", inspector)
+        self.assertEqual({row["path"] for row in seeded}, set(self.paths))
+        self.assertEqual(set(inspector.read_spans), set(self.paths))
+        self.assertEqual(len(kit.seed(area, "owner checks", inspector, max_lines=12)), 1)
+        kit.remember({"id": "P-1", "title": "Order owner unchecked", "references": [{"path": "app/orders/views.py", "line": 2}]})
+        kit.remember({"id": "P-2", "title": "SQL built from term", "references": [{"path": "app/reports/queries.py", "line": 3}]})
+        self.assertEqual(kit.recorded_elsewhere("app/orders"), ["SQL built from term (app/reports/queries.py)"])
+        self.assertEqual(kit.code_for(["where sql is built"], inspector)[0]["path"], "app/reports/queries.py")
+        self.assertEqual(kit.code_for([], inspector), [])
+
+    def test_dependency_leads_and_locate_fallback(self):
+        report = {"inventory": {"manifests": [{"manifest": "requirements.txt", "components": [
+            {"name": "alpha", "version": "==1.2.0"}, {"name": "beta", "version": ">=2"}, {"name": "gamma", "version": "main"}]}]}}
+        kit = self.toolkit({"embeddings", "search", "decisions"}, report,
+            {"decisions:dependencies": {"d0": {"noul": 0.9}, "d1": {"noul": 0.1}},
+             "decisions:locate": {"where": {"type": "locate", "spans": []}}})
+        leads = kit.dependency_leads()
+        self.assertEqual([(lead["package"], lead["version"]) for lead in leads], [("alpha", "1.2.0")])
+        self.assertEqual(leads[0]["advisory"]["url"], "https://advisories.example/a")
+        self.assertTrue(leads[0]["possibly_used_at"])
+        searches = len([call for call in kit.calls if call[0] == "search"])
+        kit.dependency_leads()
+        self.assertEqual(len([call for call in kit.calls if call[0] == "search"]), searches)
+        used = leads[0]["possibly_used_at"][0]["path"]
+        context = kit.area_context({"prefix": str(Path(used).parent), "sample_paths": [used]}, "lens")
+        self.assertEqual(context["dependency_advisories"][0]["package"], "alpha")
+        inspector = deep_audit.Inspector(self.root, self.paths, 8, extra=kit.call)
+        found = inspector.call("locate_in_file", {"path": "app/common/authz.py", "what": "where the owner is compared"})
+        self.assertEqual(found["matches"][0]["path"], "app/common/authz.py")
+        self.assertIn("1: def require_owner", found["matches"][0]["code"])
+        self.assertIn("error", inspector.call("locate_in_file", {"path": "../secret", "what": "anything"}))
+
+    def test_locate_maps_spans_to_lines(self):
+        text = (self.root / "app/common/authz.py").read_text()
+        start = text.index("assert row.user == user")
+        kit = self.toolkit({"decisions"}, answers={"decisions:locate": {"where": {"type": "locate", "spans": [
+            {"start": start, "end": start + 10, "text": "assert row", "score": 0.9}]}}})
+        found = kit.locate("app/common/authz.py", "owner comparison")
+        self.assertEqual((found["matches"][0]["first_line"], found["matches"][0]["last_line"]), (1, 7))
+
+    def test_public_check_feeds_design_and_novelty_scores(self):
+        (self.root / "SECURITY.md").write_text("Reports are public by design.\nAnyone may read /reports without signing in.\n" * 3)
+        kit = self.toolkit({"docs", "search", "decisions"}, answers={"decisions:screen": {
+            "shown": {"noul": 0.9}, "guarded": {"noul": 0.1}, "by_design": {"noul": 0.95}, "known": {"noul": 0.8},
+            "severity": {"score": 2.0}}})
+        case = {"title": "Reports readable without login", "violating_condition": "no login check", "attacker": "anyone",
+                "references": [{"path": "app/reports/queries.py", "line": 2, "role": "route"}]}
+        triage = kit.screen(case)
+        self.assertEqual((triage["screened_out"], triage["reason"], triage["publicly_known"]), (True, "documented_by_design", 0.8))
+        self.assertEqual(triage["documents"][0]["path"], "SECURITY.md")
+        self.assertEqual(triage["public_sources"][0]["url"], "https://advisories.example/a")
+        state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:screen")["state"])
+        self.assertIn("public by design", state["project_documentation"][0]["text"])
+        search = next(body for path, _, body in kit.calls if path == "search")
+        self.assertTrue(all(query.startswith(self.root.name) for query in search["query"]))
+
+    def test_attack_chains_use_only_recorded_candidates(self):
+        kit = self.toolkit({"routing"})
+        supported = [{"id": "P-1", "title": "A"}, {"id": "P-2", "title": "B"}, {"id": "P-3", "title": "C"}]
+        with patch.object(kit, "post", return_value={"choices": [{"message": {"content":
+                "c0 > c2 ||| reads other tenants ||| verify the token\nc0 > c9 ||| invented ||| none\nNONE"}}]}):
+            chains = audit_context.attack_chains(kit, supported)
+        self.assertEqual([chain["candidate_ids"] for chain in chains], [["P-1", "P-3"]])
+        self.assertEqual(audit_context.attack_chains(kit, supported[:1]), [])
+        self.assertEqual(audit_context.attack_chains(None, supported), [])
 
     def test_impact_summary(self):
         events = [{"stage": "audit:app/orders", "usage": {"input_tokens": 1000, "cost": {"total_cost": 0.5},
