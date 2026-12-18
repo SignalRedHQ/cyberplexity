@@ -17,6 +17,25 @@ SPEC.loader.exec_module(viewer)
 
 
 class ViewerTest(unittest.TestCase):
+    def test_private_project_folders(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "reports"
+            with patch.object(viewer, "REPORTS", root):
+                record = {"name": "example", "repository": temp}
+                project = viewer.create_project(record)
+                self.assertEqual(project["order"], "newest")
+                self.assertEqual(viewer.projects(), [project])
+                self.assertEqual(viewer.catalog()["reports"], [])
+                with self.assertRaises(FileExistsError):
+                    viewer.create_project(record)
+                for name in ("../escape", ".hidden", "nested/folder"):
+                    with self.assertRaises(ValueError):
+                        viewer.create_project(dict(record, name=name))
+                for url in ("https://example.org/repo?private=1", "https://user@example.org/repo"):
+                    with self.assertRaises(ValueError):
+                        viewer.create_project(dict(record, repository=url))
+                self.assertEqual(viewer.projects(), [project])
+
     def test_catalog_and_http_routes(self):
         with tempfile.TemporaryDirectory() as temp:
             reports = Path(temp)
