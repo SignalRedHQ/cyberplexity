@@ -22,13 +22,17 @@
    picker.append(group);
   }
   const selected=requested?rows.find(row=>row.path===requested):rows[0];
-  if(!selected)throw new Error('The requested report is not in the project report directory.');
-  picker.value=selected.path;
+  if(!selected){const missing=new Option('Select an available report','',true,true);missing.disabled=true;picker.prepend(missing);}
+  else picker.value=selected.path;
   picker.addEventListener('change',()=>{location.href='/?report='+encodeURIComponent(picker.value);});
-  const response=await fetch('/reports/'+selected.path,{cache:'no-store'});
+  if(!selected)throw new Error('The requested report is unavailable. Select another report above.');
+  const response=await fetch('/reports/'+selected.path.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
   if(!response.ok)throw new Error('The selected JSON report could not be loaded.');
   const report=await response.json();
   if(report.schema_version!==8)throw new Error('Unsupported report schema. Expected a Cyberplexity schema 8 report.');
+  if(!report.summary?.tests||!report.research||!Array.isArray(report.inventory?.manifests)){
+   throw new Error('This report is incomplete. Select another report or restore the original JSON.');
+  }
   document.getElementById('data').textContent=JSON.stringify(report);
   const script=document.createElement('script');script.src='/assets/app.js';
   script.onerror=()=>fail('The report renderer could not be loaded.');

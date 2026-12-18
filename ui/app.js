@@ -33,6 +33,7 @@ for(const section of d.special_sections||[]){
 if(d.trace?.length){nav.run="Harness chat";nav.cost="Cost & impact"}
 const s=d.summary,t=s.tests,r=d.research,refs=r.references||[],batches=r.batches||[],tests=d.imported_results;
 const components=d.inventory.manifests.flatMap(m=>m.components.map(c=>({...c,manifest:m.manifest})));
+const advice=reviewAdvice(r,components);
 const mode={offline:'Offline',decider:'Decisions',online:'Search',agent:'Agent',full:'Full'}[d.mode];
 const audit=d.security_review?.perplexity_audit;
 const auditRows=(review,key)=>{
@@ -316,13 +317,13 @@ function overview(){
  const arc=series.map(([,v,color])=>{const start=at;at+=v*100/(tests.length||1);return color+' '+start+'% '+at+'%'}).join(',');
  const donut=`<div class="chart"><div class="ring" style="background:conic-gradient(${tests.length?arc:'var(--line) 0% 100%'})"><div>${tests.length?Math.round(100*t.passed/tests.length)+'%':'—'}<small>Pass rate</small></div></div><div class="legend">${series.map(([l,v,c])=>`<span><i style="background:${c}"></i>${l}<b>${v}</b></span>`).join('')}</div></div>`;
  const counts=new Map();
- for(const item of refs){const host=new URL(item.url).hostname;counts.set(host,(counts.get(host)||0)+1)}
+ for(const item of refs){const host=(referenceURL(item.url)?.hostname||'Unavailable');counts.set(host,(counts.get(host)||0)+1)}
  const domains=[...counts].sort((a,b)=>b[1]-a[1]).slice(0,5);
  const bars=domains.length?`<div class="bars">${domains.map(([domain,n])=>`<div class="bar"><span title="${esc(domain)}">${esc(domain)}</span><div><i style="width:${100*n/domains[0][1]}%"></i></div><b>${n}</b></div>`).join('')}</div>`:blank('No sources retrieved. Use an online mode to include research.');
  const batchTable=table(['Search query','Received','New sources'],batches.map(b=>[esc(b.query),b.failed?'Failed':b.received,b.added]));
  const stack=table(['Manifest','Entries','Locked'],d.inventory.manifests.map(m=>[esc(m.manifest),m.components.length,m.components.filter(c=>c.kind==='locked').length]));
  const issues=events.filter(e=>!['passed','filtered'].includes(e.status));
- return perplexityOverview()+cards+languageCoverage()+(r.context?panel('Documentation evidence',`<p>${r.context.accepted} passages supplied to Agent · ${r.context.cache_hits} reused locally</p><small>${(r.recommendations||[]).length} suggested checks in Review plan</small>`,'plan'):'')+qualitySummary()+runSummary()+(issues.length?panel('Needs attention',eventTable(issues.slice(0,5)),'evidence'):'')+`<div class="grid">${panel('Test results',tests.length?donut:blank("No test evidence supplied for this run."),'evidence')}${panel('Top source domains',bars,'sources')}</div>`+
+ return perplexityOverview()+cards+languageCoverage()+(r.context?panel('Documentation evidence',`<p>${r.context.accepted} passages supplied to Agent · ${r.context.cache_hits} reused locally</p><small>${advice.checks.length} suggested checks in Review plan</small>`,'plan'):'')+qualitySummary()+runSummary()+(issues.length?panel('Needs attention',eventTable(issues.slice(0,5)),'evidence'):'')+`<div class="grid">${panel('Test results',tests.length?donut:blank("No test evidence supplied for this run."),'evidence')}${panel('Top source domains',bars,'sources')}</div>`+
  (batches.length?panel('Search activity',batchTable,'sources'):'')+panel('Project inventory',stack,'inventory');
 }
 const events=[...d.matches.map((m,index)=>({index,name:m.file+' · line '+m.line,kind:m.rule,status:m.triage?'filtered':'matched'})),
@@ -384,11 +385,11 @@ function plan(){
  if(r.triage&&d.inventory.rust_files)out+=panel('Review queue',prose(r.triage.active+' active · '+r.triage.suppressed+' filtered. All raw matches count toward the local verdict.')+(r.triage.test_unwrap_probability!=null?blank('Estimated false positive probability for test-only unwrap and expect calls is '+r.triage.test_unwrap_probability.toFixed(3)+'. Filtering starts at 0.95.'):''));
  if(r.index)out+=panel('Related code',prose(r.index.indexed+' windows indexed by '+r.index.mode+' · '+r.index.omitted+' omitted')+table(['Region','Location','Search query','Cosine'],r.index.matches.map(m=>['#'+m.id,esc(m.file)+' · '+m.first+'–'+m.last+'<small>'+esc(m.features)+'</small>',esc(r.queries[m.query-1]),m.cosine.toFixed(3)])));
  if(r.orchestrator_model)out+=panel('Orchestrator route',prose([r.orchestrator_model,r.routing?.outcome,r.routing?.route].filter(Boolean).join(' · ')));
- for(const [label,text] of [['Stack analysis',r.stack_analysis],['Agent recommendations',r.suggested_plan],['Orchestrator methodology',r.methodology]]){
+ for(const [label,text] of [['Stack analysis',r.stack_analysis],['Agent recommendations',advice.withheld.length?'':r.suggested_plan],['Orchestrator methodology',r.methodology]]){
   if(text)out+=panel(label,prose(text.replaceAll('**','').replace(/^#+ +/gm,'')));
  }
- if(r.context)out+=recommendations()+documentation();
- if(!r.context&&r.suggested_plan&&refs.length)out+=panel('References supplied to Agent',table(['No.','Document'],(r.agent_references||refs.slice(0,10)).map((item,i)=>[i+1,`<a target="_blank" rel="noreferrer noopener" href="${esc(item.url)}">${esc(item.title||item.url)} ↗</a>`])));
+ out+=recommendations()+documentation();
+ if(!r.context&&r.suggested_plan&&refs.length)out+=panel('References supplied to Agent',table(['No.','Document'],(r.agent_references||refs.slice(0,10)).map((item,i)=>[i+1,`${referenceLink(item.url,item.title||item.url)}`])));
  if(d.advisory_scores)out+=panel('Advisory scores',table(['Evidence signal','Estimate'],Object.entries(d.advisory_scores).map(([k,v])=>[esc(k.replaceAll('_',' ')),v==null?'Unavailable':v.toFixed(3)]))+blank('These scores describe supplied evidence. They do not measure exploitability.'));
  return out;
 }
@@ -410,6 +411,7 @@ function route(){
  const hero=`<div class="hero">${key==='overview'&&!isAws?wave():''}${badge(isAws?'Read-only configuration audit':verdict,isAws||d.decision!=='no_flags_in_checked_evidence'||Boolean(audit))}<h1>${key==='overview'&&hasWorkflow?'Perplexity-Powered Security Workflow':key==='overview'?'Review overview':nav[key]}</h1><p>${esc(date)} &nbsp; · &nbsp; ${isAws?'AWS configuration review':mode+' review'} &nbsp; · &nbsp; ${isAws?esc(aws.findings.length)+' findings recorded':esc(requestLabel)}</p></div>`;
  $('#content').innerHTML=hero;
  if(isAws){$('#content').insertAdjacentHTML('beforeend',awsPage(key,step));window.scrollTo(0,0);return;}
+ if(['overview','plan','sources'].includes(key))$('#content').insertAdjacentHTML('beforeend',adviceNotice(key));
  if(key==='workflow')$('#content').insertAdjacentHTML('beforeend',perplexityWorkflow());
  if(key==='quality')showQuality();
  if(key.startsWith('section:'))$('#content').insertAdjacentHTML('beforeend',specialistSection(key.slice(8)));
@@ -522,7 +524,7 @@ function route(){
  if(key==='evidence')list('Checks and tests',events,o=>o.status==="matched"?o.kind:o.status,eventTable);
  if(key==='inventory')list('Components',components,o=>o.kind,rows=>table(['Component','Version','Type'],rows.map(o=>[esc(o.name)+'<small>'+esc(o.manifest)+'</small>',esc(o.version)||'—',esc(o.kind)])));
  if(key==='sources'&&(r.context||r.targeted_refreshes?.length))$('#content').insertAdjacentHTML('beforeend',documentation());
- if(key==='sources')list('Sources',refs,o=>o.source_kind||new URL(o.url).hostname,rows=>table(['Reference','Type','Domain','Batch'],rows.map(o=>[`<a target="_blank" rel="noreferrer noopener" href="${esc(o.url)}">${esc(o.title||o.url)} ↗</a>`,esc((o.source_kind||'documentation').replaceAll('_',' ')),esc(new URL(o.url).hostname),o.batch])));
+ if(key==='sources')list('Sources',refs,o=>o.source_kind||(referenceURL(o.url)?.hostname||'Unavailable'),rows=>table(['Reference','Type','Domain','Batch'],rows.map(o=>[`${referenceLink(o.url,o.title||o.url)}`,esc((o.source_kind||'documentation').replaceAll('_',' ')),esc((referenceURL(o.url)?.hostname||'Unavailable')),o.batch])));
  window.scrollTo(0,0);
 }
 $('#project').textContent=d.project;

@@ -1,3 +1,4 @@
+import gzip
 import importlib.util
 import json
 import tempfile
@@ -22,10 +23,16 @@ class ViewerTest(unittest.TestCase):
             (reports / "project-a").mkdir()
             (reports / "project-a" / "review.json").write_text(json.dumps({"schema_version": 8, "project": "A"}))
             (reports / "project-a" / "state.json").write_text(json.dumps({"schema_version": "campaign-state-v1"}))
+            (reports / "project-a" / "array.json").write_text("[]")
+            (reports / "project-a" / "invalid-number.json").write_text('{"schema_version":8,"cost":NaN}')
+            (reports / "project-a" / "partial.json").write_text("{")
+            (reports / "project-a" / "broken.json.gz").write_bytes(b"truncated")
+            compressed = gzip.compress(b'{"schema_version":8,"project":"B"}')
+            (reports / "project-a" / "sample #1.json.gz").write_bytes(compressed)
             (reports / "project-b").mkdir()
             (reports / "project-b" / "cloud.json").write_text(json.dumps({"schema_version": 8, "report_kind": "aws", "aws_audit": {}}))
             with patch.object(viewer, "REPORTS", reports):
-                self.assertEqual(len(viewer.catalog()["reports"]), 2)
+                self.assertEqual(len(viewer.catalog()["reports"]), 3)
                 self.assertIsNone(viewer.report_file("../project-a/review.json"))
                 self.assertIsNone(viewer.report_file("project-a/../review.json"))
                 server = ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
@@ -36,7 +43,7 @@ class ViewerTest(unittest.TestCase):
                     with urlopen(base + "/api/reports") as response:
                         rows = json.load(response)["reports"]
                     self.assertEqual({row["path"] for row in rows},
-                                     {"project-a/review.json", "project-b/cloud.json"})
+                                     {"project-a/review.json", "project-a/sample #1.json.gz", "project-b/cloud.json"})
                     with urlopen(base + "/assets/app.js") as response:
                         script = response.read().decode()
                     self.assertIn("function perplexityWorkflow()", script)
@@ -45,6 +52,17 @@ class ViewerTest(unittest.TestCase):
                     self.assertNotIn("/*AWS*/", script)
                     with urlopen(base + "/reports/project-a/review.json") as response:
                         self.assertEqual(json.load(response)["schema_version"], 8)
+                    with urlopen(base + "/reports/project-a/sample%20%231.json.gz") as response:
+                        self.assertEqual(json.load(response)["project"], "B")
+                    for name in ("array.json", "invalid-number.json", "partial.json", "state.json", "broken.json.gz"):
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(base + "/reports/project-a/" + name)
+                        self.assertEqual(error.exception.code, 404)
+                    with patch.object(viewer, "MAX_REPORT_BYTES", 12):
+                        self.assertEqual(viewer.catalog()["reports"], [])
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(base + "/reports/project-a/sample%20%231.json.gz")
+                        self.assertEqual(error.exception.code, 404)
                     with self.assertRaises(HTTPError) as blocked:
                         urlopen(base + "/reports/project-a/%2e%2e/review.json")
                     self.assertEqual(blocked.exception.code, 404)

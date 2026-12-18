@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
 pub fn render(data: &Value) -> String {
     let payload = data
@@ -34,5 +34,26 @@ pub fn write(path: &Path, report: &Value) -> Result<(), String> {
     if path.is_symlink() {
         return Err("Dashboard destination cannot be a symbolic link".into());
     }
-    fs::write(path, render(report)).map_err(|e| format!("Writing dashboard: {e}"))
+    // A failed export should leave the previous dashboard available.
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let temp = path.with_extension(format!("html.{}.tmp", std::process::id()));
+    let mut file = options
+        .open(&temp)
+        .map_err(|e| format!("Creating dashboard: {e}"))?;
+    let result = (|| {
+        file.write_all(render(report).as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|e| format!("Writing dashboard: {e}"))
 }

@@ -6,6 +6,7 @@ import argparse
 import gzip
 import json
 import os
+import tempfile
 from pathlib import Path
 
 
@@ -17,18 +18,16 @@ MAX_REPORT_BYTES = 128 * 1024 * 1024
 
 
 def load_report(path: Path) -> dict:
-    if path.name.endswith(".json.gz"):
-        with gzip.open(path, "rb") as stream:
-            payload = stream.read(MAX_REPORT_BYTES + 1)
-    else:
-        payload = path.read_bytes()
+    opener = gzip.open if path.name.endswith(".json.gz") else open
+    with opener(path, "rb") as stream:
+        payload = stream.read(MAX_REPORT_BYTES + 1)
     if len(payload) > MAX_REPORT_BYTES:
         raise ValueError("Report exceeds 128 MiB after decompression")
     return json.loads(payload)
 
 
 def render(report: dict, root: Path) -> str:
-    if report.get("schema_version") != 8:
+    if not isinstance(report, dict) or report.get("schema_version") != 8:
         raise ValueError("Expected a Cyberplexity schema-8 report")
     page = (root / "ui" / "index.html").read_text(encoding="utf-8")
     for marker, name in ASSETS.items():
@@ -57,13 +56,17 @@ def main():
     report = load_report(args.report)
     content = render(report, root)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    temp = args.output.with_name(args.output.name + f".{os.getpid()}.tmp")
-    with temp.open("w", encoding="utf-8") as stream:
-        os.chmod(temp, 0o600)
-        stream.write(content)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temp, args.output)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=args.output.parent,
+                                     delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            os.replace(temp, args.output)
+        finally:
+            temp.unlink(missing_ok=True)
     print(json.dumps({"dashboard": str(args.output), "bytes": args.output.stat().st_size}))
 
 
