@@ -38,6 +38,8 @@ Research is for ideas and for confirming platform behavior, never proof about th
 
 Search by mechanism and protocol category ("ERC-4626 first depositor inflation", "Anchor init_if_needed reinitialization"), not by the reviewed project's name alone. If a public report already describes the same issue in this same codebase, say so and cite it: it is known, not new. A comparable finding in another protocol is a hypothesis to test against this code's own guards.
 
+The scanner step runs the Decurity smart-contract Semgrep rules, which carry a severity each. Its INFO-severity rules (such as `basic-arithmetic-underflow` and `basic-oracle-manipulation`) match patterns that appear in almost any contract, so they are dropped from the imported scan by default and should be treated as low-signal context, not findings, if seen; the WARNING, ERROR and MEDIUM rules target concrete exploit shapes. A scanner match is still only a lead: confirm it against the actual guards and reachability before reporting it.
+
 ## Evidence and validation
 
 Quote the lines for the entry point, the missing or wrong check, and the state change or transfer. Search for the guard before claiming it is absent: modifiers, inherited contracts, account constraint attributes, library wrappers and checks in the caller. State the preconditions an attacker needs (capital, a role, a token type, a market state) and whether a flash loan supplies them. Name a concrete validation step: a Foundry or Hardhat test, a fork test, an Anchor or program test, or an invariant or fuzz property, with the assertion that would fail. Deployment-dependent facts (which token, which oracle, who holds a role, proxy admin) go under gaps unless configuration in the repository settles them.

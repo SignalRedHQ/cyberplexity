@@ -109,8 +109,21 @@ def contract_semgrep(target, out):
                        source_files_assigned=files, output_file=str(destination))
         try:
             found = json.loads(destination.read_text(encoding="utf-8"))
-            receipt.update(json_valid=isinstance(found.get("results"), list), results_count=len(found.get("results") or []),
-                           notifications_count=len(found.get("errors") or []))
+            results = found.get("results")
+            receipt["json_valid"] = isinstance(results, list)
+            if isinstance(results, list):
+                receipt["notifications_count"] = len(found.get("errors") or [])
+                # The INFO-severity rules (for example basic-arithmetic-underflow) fire on ordinary code
+                # and drown the real findings, so they are dropped from the import by default. Set
+                # CYBERPLEXITY_SMART_CONTRACT_INFO=1 to keep them.
+                keep_info = os.environ.get("CYBERPLEXITY_SMART_CONTRACT_INFO") == "1"
+                kept = [row for row in results
+                        if keep_info or str((row.get("extra") or {}).get("severity") or "").upper() != "INFO"]
+                dropped = len(results) - len(kept)
+                if dropped and not keep_info:
+                    found["results"] = kept
+                    destination.write_text(json.dumps(found))
+                receipt.update(results_count=len(kept), info_results_dropped=dropped)
         except (OSError, ValueError, AttributeError):
             receipt["json_valid"] = False
         rows.append(receipt)

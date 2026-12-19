@@ -15,8 +15,14 @@ import json, sys
 args = sys.argv[1:]
 out = args[args.index("--output") + 1]
 config = args[args.index("--config") + 1]
-json.dump({"results": [{"check_id": "rules.example-rule", "path": "src/Pool.sol", "start": {"line": 3},
-    "extra": {"message": "example", "severity": "WARNING"}}], "errors": [], "config": config}, open(out, "w"))
+json.dump({"results": [
+    {"check_id": "rules.example-rule", "path": "src/Pool.sol", "start": {"line": 3},
+     "extra": {"message": "example", "severity": "WARNING"}},
+    {"check_id": "rules.basic-arithmetic-underflow", "path": "src/Pool.sol", "start": {"line": 4},
+     "extra": {"message": "noisy", "severity": "INFO"}},
+    {"check_id": "rules.tx-origin", "path": "src/Pool.sol", "start": {"line": 5},
+     "extra": {"message": "medium", "severity": "MEDIUM"}}],
+    "errors": [], "config": config}, open(out, "w"))
 """
 
 
@@ -51,11 +57,26 @@ class ContractScanTests(unittest.TestCase):
             rows = view_scan.contract_semgrep(self.target, self.out)
         self.assertEqual(len(rows), 1)
         row = rows[0]
-        self.assertEqual((row["tool"], row["language"], row["state"], row["json_valid"], row["results_count"]),
-                         (view_scan.CONTRACT_RULES, "solidity", "completed", True, 1))
+        # The INFO rule is dropped from the import by default; WARNING and MEDIUM are kept.
+        self.assertEqual((row["tool"], row["language"], row["state"], row["json_valid"],
+                          row["results_count"], row["info_results_dropped"]),
+                         (view_scan.CONTRACT_RULES, "solidity", "completed", True, 2, 1))
+        kept = json.loads(Path(row["output_file"]).read_text())
+        self.assertEqual(kept["config"], str(self.rules / "solidity/security"))
+        self.assertNotIn("INFO", {r["extra"]["severity"] for r in kept["results"]})
         self.assertIn("solidity/security", row["scope"])
-        self.assertEqual(json.loads(Path(row["output_file"]).read_text())["config"], str(self.rules / "solidity/security"))
         self.assertEqual(view_scan.FLAGS[row["tool"]], "--semgrep")
+
+    def test_info_rules_are_kept_when_opted_in(self):
+        (self.target / "src/Pool.sol").write_text("pragma solidity ^0.8.20;\n")
+        fake = self.root / "semgrep"
+        fake.write_text(FAKE_SEMGREP)
+        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        with patch.dict(os.environ, {"CYBERPLEXITY_SEMGREP_BIN": str(fake),
+                                     "CYBERPLEXITY_SMART_CONTRACT_RULES": str(self.rules),
+                                     "CYBERPLEXITY_SMART_CONTRACT_INFO": "1"}):
+            row = view_scan.contract_semgrep(self.target, self.out)[0]
+        self.assertEqual((row["results_count"], row["info_results_dropped"]), (3, 0))
 
     def test_missing_semgrep_or_rules_is_a_recorded_gap(self):
         (self.target / "src/Pool.sol").write_text("pragma solidity ^0.8.20;\n")

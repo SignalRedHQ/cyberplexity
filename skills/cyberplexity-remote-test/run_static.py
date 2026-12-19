@@ -670,7 +670,7 @@ def snyk_reports(target, out):
 def scanner_execution(sca, codeql, snyk):
     scopes = [{key: row.get(key) for key in
         ("tool", "lockfile", "language", "build_mode", "step_timeout_seconds", "scope", "source_files_assigned", "state", "exit_code",
-            "json_valid", "results_count", "notifications_count", "reported_entries_count",
+            "json_valid", "results_count", "notifications_count", "info_results_dropped", "reported_entries_count",
             "reported_entries_kind", "vulnerabilities_reported", "reason")}
         for section in (sca, codeql, snyk) for row in section]
     for scope, row in zip(scopes, [*sca, *codeql, *snyk]):
