@@ -12,6 +12,21 @@ import audit_campaign
 
 
 class CampaignTests(unittest.TestCase):
+    def test_single_verdict_is_open_to_rejudgement_for_one_wave_only(self):
+        case = {"id": "P-9", "state": "rejected_by_source_challenge"}
+        state = {"wave": 3, "unresolved_hypotheses": [], "rejected_candidates": [case], "candidate_history": []}
+        forgotten = []
+        kit = SimpleNamespace(forget=forgotten.append)
+        self.assertFalse(audit_campaign.stands(case, state))
+        audit_campaign.offer_rejudgement(state, kit)
+        audit_campaign.offer_rejudgement(state, kit)
+        self.assertEqual(forgotten, [case])  # offered once, however often areas merge
+        state["wave"] = 4
+        self.assertFalse(audit_campaign.stands(case, state))  # the following wave may challenge it again
+        state["wave"] = 5
+        self.assertTrue(audit_campaign.stands(case, state))  # after that it stands, under any rewording
+        self.assertTrue(audit_campaign.stands({"id": "P-1", "state": "rejected_on_final_review"}, state))
+
     def test_candidate_promotion_replaces_unresolved_and_retains_history(self):
         state = {"source_supported_candidates": [], "unresolved_hypotheses": [],
             "rejected_candidates": []}

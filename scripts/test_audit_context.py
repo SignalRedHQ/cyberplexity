@@ -250,6 +250,25 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(unsure.publicity(other)["public_sources"], [])
         self.assertFalse([call for call in unsure.calls if call[0] == "search"])
 
+    def test_failed_public_lookup_is_retried_and_derivations_are_saved(self):
+        kit = self.toolkit({"search", "decisions"}, answers={"decisions:public": {"known": {"noul": 0.2}}})
+        kit.forge = ""
+        kit.identity = lambda: ("widget", "acme/widget")
+        case = {"id": "c1", "title": "Reports readable without login", "violating_condition": "no login check",
+                "references": [{"path": "app/reports/queries.py", "line": 2, "role": "route"}]}
+        with patch.object(kit, "public_check", return_value=None):
+            self.assertFalse(kit.publicity(case)["public_checked"])
+        with patch.object(kit, "public_check", return_value=[]) as second:
+            self.assertTrue(kit.publicity(case)["public_checked"])
+            kit.publicity(case)
+            self.assertEqual(second.call_count, 1)
+        # A derivation is saved under its inputs and read back by a later toolkit; other inputs miss.
+        kit.cache_dir = self.root / "cache"
+        kit.keep("plan", ["lens", ["python"]], [{"pattern": "eval(...)"}])
+        self.assertEqual(kit.recall("plan", ["lens", ["python"]]), [{"pattern": "eval(...)"}])
+        self.assertIsNone(kit.recall("plan", ["other lens", ["python"]]))
+        self.assertFalse(list(kit.cache_dir.glob("*.tmp")))
+
     def test_counter_evidence_finds_where_switch_meets_control(self):
         (self.root / "app/args.py").write_text("def check(cfg):\n    if cfg.fast_port is not None:\n        if cfg.access_key:\n"
             "            raise ValueError('--fast-port is incompatible with --access-key')\n")

@@ -41,7 +41,20 @@ def stands(case, state):
         return False
     judged = sum(row.get("id") == case.get("id") and (row.get("case") or {}).get("state") in SINGLE_VERDICTS | FINAL_VERDICTS
         for row in state.get("candidate_history", []))
-    return judged >= 2
+    # A rediscovery may be worded differently and so carry a new id. The second look is therefore
+    # offered for exactly one wave after the verdict, whatever id the rediscovery arrives under.
+    offered = state.get("rejudge_offered", {}).get(case.get("id"))
+    return judged >= 2 or (offered is not None and state.get("wave", 0) > offered + 1)
+
+
+def offer_rejudgement(state, toolkit):
+    """Let the next wave re-challenge what a single reviewer rejected or left open, once."""
+    offered = state.setdefault("rejudge_offered", {})
+    for family in ("unresolved_hypotheses", "rejected_candidates"):
+        for case in state[family]:
+            if case.get("state") in SINGLE_VERDICTS and case.get("id") not in offered:
+                offered[case["id"]] = state.get("wave", 0)
+                toolkit.forget(case)
 LANGUAGES = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
     ".go": "go", ".java": "java", ".rs": "rust", ".rb": "ruby", ".php": "php", ".cs": "csharp"}
 
@@ -530,17 +543,15 @@ def run(args):
                         pass
                     if not merge_area(state, pending.popitem(), lens):
                         break
+                    if toolkit:
+                        offer_rejudgement(state, toolkit)
                     absorb_tool_events()
                     atomic_json(args.state, state)
                     atomic_json(args.output, render_report(base, state))
             for future in as_completed(list(pending)):
                 merge_area(state, (future, pending[future]), lens)
                 if toolkit:
-                    # Let a later wave re-challenge what a single reviewer rejected or left open.
-                    for family in ("unresolved_hypotheses", "rejected_candidates"):
-                        for case in state[family]:
-                            if case.get("state") in SINGLE_VERDICTS and not stands(case, state):
-                                toolkit.forget(case)
+                    offer_rejudgement(state, toolkit)
                 absorb_tool_events()
                 atomic_json(args.state, state)
                 atomic_json(args.output, render_report(base, state))
@@ -659,7 +670,7 @@ def main():
     parser.add_argument("--breachloom-source-dir", type=Path)
     parser.add_argument("--perplexity-tools", default="all",
         help="Context tools for each wave: all, none, or a comma list (" + ", ".join(audit_context.FEATURES) + "); prefix '-' to remove one")
-    parser.add_argument("--scout-model", help="Cheaper discovery model for areas the Orchestrator routes as routine")
+    parser.add_argument("--scout-model", help="Cheaper model for discovery passes; the main model challenges and reviews")
     parser.add_argument("--parallel-areas", type=int, default=4, help="Areas audited at once within a wave")
     parser.add_argument("--tool-cache", type=Path,
         help="Folder for the reusable embedding index (default: a per-checkout folder under ~/.cache/cyberplexity)")
