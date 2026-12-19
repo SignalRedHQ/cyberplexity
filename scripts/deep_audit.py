@@ -622,6 +622,7 @@ def audit(args):
             getattr(args, "exclude_prefix", None) or ())
     known_cases = list(getattr(args, "known_candidates", None) or [])
     tool_events, stopped = [], False
+    judged_ids = {row.get("id") for row in known_cases}
     lens = getattr(args, "audit_lens", "trace the most consequential invariants")
     output = {"schema_version": "perplexity-source-audit-v1", "started_at": now(),
         "model": args.model, "project": str(root), "scope": {"source_files": len(paths), "discovered_areas": total_areas,
@@ -655,7 +656,8 @@ def audit(args):
         prefix = area["prefix"]
         print(f"[{index}/{len(areas)}] Auditing {prefix}", file=sys.stderr, flush=True)
         inspector = Inspector(root, paths, args.max_tool_calls, extra=toolkit.call if toolkit else None)
-        previous = [row for row in prior_records if row.get("prefix") == prefix]
+        previous = [row for row in prior_records if row.get("prefix") == prefix
+            and row.get("state") not in ("failed", "stopped_by_budget")]
         previously_read = {path for row in previous for path in row.get("tool_summary", {}).get("read_paths", [])}
         area_files = area["all_paths"]
         own = set(area_files)
@@ -781,10 +783,16 @@ def audit(args):
                 "gaps": open_gaps, "tool_summary": inspector.summary(), "candidate_ids": []}
             if toolkit:
                 area_record.update(model=model, route=route, context_leads={key: len(value) for key, value in context.items()})
-            pending = []
+            pending, seen_ids = [], set()
             for raw in combined("candidates", 6):
                 refs = grounded_refs(raw, inspector)
                 case = enrich_case(raw, prefix, inspector, refs)
+                if case["id"] in judged_ids or case["id"] in seen_ids:
+                    # Already judged in an earlier wave, or restated between passes: one verdict is enough.
+                    if case["id"] not in area_record["candidate_ids"]:
+                        area_record["candidate_ids"].append(case["id"])
+                    continue
+                seen_ids.add(case["id"])
                 if len(refs) < 2 or not all(case[k] for k in ("invariant", "entry_to_effect", "violating_condition", "next_test")):
                     case["state"] = "insufficient_source_support"
                     output["unresolved_hypotheses"].append(case)
