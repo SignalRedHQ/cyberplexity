@@ -147,7 +147,7 @@ pub fn prompt_evidence(
                     (overlap > 0).then_some((overlap, w))
                 })
                 .collect::<Vec<_>>();
-            related.sort_by(|a, b| b.0.cmp(&a.0));
+            related.sort_by_key(|a| std::cmp::Reverse(a.0));
             let related_sinks = related
                 .into_iter()
                 .take(2)
