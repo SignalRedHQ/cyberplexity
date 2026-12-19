@@ -54,7 +54,7 @@ Follow-up questions work in the same thread: the report stays in the session, an
 
 - An offline review of the fixture in `benchmarks/` ran end to end in a cloud session: clone, toolchain install, build, scanner step, binary, and the report returned to `reports/`.
 - The forwarder reached an API through a saved vault credential from inside the sandbox, and a host with no saved credential was refused cleanly.
-- A Full-mode cloud review needs your own saved Perplexity credential, so run one before relying on it.
+- A Full-mode, one-wave cloud review of the same fixture completed through a saved vault credential (December 2026). Agent, Search, Context, Embeddings, Decisions and the Orchestrator were all called through the forwarder, for $0.58. About one request in five failed with HTTP 502 within 50 ms, before reaching the API; two of ten areas produced no usable answer. The cause is not yet known, so treat cloud coverage as possibly lower than a local run's and check the report's `errors`.
 - Breachloom validation from a cloud run uses the same forwarder and has not been run end to end.
 
 ## Troubleshooting
