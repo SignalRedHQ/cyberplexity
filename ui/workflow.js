@@ -1,13 +1,27 @@
 function workflowFacts(){
  const trace=d.trace||[],review=d.security_review||{},source=latestSourceAudit(review);
  const auditEvents=[review.perplexity_audit,...(review.audit_addenda||[])].filter(Boolean).flatMap(run=>run.api_events||[]);
- const byComponent=name=>trace.filter(call=>call.component===name);
+ // Source-audit waves call every Perplexity tool, not only the Agent: sort their events by endpoint.
+ const auditTool=event=>{
+  const endpoint=String(event.endpoint||''),stage=String(event.stage||'');
+  if(endpoint==='search')return 'Search';
+  if(endpoint.endsWith('context'))return 'Context';
+  if(endpoint.endsWith('embeddings'))return 'Embeddings';
+  if(endpoint.endsWith('decisions'))return 'Decisions';
+  if(endpoint.startsWith('orchestrator'))return 'Orchestrator';
+  if(endpoint==='local'||endpoint==='forge'||/^(semgrep|tracker)/.test(stage))return 'Local';
+  return 'Agent';
+ };
+ const auditBy={};
+ for(const event of auditEvents)(auditBy[auditTool(event)]||=[]).push(event);
+ const byComponent=name=>[...trace.filter(call=>call.component===name),...(name==='Agent'?[]:auditBy[name]||[])];
+ const impact=source?.tool_impact||null;
  const current=review.breachloom_validation?.findings||[],related=review.breachloom_validation?.related_project_findings||[];
  const candidates=auditRows(review,'source_supported_candidates');
  const links=new Set((r.references||[]).map(item=>item.url).filter(Boolean));
  const candidateUrls=candidate=>new Set((candidate.references||[]).flatMap(ref=>[ref.url,ref.source_url]).filter(Boolean));
  const linked=candidates.filter(candidate=>[...candidateUrls(candidate)].some(url=>links.has(url)));
- return {trace,auditEvents,byComponent,review,source,current,related,candidates,linked,
+ return {trace,auditEvents,auditBy,impact,byComponent,review,source,current,related,candidates,linked,
   search:byComponent('Search'),context:byComponent('Context'),embeddings:byComponent('Embeddings'),
   decisions:byComponent('Decisions'),agent:byComponent('Agent'),orchestrator:byComponent('Orchestrator'),
   contextAccepted:r.context?.accepted,sourceCount:(r.references||[]).length,
@@ -29,14 +43,21 @@ function workflowCards(f){
  }
  const currentCounts=Object.fromEntries(['confirmed','proposed','rejected'].map(status=>[status,f.current.filter(item=>item.status===status).length]));
  const sampled=f.source?.coverage?.areas_touched,total=knownAreaTotal(f.source?.coverage?.areas_discovered,sampled||0);
+ const agentWave=f.auditBy.Agent||[];
+ const waveNote=(name,text)=>{
+  const count=(f.auditBy[name]||[]).length;
+  if(!count)return '';
+  const detail=f.impact?text(f.impact):'';
+  return `${fmt(count)} in source waves${detail?' · '+detail:''}`;
+ };
  const cards=[
   {id:'local',owner:'Cyberplexity',name:'Local harness',calls:null,metric:total===null?`${fmt(sampled||0)} areas`:`${fmt(sampled||0)}/${fmt(total)} areas`,result:'Source paths sampled',note:'Local execution'},
-  {id:'search',owner:'Perplexity',name:'Search',calls:f.search.length,result:`${f.sourceCount} ${f.sourceCount===1?'source':'sources'} retained`},
-  {id:'context',owner:'Perplexity',name:'Context',calls:f.context.length,result:f.contextAccepted==null?'Acceptance unknown':`${f.contextAccepted} passages accepted`},
-  {id:'embeddings',owner:'Perplexity',name:'Embeddings',calls:f.embeddings.length,result:f.indexed==null?'Index size unknown':`${fmt(f.indexed)} code windows`},
-  {id:'decisions',owner:'Perplexity',name:'Decisions',calls:f.decisions.length,result:`${f.decisions.length} review decisions`},
-  {id:'orchestrator',owner:'Perplexity',name:'Orchestrator',calls:f.orchestrator.length,result:`${f.orchestrator.length} review ${f.orchestrator.length===1?'pass':'passes'}`},
-  {id:'agent',owner:'Perplexity',name:'Agent',calls:f.agent.length+f.auditEvents.length,result:`${fmt(f.candidates.length)} source leads`,note:`${fmt(f.auditEvents.length)} source-wave calls`}
+  {id:'search',owner:'Perplexity',name:'Search',calls:f.search.length,result:!f.sourceCount&&f.auditBy.Search?'Advisory and candidate lookups':`${f.sourceCount} ${f.sourceCount===1?'source':'sources'} retained`,note:waveNote('Search',i=>`${fmt(i.supported_and_already_in_tracker_or_public??0)} supported leads found already public`)},
+  {id:'context',owner:'Perplexity',name:'Context',calls:f.context.length,result:f.contextAccepted==null?(f.auditBy.Context?'Public pages read for candidates':'Acceptance unknown'):`${f.contextAccepted} passages accepted`,note:waveNote('Context',i=>`${fmt(i.supported_using_public_research??0)} supported leads used public research`)},
+  {id:'embeddings',owner:'Perplexity',name:'Embeddings',calls:f.embeddings.length,result:f.indexed==null?(f.auditBy.Embeddings?'Code and docs indexed for retrieval':'Index size unknown'):`${fmt(f.indexed)} code windows`,note:waveNote('Embeddings',i=>`${fmt(i.supported_using_semantic_search??0)} supported leads used semantic search`)},
+  {id:'decisions',owner:'Perplexity',name:'Decisions',calls:f.decisions.length,result:`${fmt(f.decisions.length)} ranking and triage decisions`,note:waveNote('Decisions',i=>`${fmt(i.candidates_screened_by_decisions??0)} candidates screened out`)},
+  {id:'orchestrator',owner:'Perplexity',name:'Orchestrator',calls:f.orchestrator.length,result:f.auditBy.Orchestrator?'Security model, pattern plans, chains':`${f.orchestrator.length} review ${f.orchestrator.length===1?'pass':'passes'}`,note:waveNote('Orchestrator',()=>'')},
+  {id:'agent',owner:'Perplexity',name:'Agent',calls:f.agent.length+agentWave.length,result:`${fmt(f.candidates.length)} source leads`,note:`${fmt(agentWave.length)} source-wave calls`}
  ];
  if(f.review.breachloom_validation)cards.push({id:'breachloom',owner:'SignalRed Breachloom',name:'Validation',calls:null,metric:`${f.related.filter(item=>item.status==='confirmed').length+currentCounts.confirmed} confirmed`,result:`${f.related.filter(item=>item.status==='confirmed').length} in other same-host assessments`,note:`Here: ${currentCounts.proposed} proposed · ${currentCounts.rejected} rejected · calls unrecorded`});
  return cards;
@@ -52,13 +73,13 @@ function perplexityOverview(){
  return `<section class="flow-feature" aria-label="Tool activity"><div class="flow-map ${withBreachloom?'':'no-breachloom'}">${cards.map(workflowCard).join('')}</div></section>`;
 }
 function workflowUsage(f){
- const rows=[['Search',f.search,'Public source discovery'],['Context',f.context,'Page retrieval and relevance gate'],['Embeddings',f.embeddings,'Code-window indexing and retrieval'],['Decisions',f.decisions,'Check selection and routing'],['Agent',f.agent,'Planning, synthesis and repository investigation'],['Agent · source waves',f.auditEvents,'Area-by-area source audit'],['Orchestrator',f.orchestrator,'Baseline review guidance']];
+ const rows=[['Search',f.search,'Public source discovery'],['Context',f.context,'Page retrieval and relevance gate'],['Embeddings',f.embeddings,'Code-window indexing and retrieval'],['Decisions',f.decisions,'Check selection and routing'],['Agent',f.agent,'Planning, synthesis and repository investigation'],['Agent · source waves',f.auditBy.Agent||[],'Area discovery, challenge and final review'],['Orchestrator',f.orchestrator,'Security model, pattern plans and review guidance']];
  const max=Math.max(1,...rows.map(([,events])=>events.length));
  return `<div class="flow-usage">${rows.map(([name,events,purpose])=>{
   const cost=events.reduce((sum,event)=>sum+Number(event.cost_usd??event.usage?.cost?.total_cost??0),0);
   const price=cost>0&&cost<0.0001?'<$0.0001':cost?'$'+cost.toFixed(cost>=1?2:4):'—';
   return `<div class="flow-usage-row"><div><b>${esc(name)}</b><small>${esc(purpose)}</small></div><div class="flow-usage-track"><i style="width:${100*events.length/max}%"></i></div><strong>${fmt(events.length)} ${events.length===1?'call':'calls'}</strong><span>${price}</span></div>`;
- }).join('')}</div><p class="sub">Call bars share a linear scale. Costs are recorded API charges, excluding local scanner execution and Breachloom. The combined report may contain trace entries from earlier passes; source-wave calls are shown separately.</p>`;
+ }).join('')}</div><p class="sub">Call bars share a linear scale. Costs are recorded API charges, excluding local scanner execution and Breachloom. Each tool's row includes its calls from source-audit waves; only the Agent's are listed separately.</p>`;
 }
 function workflowSources(f){
  const batches=r.batches||[];
