@@ -224,6 +224,7 @@ def schema():
             continue
     semgrep = shutil.which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep") is not None
     return {"modes": list(MODES), "binary": BINARY.is_file(), "key": has_key(), "key_source": key_source(),
+            "cloud": shutil.which("perplexity") is not None,
             "semgrep": semgrep, "scanners": scanner_tools(),
             "options": [dict(o, choices=ids) if o["kind"] == "multi" else o for o in OPTIONS]}
 
@@ -386,6 +387,14 @@ class Run:
     def work(self):
         """Run every step of a launched review; always ends by closing the record."""
         plan, output, code, receipts = self.plan, self.watch.output, None, None
+        if plan.get("cloud"):
+            try:
+                with self.watch.log.open("ab") as log:
+                    code = self.spawn(plan["cloud"], subprocess.DEVNULL, log).wait()
+                written = output.stat().st_size > 0
+            except (OSError, ValueError, subprocess.SubprocessError):
+                written = False
+            return self.close(code, written)
         try:
             command = list(plan["command"])
             if plan["scan"] and not self.stopping:
@@ -499,7 +508,7 @@ def launch(data, reports, projects, report_file, extra=()):
     EXTRA holds binary flags given verbatim on a command line; the binary validates them itself.
     """
     allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible",
-               "clean_copy", "commit", "subdir"}
+               "clean_copy", "commit", "subdir", "where"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("Unexpected run request.")
     project = next((item for item in projects if item["name"] == data.get("project")), None)
@@ -514,7 +523,12 @@ def launch(data, reports, projects, report_file, extra=()):
     instructions = data.get("instructions") or ""
     if not isinstance(instructions, str) or len(instructions.encode()) > BRIEF_BYTES or "\x00" in instructions:
         raise ValueError("Additional instructions must be text of at most 8 KiB.")
-    if not BINARY.is_file():
+    cloud = data.get("where", "local") == "cloud"
+    if data.get("where", "local") not in ("local", "cloud"):
+        raise ValueError("Choose where the review runs.")
+    if cloud and shutil.which("perplexity") is None:
+        raise ValueError("Install the Perplexity CLI to run in Perplexity Cloud.")
+    if not cloud and not BINARY.is_file():
         raise ValueError("Build the harness first: cargo build --release")
     folder = (reports / project["name"]).resolve()
     output, record_path = folder / f"{name}.json", folder / f"{name}.run"
@@ -522,6 +536,35 @@ def launch(data, reports, projects, report_file, extra=()):
     options = schema()["options"]
     argv = arguments(mode, data.get("options", {}), folder / name, report_file, options)
     argv += [str(item) for item in extra]
+    if cloud:
+        # The same review, started in Perplexity Cloud by scripts/review.py. Options that name files on
+        # this computer cannot follow it there.
+        local_only = sorted(spec["label"] for spec in options if spec["flag"] in data.get("options", {})
+                            and spec["kind"] in ("path", "paths", "output", "report")
+                            and convert(spec, data["options"][spec["flag"]], folder / name, report_file))
+        if local_only:
+            raise ValueError("These options name files on this computer and need a local run: " + ", ".join(local_only))
+        with LAUNCH:
+            if any(run.record["project"] == project["name"] and run.alive() for run in RUNS.values()):
+                raise ValueError("This project already has a review running.")
+            if output.exists() or record_path.exists():
+                raise FileExistsError(name)
+            command = [sys.executable, str(ROOT / "scripts/review.py"), project["repository"], "--where", "cloud",
+                       "--project", project["name"], "--name", name, "--mode", mode, "--no-threat-analysis"]
+            if instructions.strip():
+                command += ["--instructions", instructions]
+            command += [flag for flag, on in (("--no-scan", data.get("scan", True) is False),
+                                              ("--codeql-eligible", data.get("codeql_eligible") is True),
+                                              ("--clean-copy", data.get("clean_copy") is True)) if on]
+            for path in (output, output.with_suffix(".stderr.txt")):
+                path.open("xb").close()
+            record = {"project": project["name"], "name": name, "mode": mode, "pid": 0, "where": "cloud",
+                      "started": int(time.time()), "status": "running", "exit": None,
+                      "command": ["review.py", *command[2:], *argv]}
+            write_record(record_path, record)
+            run = Run(record, record_path, Pending(output, reports), {"cloud": [*command, *argv]})
+            register(run)
+        return {"report": run.watch.key, "name": name, "project": project["name"]}
     after = []
     for item in [item for item in argv if item.startswith("--dashboard=")]:
         # Rendering afterwards keeps campaign checkpoints in the private temp folder.

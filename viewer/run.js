@@ -95,6 +95,9 @@ function runView(catalog,params){
 
  function summary(){
   const parts=[MODES[mode.value]?MODES[mode.value][0]:mode.value];
+  const cloud=get('run-where').value==='cloud';
+  get('run-where-help').textContent=cloud?'The same review runs in a Perplexity Computer cloud session and the report comes back here. It fetches pushed commits by Git and uses the Perplexity key saved in your credential vault.':'The harness and scanners run on this computer.';
+  if(cloud)parts.push('in Perplexity Cloud');
   if(get('run-scan').checked)parts.push('scanners first');
   if(mode.value==='full'){
    const minutes=Number(value('audit-max-minutes')),waves=Number(value('audit-max-waves'));
@@ -136,7 +139,9 @@ function runView(catalog,params){
   for(const group of get('run-groups').children)group.hidden=![...group.querySelectorAll('.run-grid>*')].some(el=>!el.hidden);
   status();
   summary();
-  submit.disabled=!schema.binary||!!source.missing;
+  get('run-where').options[1].disabled=!schema.cloud;
+  if(!schema.cloud){get('run-where').value='local';get('run-where').options[1].textContent='Perplexity Cloud (install the Perplexity CLI)';}
+  submit.disabled=(!schema.binary&&get('run-where').value!=='cloud')||!!source.missing;
  }
 
  async function load(){
@@ -183,7 +188,7 @@ function runView(catalog,params){
    if(value!==undefined)options[f.o.flag]=value;
   }
   const body={project:project.value,mode:mode.value,options,update_checkout:get('run-update').checked,
-   scan:get('run-scan').checked,codeql_eligible:get('run-scan').checked&&get('run-codeql').checked&&!get('run-codeql-row').hidden};
+   where:get('run-where').value,scan:get('run-scan').checked,codeql_eligible:get('run-scan').checked&&get('run-codeql').checked&&!get('run-codeql-row').hidden};
   if(!get('run-clean').hidden&&get('run-clean-copy').checked)body.clean_copy=true;
   if(get('run-name').value.trim())body.name=get('run-name').value.trim();
   if(get('run-instructions').value.trim())body.instructions=get('run-instructions').value;

@@ -26,6 +26,7 @@ Static tools can find useful signals but often leave the harder work to the revi
 | [Decisions](https://docs.perplexity.ai/docs/decisions/decisions) | Score which policy and quality observations merit human review, rank source areas by likelihood of a finding from Semgrep, scanner and semantic leads, and screen candidates before the costly challenge pass. |
 | [Orchestrator](https://docs.perplexity.ai/docs/orchestrator/quickstart) | Route evidence summaries to an appropriate model in the baseline review. In audit waves it is the gateway for plain completions on a named model: the documented security model, Semgrep plans per lens, identifier extraction and attack chains. |
 | [Agent](https://docs.perplexity.ai/docs/agent-api/quickstart) | Read bounded source, build threat and role models, challenge hypotheses, and run iterative audit waves with local read, semantic search, Semgrep and research tools. |
+| [Computer](https://www.perplexity.ai/computer) and the [Perplexity CLI](https://github.com/perplexityai/perplexity) | Run the whole harness server-side in a cloud sandbox with a vault-held key, and drive reviews from the terminal in plain language. |
 
 Perplexity Agent and Orchestrator are analysis teammates, not a red team service, they refuse pentesting requests. Source review also cannot establish behavior on a deployed system.
 
@@ -49,129 +50,85 @@ Cyberplexity gives Breachloom a deeper white box starting point: architecture, r
 
 ## Quick start
 
-There are six ways to run a review. They differ in where the code runs, what you install, and how much of the pipeline you get. Routes 1, 2, 3 and 6 end in one schema 8 JSON report that the viewer opens; routes 4 and 5 say below what they produce.
+A review is one command. It fetches the source, runs the scanners that are installed, runs the harness with all six Perplexity tools and writes one JSON report:
 
-### Choose how to run
+```bash
+python3 scripts/review.py https://github.com/OWNER/REPO
+```
 
-| Route | Runs on | You need | Dependency and code scanners | Source audit | Pick it when |
-| --- | --- | --- | --- | --- | --- |
-| [1. Local viewer](#1-local-viewer) | Your computer | Rust, Python 3, a Perplexity API key | Runs the ones installed locally before the review | Full wave pipeline, all six Perplexity tools | You want a form, live progress and the report in one place |
-| [2. Command line](#2-command-line) | Your computer | Rust, a Perplexity API key | Imports reports you pass in; runs bundled Semgrep queries with `--threat-analysis` | Full wave pipeline | You script reviews, run them in CI, or need exact flags |
-| [3. Coding agent](#3-coding-agent) | Your computer, driven by the agent | Any harness that reads `AGENTS.md`, plus route 2's needs | Whatever the agent runs for you | Full wave pipeline | You want to say "review this repository" and have the handoff to Breachloom done too |
-| [4. Perplexity Computer](#4-perplexity-computer) | Computer's sandbox | A Computer account and Python 3 to build the plugin once; no API key | Installed and run inside the sandbox | Computer's own research tools following the packaged skill | You want almost no local setup and follow-up questions in one thread |
-| [5. Agent Sandbox, source waves](#5-agent-sandbox-source-waves-only) | Perplexity Agent Sandbox | Python 3, a Perplexity API key, a GitHub repository | None | Agent, Search and Context only | You want a quick cloud review with no Rust toolchain |
-| [6. Agent Sandbox, scanners and waves](#6-agent-sandbox-scanners-and-waves) | Perplexity Agent Sandbox | Same as route 5 | Installed and run inside the sandbox | Same as route 5, combined with the static baseline | You want scanners and waves without a local toolchain |
+The only choice is where that command runs.
 
-Routes 1 to 3 run the same release binary and give the deepest review. Routes 4 to 6 run remotely and use a simpler source audit: they do not use the Embeddings index, Decisions triage or Orchestrator stages described under [How a source-audit wave uses Perplexity](#how-a-source-audit-wave-uses-perplexity).
+| | Local | Server-side |
+| --- | --- | --- |
+| Where the checkout, scanners and harness run | Your computer | A [Perplexity Computer](https://www.perplexity.ai/computer) cloud session |
+| Add to the command | nothing (`--where local`) | `--where cloud` |
+| Perplexity API key | `PERPLEXITY_API_KEY` or `.env` | A credential saved in your Perplexity vault; the sandbox never holds it |
+| You need | Rust, Python 3, and Semgrep for threat analysis | The [Perplexity CLI](https://github.com/perplexityai/perplexity), signed in |
+| Source it can read | Any folder or URL you can reach | Commits already pushed to a Git remote |
+| Result | `reports/<project>/<name>.json` | The same file, brought back to `reports/<project>/` |
 
-### Running fully on Perplexity
+Both run the same script, binary, scanners and stages with the same options, so a report says the same things wherever it was made. Its numbers still vary from run to run, because the models do.
 
-Every stage of a review can run on Perplexity's servers. Only the optional live validation by Breachloom runs outside Perplexity, on SignalRed's platform.
-
-- **Through the API:** [route 6](#6-agent-sandbox-scanners-and-waves) runs the scanners in Perplexity's Agent Sandbox, then runs the source waves with the Agent, Search and Context tools. It publishes the harness as a custom skill to your API Project. Your machine only starts the run and keeps its state files. Private repositories are read through the GitHub connector on the same API Project. No Rust toolchain, scanners or source checkout are needed locally.
-- **Through Perplexity Computer:** with [route 4](#4-perplexity-computer), Computer builds the harness, installs the scanners and reviews the source in its own sandbox, and you sign in with OAuth instead of an API key. You can ask follow-up questions in the same thread. If you run Computer against a connected device, it uses that device instead; choose the Cloud sandbox to keep everything on Perplexity's servers.
-- **What you give up:** both routes skip the Embeddings index, Decisions triage and Orchestrator stages, which only the local binary runs (routes 1 to 3). Opening a report in `python3 scripts/view_reports.py` runs a viewer on your machine, but the report can also be read in the Computer thread.
-
-A Breachloom key or SignalRed account is **not required** for any route. Missing scanner tools and skipped scopes are recorded as gaps, never as clean scans.
-
-### Setup for the local routes
-
-Routes 1 to 3 need the key and the binary. From this repository root:
+### Run locally
 
 ```bash
 cp .env.example .env
 chmod 600 .env          # then replace the PERPLEXITY_API_KEY placeholder
 cargo build --release
+python3 scripts/review.py /path/to/checkout      # or a repository URL
 ```
 
-A `PERPLEXITY_API_KEY` already set in your shell takes precedence over `.env`. Use `--perplexity-env-file /path/to/file.env` to choose a file for one run. `.env` is ignored by Git. The offline baseline needs no key.
+A `PERPLEXITY_API_KEY` already set in your shell takes precedence over `.env`. `.env` is ignored by Git.
 
-For optional Breachloom access, set `BREACHLOOM_API_URL` and either `BREACHLOOM_API_KEY` or `BREACHLOOM_TOKEN` in the same `.env` file. Its helper scripts read `.env` from the current working directory by default, or another file selected with `--env-file`.
-
-### 1. Local viewer
+### Run server-side on Perplexity
 
 ```bash
-python3 scripts/view_reports.py
+curl -fsSL https://releases.perplexity.ai/install.sh | sh    # the Perplexity CLI, once
+perplexity login
+perplexity computer credentials add --host api.perplexity.ai # paste your API key at the hidden prompt, once
+python3 scripts/review.py https://github.com/OWNER/REPO --where cloud
 ```
 
-Open `http://127.0.0.1:8765/`, choose **New project**, enter a repository URL or local folder, then **Run review**.
+The script starts a Computer session in Perplexity Cloud, which clones this harness at your current commit, installs Rust and Semgrep in its sandbox, builds, and runs the same `scripts/review.py` there. When it ends, the report and its log are saved to `reports/<project>/` here, and the session link is printed so you can ask follow-up questions in that thread.
 
-- The form defaults to Full mode with threat analysis and exposes every command-line option under **Advanced options**. Optional additional instructions are sent to Perplexity as the audit brief. A summary above **Start review** says what the run will do, how long it may take and what is sent to Perplexity.
-- The top of the form says where the Perplexity key comes from, and warns when a key in the environment overrides a different one in `.env`.
-- For a local folder it shows the current commit and how many untracked, ignored and modified entries the folder holds. Tick **Review committed files only** to review a fresh copy of that commit instead of the working folder.
-- Before the review it runs the dependency and code scanners available on this computer (npm, pnpm and cargo audits, Snyk with `SNYK_TOKEN`, CodeQL once you confirm use rights) and records anything skipped as a gap. The form lists which of them it found. This is the only local route that runs them for you.
-- **Validation after each wave** defaults to `auto`, which can run the reviewed project's own tests on this computer. Choose `none` for code you do not trust.
-- It then starts the same release binary as route 2, follows its progress, and can stop a run it started. No coding agent is involved.
-- URL projects are cloned at their latest commit into `.cache/checkouts/`. Run files are saved beside the report in `reports/<project>/`.
+- **The key stays in the vault.** Inside the sandbox a small forwarder runs behind `pplx credentials run`, and the review reaches `api.perplexity.ai` through it. Neither the review nor the Computer agent sees the key.
+- **Source is fetched by Git.** For a local folder the script sends its remote URL and current commit, so push first; uncommitted and unpushed work never leaves your computer. A private repository needs Computer's GitHub connector.
+- **Computer is the operator, not the reviewer.** Its instructions are to run the script and return the file. The findings come from the harness, exactly as they do locally.
+- It spends Computer credits for the session and API credits for the review. See [Running in Perplexity Cloud](docs/perplexity-computer.md) for how it works, limits and troubleshooting.
 
-Limits: the viewer listens on localhost only and runs one review per project at a time. For Breachloom it can write the handoff payload and attach returned results; validating findings through a reviewed import is done with the scripts under [Optional live validation](#optional-live-validation).
+### Options, the same in both places
 
-### 2. Command line
+| Option | Meaning |
+| --- | --- |
+| `--mode full` | `full` (default) uses every Perplexity tool and runs the source audit. `agent`, `online` and `decider` use fewer; `offline` makes no Perplexity calls and needs no key. |
+| `--audit-max-waves=6` | Source-audit waves; each wave takes one security lens. `0` continues until another budget ends it. |
+| `--audit-max-minutes=60` | Time budget for the source audit. A run that reaches a budget pauses with partial coverage and says so. |
+| `--audit-areas-per-wave=12` | Source areas audited in a wave. |
+| `--audit-validation=auto` | What may check a candidate after each wave. `auto` and `local` can run the reviewed project's own tests where the review runs; `none` never executes project code; `breachloom` hands off to [Breachloom](#optional-live-validation). |
+| `--instructions "..."` | Additional instructions, sent to Perplexity as the audit brief. |
+| `--commit SHA`, `--subdir PATH`, `--clean-copy` | Pin a URL target to a commit, review one subfolder, or review a fresh clone of a local folder's commit instead of its working files. |
+| `--no-scan`, `--codeql-eligible` | Skip the dependency and code scanners, or confirm that CodeQL's terms allow scanning this source. |
+| `--project NAME`, `--name NAME` | Where the report goes: `reports/<project>/<name>.json`. |
 
-```bash
-mkdir -p reports/example
-./target/release/cyberplexity /path/to/repository --full --threat-analysis \
-  > reports/example/full.json
-python3 scripts/view_reports.py     # browse the result
-```
+Every other harness option passes through unchanged, written as `--flag=value`; `target/release/cyberplexity --help` lists them. Options that name a file on your computer (imported scanner reports, a saved plan) apply to local runs.
 
-- Drop `--full` for an offline baseline that makes no Perplexity calls. `--threat-analysis` needs Semgrep installed.
-- The harness reads every file under the folder you give it, including untracked ones. Review a clean clone if the working copy holds notes or secrets.
-- A full run is bounded by `--audit-max-minutes` (default 60) and `--audit-max-waves` (default 6). A run that reaches a budget pauses with partial coverage and says so in the report.
-- Dependency scanners are not run for you. Pass their reports with `--npm-audit`, `--pnpm-audit`, `--cargo-audit`, `--snyk`, `--codeql` or `--semgrep`. `python3 scripts/view_scan.py /path/to/repository reports/example/scans` runs the installed ones and writes the matching flags to `scans/scan.json`.
-- To research comparable public products, add `--project-description "<public project role>"`. This description is sent to Perplexity. Without it, searches stay grounded in observed technologies.
-- `--embed-source` enables source-window retrieval through Embeddings. See `--help` for budgets, scanner imports and specialist overrides.
+- A local folder is read as it is, including untracked and ignored files. Use `--clean-copy` if the working copy holds notes or secrets.
+- The scanner step runs npm, pnpm and cargo audits, Snyk with `SNYK_TOKEN`, and CodeQL once you confirm use rights. Anything it cannot run is recorded as a gap, never as a clean scan.
+- To research comparable public products, add `--project-description="<public project role>"`. That text is sent to Perplexity.
 
-The viewer accepts schema 8 files under `reports/<project>/` ending in `.json` or `.json.gz` up to 64 MiB after decompression. To refresh an older standalone page from its saved data, run `python3 scripts/render_report_html.py --report reports/example/review.json --output reports/example/review.html`.
+### Ways to start it
 
-### 3. Coding agent
+These are front ends to the same command, not different reviews.
 
-Open this repository in Claude Code, Codex, Cursor or another harness that reads `AGENTS.md`, and ask:
+- **Perplexity CLI.** Open this repository with [`perplexity`](https://github.com/perplexityai/perplexity) and ask, for example, "review github.com/OWNER/REPO, three waves, in the cloud". It loads the [review skill](.agents/skills/cyberplexity-review/SKILL.md) from this repository and runs `scripts/review.py` for you. Other coding agents can follow [AGENTS.md](AGENTS.md) to do the same.
+- **Viewer.** `python3 scripts/view_reports.py`, open `http://127.0.0.1:8765/`, choose **New project**, then **Run review**. The form has a **Where it runs** choice, shows every option under **Advanced options**, says where the key comes from and what will be sent to Perplexity, follows progress and can stop a run it started. It listens on localhost only and runs one review per project at a time.
+- **Terminal.** The command above. It prints the report path when it ends.
 
-> Review /path/to/repository with Cyberplexity.
+Reports from either place appear in the viewer. It accepts schema 8 files under `reports/<project>/` ending in `.json` or `.json.gz` up to 64 MiB after decompression.
 
-`AGENTS.md` tells the agent how to build, which key is used, to review a clean checkout, where to write the report, and how to summarize it honestly. The agent runs route 2 for you, so the review itself is identical. What the agent adds is the work around it: cloning, watching progress, reading the report, and the [Breachloom handoff](#optional-live-validation) when you ask for live validation.
+For optional Breachloom access set `BREACHLOOM_API_URL` and either `BREACHLOOM_API_KEY` or `BREACHLOOM_TOKEN` in `.env` for local runs, or save a credential for the Breachloom host in your Perplexity vault for cloud runs.
 
-Limits: the agent needs permission to run shell commands and reach the Perplexity API. It spends your Perplexity credits; a default full run on a large repository takes about an hour.
-
-### 4. Perplexity Computer
-
-```bash
-python3 scripts/computer_plugin_bundle.py --output dist/cyberplexity-computer-plugin.zip
-```
-
-Upload the ZIP in Computer under **Plugins → Add custom → Upload plugin or skill**, then ask Computer to audit a repository at a given commit. The plugin carries the harness source, a static runner and the report query tool, and no credentials. Computer builds the harness in its own sandbox, runs the scanners it can install there, reviews source with its own research tools, and keeps a static baseline report and its audit ledger in the thread for follow-up questions. `scripts/combine_computer_static.py` merges the two into one schema 8 report.
-
-Limits: Computer signs in with OAuth, and a Perplexity API key is not used, so the API wave pipeline of routes 1 to 3 does not run here. Private repositories need Computer's GitHub connection. An installed plugin is not evidence that a scanner ran; check the receipts in the result. A Computer thread can also be driven from an MCP client instead of the Computer UI. See [Running Cyberplexity in Perplexity Computer](docs/perplexity-computer.md).
-
-### 5. Agent Sandbox, source waves only
-
-Needs only Python 3 and a Perplexity API key; nothing is built locally.
-
-```bash
-python3 scripts/perplexity_cloud.py --github-repo OWNER/REPO \
-  --github-ref <40-character commit> \
-  --state reports/example/cloud-state.json --output reports/example/cloud-ledger.json
-```
-
-The Agent clones the repository inside Perplexity's Sandbox and audits it in waves. Model claims without a successful Sandbox command are discarded. The run resumes from `--state`.
-
-Limits: no scanners, and the output is a campaign ledger rather than a full report unless you also pass `--baseline-report`, `--baseline-commit` and `--enriched-report`. A private repository needs `--github-connector` and the GitHub connector on the same API Project as the key.
-
-### 6. Agent Sandbox, scanners and waves
-
-```bash
-python3 scripts/perplexity_full_cloud.py --github-repo OWNER/REPO \
-  --github-ref <40-character commit> --state-dir reports/example-cloud
-```
-
-This runs the static baseline in the Sandbox first (Semgrep, npm, pnpm and cargo audits, CodeQL with `--codeql-eligible`), then the source waves of route 5, and writes one combined report to `reports/example-cloud/combined.json`, which the viewer lists as project `example-cloud`.
-
-The first run publishes the Cyberplexity harness to your API Project as a custom skill, and later runs reuse it or revise it when the harness changes. Its ID is kept in the ignored file `.cyberplexity-skills.sandbox.json`. Pass `--source-skill-id` to use a skill you published yourself.
-
-Limits: the static stage can take up to `--static-max-minutes` (default 90) and resumes on the next call. The defaults audit one wave of eight areas; raise `--max-waves` and `--areas-per-wave` for more. Private repositories have the same connector requirement as route 5.
-
-### Reading the report
+## Reading the report
 
 Review plan groups unsupported version changes under **Excluded advice** when the referenced package, manifest and action disagree or lack evidence. The check establishes package identity only. Verify the proposed version separately. **Export JSON** retains the original evidence, including excluded text. The harness rejects upgrade recommendations for packages absent from the reviewed manifests.
 
@@ -202,11 +159,9 @@ Public lookups happen only when the audited folder is the root of a checkout who
 
 The all-tools figures are four runs of nearly the same code; the plain-loop figure is a single run, so treat that row as indicative. The all-tools runs that missed a flaw each missed a different one, so a difference of one is noise. About half of the all-tools spend is the challenge, a third the final review and a tenth discovery on the scout model; Embeddings, Decisions, Search, Context and the Orchestrator together cost under $0.10. The plain loop audits one area at a time and does not deduplicate, which accounts for most of its wall time and candidate count. A fixture this small says little about yield on a large codebase: there, expect most waves to end with every candidate rejected.
 
-In the remote routes (4 and 6) each scanner gets a scope and an execution receipt; unavailable tools do not count as completed scans.
-
 ## Review roles and skills
 
-The [Computer audit skill](skills/cyberplexity-computer/SKILL.md) coordinates the general source review. Its [remote test runner](skills/cyberplexity-remote-test/SKILL.md) handles SAST and SCA execution and receipts; these are workflow stages, not separate empty skill stubs. The dedicated [threat-modeling skill](skills/threat-modeling/SKILL.md) guides actor, asset, role, boundary, flow, and invariant analysis. [Cryptography](skills/cryptography-review/SKILL.md), [game economics](skills/game-economics/SKILL.md), and [AWS configuration](skills/aws-configuration-audit/SKILL.md) are specialist packs selected from evidence or forced with `--section ID`. Use `--skip-section ID` to suppress one. All sections feed the same report and dashboard.
+The [review skill](.agents/skills/cyberplexity-review/SKILL.md) tells the Perplexity CLI how to run a review, and the [Computer skill](skills/cyberplexity-computer/SKILL.md) tells a Computer session to run the whole harness in its sandbox. The [remote test runner](skills/cyberplexity-remote-test/SKILL.md) handles SAST and SCA execution and receipts. The dedicated [threat-modeling skill](skills/threat-modeling/SKILL.md) guides actor, asset, role, boundary, flow, and invariant analysis. [Cryptography](skills/cryptography-review/SKILL.md), [game economics](skills/game-economics/SKILL.md), and [AWS configuration](skills/aws-configuration-audit/SKILL.md) are specialist packs selected from evidence or forced with `--section ID`. Use `--skip-section ID` to suppress one. All sections feed the same report and dashboard.
 
 ## Optional live validation
 

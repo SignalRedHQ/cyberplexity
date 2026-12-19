@@ -342,7 +342,14 @@ def unpack_result(archive, folder):
             name = item.filename
             if item.is_dir() or "/" in name or "\\" in name or name.startswith(".") or not name:
                 continue
-            (folder / name).write_bytes(bundle.read(item))
+            target = folder / name
+            if name.endswith(".run") and target.exists():
+                continue  # the viewer's own record of a run it started
+            if name.endswith(".stderr.txt") and target.exists():
+                with target.open("ab") as log:  # keep what was logged here, then the cloud's log
+                    log.write(bundle.read(item))
+                continue
+            target.write_bytes(bundle.read(item))
 
 
 def run_cloud(args, extra):
@@ -360,7 +367,8 @@ def run_cloud(args, extra):
     repository = str(Path(args.target).expanduser().resolve()) if is_folder(args.target) else args.target
     ensure_project(args.project, repository)
     folder = view_reports.REPORTS / args.project
-    if (folder / f"{args.name}.json").exists():
+    existing = folder / f"{args.name}.json"
+    if existing.exists() and existing.stat().st_size:  # the viewer reserves the name with an empty file
         stop(f"reports/{args.project}/{args.name}.json already exists; choose another --name")
     stage = Path(tempfile.mkdtemp(prefix="cyberplexity-cloud-"))
     harness_url, harness_commit, _ = published(ROOT, "the Cyberplexity checkout")
