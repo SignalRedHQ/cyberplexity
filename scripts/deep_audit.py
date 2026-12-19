@@ -638,7 +638,8 @@ def repair_references(raw, agent, toolkit, inspector, prefix, model, cached):
     listed = raw.get("references") if isinstance(raw.get("references"), list) else []
     windows = []
     for ref in listed[:6]:
-        if isinstance(ref, dict) and ref.get("path") in inspector.paths and isinstance(ref.get("line"), int):
+        # Only files the discovery model actually opened: repair corrects a quote, it does not extend what was read.
+        if isinstance(ref, dict) and ref.get("path") in inspector.read_spans and isinstance(ref.get("line"), int):
             text = toolkit.code({"path": ref["path"], "first_line": max(1, ref["line"] - 15),
                 "last_line": ref["line"] + 15}, inspector, 31)
             if text and not any(text == window["code"] for window in windows):
@@ -820,7 +821,7 @@ def audit(args):
                     elsewhere = toolkit.recorded_elsewhere(prefix)
                     if elsewhere:
                         followup += "\nAlready recorded by other areas (do not report again): " + json.dumps(elsewhere, ensure_ascii=False)
-                    # The cheap scout maps the area first; the routed model then works from that map
+                    # The scout maps the area first; a later pass then works from that map
                     # and from the code Embeddings finds for the open gaps, instead of starting over.
                     if "routing" in toolkit.features:
                         # Discovery runs on the scout model. A later pass starts a new conversation without
@@ -833,7 +834,7 @@ def audit(args):
                         gap_code = toolkit.code_for(last.get("gaps", [])[:4], inspector)
                         if not unread and not gap_code:
                             # Another pass is worth it only if it has something new to read: an unread file of this
-                            # area, or code that answers an open question. (A routed model was asked this before
+                            # area, or code that answers an open question. (A model router was asked this before
                             # and said yes 31 times out of 31.)
                             route = {"outcome": "nothing_new_to_read"}
                             break
@@ -846,7 +847,10 @@ def audit(args):
                             followup += ("\nCode Embeddings matched to the open gaps, already read and quotable: "
                                 + json.dumps(gap_code, ensure_ascii=False))
                 try:
-                    left = args.max_tool_calls - inspector.calls
+                    if malformed and not passes:
+                        # The first attempt produced nothing usable: the retry starts over, so give it a full first-pass allowance.
+                        inspector.max_calls = inspector.calls + -(-args.max_tool_calls * 2 // 3)
+                    left = inspector.max_calls - inspector.calls
                     if pass_index == 0 and args.passes_per_area > 1:
                         left = min(left, -(-args.max_tool_calls * 2 // 3))  # the first pass may not spend the whole area budget
                     result = agent.run(prompt + followup, AREA_SCHEMA, "audit:"+prefix,
@@ -914,6 +918,12 @@ def audit(args):
                         refs = repaired
                         case = enrich_case(raw, prefix, inspector, refs)
                         case["references_repaired"] = True
+                        # New references mean a new id: it may be one that already has a verdict.
+                        if case["id"] in judged_ids or case["id"] in seen_ids:
+                            if case["id"] not in area_record["candidate_ids"]:
+                                area_record["candidate_ids"].append(case["id"])
+                            continue
+                        seen_ids.add(case["id"])
                 if len(refs) < 2 or not complete:
                     # Kept with what the model actually cited and why it fell short, so a lost lead can be followed up.
                     listed = raw.get("references") if isinstance(raw.get("references"), list) else []
@@ -1037,8 +1047,8 @@ def main():
     parser.add_argument("--exclude-prefix", action="append", default=[], help="Path prefix to leave out (repeatable)")
     parser.add_argument("--resume", action="store_true", help="Continue from OUTPUT.partial without repeating completed areas")
     parser.add_argument("--perplexity-tools", default="all",
-        help="Context tools for each wave: all, none, or a comma list (embeddings, search, research, semgrep, decisions, routing, cache)")
-    parser.add_argument("--scout-model", help="Cheaper discovery model the Orchestrator may route routine areas to")
+        help="Context tools for each wave: all, none, or a comma list (embeddings, docs, search, research, semgrep, decisions, routing, cache)")
+    parser.add_argument("--scout-model", help="Cheaper model for discovery passes; the main model challenges and reviews")
     args = parser.parse_args()
     if (not 1 <= args.max_areas <= 100 or not 1 <= args.max_minutes <= 240
             or not 4 <= args.max_tool_calls <= 48 or not 1 <= args.min_files_per_area <= 48

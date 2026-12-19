@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 import hashlib
 import json
 import os
@@ -296,7 +297,9 @@ class Toolkit:
             saved[key] = value
             try:
                 store.parent.mkdir(parents=True, exist_ok=True)
-                store.write_text(json.dumps(saved))
+                pending = store.with_name(f"derived.{os.getpid()}.tmp")
+                pending.write_text(json.dumps(saved))
+                pending.replace(store)  # atomic, so another process never reads half a file
             except OSError:
                 pass
 
@@ -636,7 +639,7 @@ class Toolkit:
     def counter_evidence(self, case, inspector=None, limit=3):
         """Code where the switch that enables a candidate's surface meets the control it says is missing.
 
-        A routed model names the identifiers; the search itself is local and exhaustive, across every
+        A small model names the identifiers; the search itself is local and exhaustive, across every
         language, so validation that forbids the claimed combination is put in front of the reviewer.
         """
         if "routing" not in self.features:
@@ -851,7 +854,8 @@ class Toolkit:
                 if not {"search", "decisions"} <= self.features:
                     self.dependencies = []
                 else:
-                    parts = [(self.report.get("inventory") or {}).get("manifests") or [], len(self.chunks)]
+                    # Advisories change: the saved answer is reused within a calendar month, then refreshed.
+                    parts = [(self.report.get("inventory") or {}).get("manifests") or [], len(self.chunks), date.today().strftime("%Y-%m")]
                     saved = self.recall("dependency_leads", parts)
                     if isinstance(saved, list):
                         self.dependencies = saved
@@ -944,8 +948,9 @@ class Toolkit:
         try:
             found = self.research(queries, [])
         except RuntimeError as exc:
-            self.errors.append(f"Public check unavailable: {exc}")
-            return []
+            if not isinstance(exc, OutOfTime):
+                self.errors.append(f"Public check unavailable: {exc}")
+            return None  # not looked up: the caller must not record it as done
         pages = [{"url": page["url"], "title": page["title"], "passage": page["passage"][:1100]}
                  for page in found.get("read_pages") or []][:3]
         return pages or [{"url": row["url"], "title": row["title"], "passage": row["excerpt"]}
@@ -1058,6 +1063,13 @@ class Toolkit:
                     items.append(item)
         return items[:14]
 
+    def tracker_complete(self, case):
+        """True when every tracker search for this candidate's code names has an answer."""
+        if not (self.forge_repository() and "search" in self.features):
+            return True
+        with self.lock:
+            return all(name in self.tracker for name in self.code_names(case))
+
     def research_notes(self, prefix, limit=5):
         """Baseline Search and Context passages, most relevant to this area first."""
         research = self.report.get("research") or {}
@@ -1142,7 +1154,7 @@ class Toolkit:
         return {"matches": matches, "rules_run": len(rules), **({"errors": rejected} if rejected else {})}
 
     def plan_semgrep(self, lens, languages):
-        """Ask a routed model for patterns that enumerate this lens's risky shapes, then run them."""
+        """Ask the scout model for patterns that enumerate this lens's risky shapes, then run them."""
         languages = [language for language in languages if language in SEMGREP_LANGUAGES]
         if "semgrep" not in self.features or not languages or lens in self.plans:
             return self.plans.get(lens, [])
@@ -1398,7 +1410,10 @@ class Toolkit:
         if triage.get("public_checked") or "search" not in self.features:
             return triage
         public, tracker = self.public_check(case), self.tracker_items(case)
-        triage.update(public_checked=True, tracker_items=tracker, public_passages=public,
+        # Recorded as done only if both lookups really ran, so a failed or rate-limited one is retried next time.
+        triage["public_checked"] = public is not None and self.tracker_complete(case)
+        public = public or []
+        triage.update(tracker_items=tracker, public_passages=public,
             public_sources=[{"url": page["url"], "title": page["title"]} for page in public])
         if (public or tracker) and "decisions" in self.features:
             claim = {key: case.get(key) for key in ("title", "invariant", "attacker", "preconditions",
@@ -1431,7 +1446,7 @@ class Toolkit:
 
 
 def attack_chains(toolkit, supported):
-    """Ask a routed model how supported candidates combine. Chains are hypotheses built only from recorded candidates."""
+    """Ask the main model how supported candidates combine. Chains are hypotheses built only from recorded candidates."""
     if toolkit is None or "routing" not in toolkit.features or len(supported) < 2:
         return []
     cards = {f"c{index}": case for index, case in enumerate(supported[:40])}

@@ -113,7 +113,7 @@ pub struct Cli {
     /// Source areas audited at once within a wave
     #[arg(long, requires = "full", default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=16))]
     pub audit_parallel_areas: u32,
-    /// Cheaper discovery model for areas the Orchestrator routes as routine
+    /// Cheaper model for discovery passes; the main model challenges and reviews
     #[arg(long, requires = "full", value_name = "MODEL")]
     pub audit_scout_model: Option<String>,
     /// Source-audit validation engine after a wave
