@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Run static scanners and iterative source waves in Perplexity Agent Sandbox."""
+"""Run static scanners and iterative source waves in Perplexity Agent Sandbox.
+
+Superseded by `scripts/review.py --where cloud`, which runs the full harness with every
+Perplexity tool in a Computer cloud session. This Agent Sandbox route runs an Agent-only
+source audit without Embeddings, Decisions or Orchestrator.
+"""
 from __future__ import annotations
 
 import argparse
+import sys
 import json
 import os
 import re
@@ -149,4 +155,6 @@ the bundled harness to this API Project, or reuse the one published earlier""")
 
 
 if __name__ == "__main__":
+    print("[superseded] use scripts/review.py --where cloud for the full review; this Agent Sandbox "
+          "route skips the Embeddings, Decisions and Orchestrator stages.", file=sys.stderr)
     main()

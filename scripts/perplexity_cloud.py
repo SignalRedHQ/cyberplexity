@@ -5,6 +5,10 @@ Only Python's standard library is needed on the caller. A private repository
 requires the GitHub connector on the same Perplexity API Project as the key.
 Sandbox execution is recorded; model claims without a successful sandbox run
 are discarded. This backend never labels a source finding runtime confirmed.
+
+Superseded by `scripts/review.py --where cloud`, which runs the full harness with every
+Perplexity tool in a Computer cloud session. This Agent Sandbox route runs an Agent-only
+source audit without Embeddings, Decisions or Orchestrator.
 """
 from __future__ import annotations
 
@@ -1007,4 +1011,6 @@ def main():
 
 
 if __name__ == "__main__":
+    print("[superseded] use scripts/review.py --where cloud for the full review; this Agent Sandbox "
+          "route skips the Embeddings, Decisions and Orchestrator stages.", file=sys.stderr)
     main()

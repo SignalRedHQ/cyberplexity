@@ -48,7 +48,9 @@ def stop(text, code=2):
 
 
 def is_folder(target):
-    return target.startswith(("/", "~/", "./", "../")) or target in (".", "..")
+    if target.startswith(("/", "~/", "./", "../")) or target in (".", ".."):
+        return True
+    return "://" not in target and not target.startswith("git@") and Path(target).is_dir()
 
 
 def project_name(target):

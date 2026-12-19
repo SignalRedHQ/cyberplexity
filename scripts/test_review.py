@@ -138,5 +138,20 @@ class ForwarderTests(unittest.TestCase):
         self.assertFalse(any("authorization" in str(part).lower() for part in seen["command"]))
 
 
+class TargetKindTest(unittest.TestCase):
+    def test_bare_relative_folder_is_a_folder(self):
+        import os
+        previous = os.getcwd()
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "child").mkdir()
+            os.chdir(folder)
+            try:
+                self.assertTrue(review.is_folder("child"))
+                self.assertFalse(review.is_folder("missing"))
+            finally:
+                os.chdir(previous)
+        self.assertFalse(review.is_folder("https://github.com/example/repo"))
+        self.assertFalse(review.is_folder("git@github.com:example/repo.git"))
+
 if __name__ == "__main__":
     unittest.main()

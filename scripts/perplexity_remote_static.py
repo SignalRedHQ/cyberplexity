@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Resume and retrieve a pinned static baseline executed in Perplexity Sandbox."""
+"""Resume and retrieve a pinned static baseline executed in Perplexity Sandbox.
+
+Superseded by `scripts/review.py --where cloud`, which runs the full harness with every
+Perplexity tool in a Computer cloud session. This Agent Sandbox route runs an Agent-only
+source audit without Embeddings, Decisions or Orchestrator.
+"""
 from __future__ import annotations
 
 import argparse
+import sys
 import hashlib
 import json
 import os
@@ -454,4 +460,6 @@ the bundled harness to this API Project, or reuse the one published earlier""")
 
 
 if __name__ == "__main__":
+    print("[superseded] use scripts/review.py --where cloud for the full review; this Agent Sandbox "
+          "route skips the Embeddings, Decisions and Orchestrator stages.", file=sys.stderr)
     main()
