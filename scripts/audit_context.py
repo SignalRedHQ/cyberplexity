@@ -590,6 +590,8 @@ class Toolkit:
             return []
         with self.lock:
             remembered = self.opposing.get(case.get("id")) if case.get("id") else None
+        if remembered is None and isinstance(case.get("counter_evidence"), list):
+            remembered = case["counter_evidence"]  # found in an earlier invocation and saved with the candidate
         if remembered is not None:
             # Found once per candidate; the challenge and the final review read the same windows.
             return [dict(window, code=self.code(window, inspector, 22)) for window in remembered]
@@ -644,20 +646,22 @@ class Toolkit:
                 if met and REFUSAL.search(near):
                     windows.append({"path": path, "first_line": first + 1, "last_line": last,
                         "rank": (path not in cited, met if STRONG_REFUSAL.search(near) else 0, met)})
-        shown, seen = [], set()
+        shown, taken = [], []
         for window in sorted(windows, key=lambda window: window["rank"], reverse=True):
-            if (window["path"], window["first_line"] // 20) in seen:
-                continue
-            seen.add((window["path"], window["first_line"] // 20))
+            if any(path == window["path"] and first <= window["last_line"] and window["first_line"] <= last
+                    for path, first, last in taken):
+                continue  # overlaps a window already chosen
+            taken.append((window["path"], window["first_line"], window["last_line"]))
             body = self.code(window, inspector, 22)
             if body:
                 shown.append({"path": window["path"], "first_line": window["first_line"], "code": body})
             if len(shown) >= limit:
                 break
+        found = [{"path": row["path"], "first_line": row["first_line"], "last_line": row["first_line"] + 21} for row in shown]
+        case["counter_evidence"] = found
         if case.get("id"):
             with self.lock:
-                self.opposing[case["id"]] = [{"path": row["path"], "first_line": row["first_line"],
-                    "last_line": row["first_line"] + 21} for row in shown]
+                self.opposing[case["id"]] = found
         return shown
 
     def reference_was_shown(self, reference, case):
