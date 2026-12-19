@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import base64
 import json
 import os
 from pathlib import Path
@@ -34,9 +35,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 PLACEHOLDER = "supplied-by-credential-vault"
 PERPLEXITY_HOST = "api.perplexity.ai"
 RESULT = "cyberplexity-result.zip"
-HARNESS = "cyberplexity-harness.zip"
-SOURCE = "review-source.zip"
-BRIEF = "review-brief.txt"
 MAX_RESULT_BYTES = 256 * 1024 * 1024
 
 
@@ -73,6 +71,8 @@ def parse(argv):
                         help="For a local folder: review a fresh clone of its current commit, not the working files")
     parser.add_argument("--instructions", help="Additional instructions, sent to Perplexity as the audit brief")
     parser.add_argument("--instructions-file")
+    parser.add_argument("--subdir", help="Review only this subfolder of a URL target")
+    parser.add_argument("--instructions-base64", help=argparse.SUPPRESS)
     parser.add_argument("--no-scan", action="store_true", help="Skip the dependency and code scanner step")
     parser.add_argument("--codeql-eligible", action="store_true",
                         help="Confirm that CodeQL's terms allow scanning this source")
@@ -92,6 +92,8 @@ def parse(argv):
 
 
 def brief_text(args):
+    if args.instructions_base64:
+        return base64.b64decode(args.instructions_base64).decode("utf-8")
     if args.instructions_file:
         try:
             return Path(args.instructions_file).expanduser().read_text(encoding="utf-8")
@@ -220,25 +222,9 @@ def pack_result(folder, name, archive):
                 bundle.write(path, path.name)
 
 
-def receive_attachments(args):
-    """Inside a cloud session: turn the files sent with the request into a local folder and brief."""
-    attached = ROOT / "attached"
-    if args.instructions_file and args.instructions_file.startswith("attached:"):
-        args.instructions_file = str(attached / Path(args.instructions_file[9:]).name)
-    if args.target.startswith("attached:"):
-        folder = ROOT / ".cache/attached-source" / args.project
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir(parents=True)
-        with zipfile.ZipFile(attached / Path(args.target[9:]).name) as bundle:
-            bundle.extractall(folder)
-        args.target = str(folder)
-
-
 def run_here(args, extra):
     import view_reports
     import view_runs
-    if args.in_cloud:
-        receive_attachments(args)
     repository = str(Path(args.target).expanduser().resolve()) if is_folder(args.target) else args.target
     if args.in_cloud:
         cloud_environment(args, extra)
@@ -258,6 +244,10 @@ def run_here(args, extra):
             "clean_copy": args.clean_copy or bool(args.commit and is_folder(args.target))}
     if args.commit:
         data["commit"] = args.commit
+    if args.subdir:
+        if is_folder(args.target):
+            stop("--subdir applies to a URL target; for a folder, give the subfolder itself")
+        data["subdir"] = args.subdir
     try:
         started = view_runs.launch(data, view_reports.REPORTS, view_reports.projects(), view_reports.report_file, extra)
     except FileExistsError:
@@ -291,30 +281,49 @@ def command_output(command, **options):
         stop(f"{command[0]} failed: {failure}")
 
 
-def archive_commit(folder, destination, what):
-    """Zip the committed files of a Git checkout. Nothing uncommitted or ignored leaves this computer."""
-    head = command_output(["git", "-C", str(folder), "rev-parse", "HEAD"])
-    if head.returncode:
-        stop(f"{what} must be a Git checkout with at least one commit to be sent to the cloud")
-    made = subprocess.run(["git", "-C", str(folder), "archive", "--format=zip", "-o", str(destination), "HEAD"],
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    if made.returncode:
-        stop(f"could not archive {what}: {made.stderr.strip()[-300:]}")
-    dirty = command_output(["git", "-C", str(folder), "status", "--porcelain"]).stdout.strip()
-    if dirty:
-        say(f"[cloud] {what} has uncommitted changes; the cloud run uses commit {head.stdout.strip()[:12]} without them")
-    return head.stdout.strip()
+def https_remote(url):
+    """A credential-free HTTPS clone URL for a Git remote, or None."""
+    url = url.strip()
+    match = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+?)(?:\.git)?/?", url)
+    if match:
+        return f"https://{match[1]}/{match[2]}"
+    parts = urlsplit(url)
+    if parts.scheme == "https" and parts.hostname and not parts.password and not parts.username:
+        return url.removesuffix("/").removesuffix(".git")
+    return None
 
 
-def cloud_prompt(inner, attachments, minutes):
+def published(folder, what):
+    """Clone URL, commit and subfolder of a checkout whose current commit its remote already has.
+
+    A cloud session fetches source by Git, so only pushed commits can be reviewed there; uncommitted
+    and unpushed work never leaves this computer.
+    """
+    def git(*arguments):
+        return command_output(["git", "-C", str(folder), *arguments])
+    head, top = git("rev-parse", "HEAD"), git("rev-parse", "--show-toplevel")
+    if head.returncode or top.returncode:
+        stop(f"{what} is not a Git checkout. A cloud review fetches source by Git: give a repository URL instead.")
+    commit = head.stdout.strip()
+    remotes = [line.split("/", 1)[0] for line in git("branch", "-r", "--contains", commit).stdout.split()
+               if "/" in line and "->" not in line]
+    name = "origin" if "origin" in remotes else remotes[0] if remotes else None
+    url = https_remote(git("remote", "get-url", name).stdout) if name else None
+    if not url:
+        stop(f"commit {commit[:12]} of {what} is not on a remote yet. Push it, then run again; "
+             "a cloud review can only fetch pushed commits.")
+    if git("status", "--porcelain").stdout.strip():
+        say(f"[cloud] {what} has uncommitted changes; the cloud run reviews pushed commit {commit[:12]} without them")
+    subdir = os.path.relpath(Path(folder).resolve(), Path(top.stdout.strip()).resolve())
+    return url, commit, "" if subdir == "." else subdir
+
+
+def cloud_prompt(harness_url, harness_commit, inner, minutes):
     command = shlex.join(["bash", "scripts/cloud_run.sh", *inner])
-    files = ", ".join(attachments)
     return f"""You are only the operator of a script for this task. Run the commands below in the cloud sandbox exactly as written. Do not review, analyze or summarize any source code yourself, do not edit files, and do not retry or work around a failure: report it.
 
-The attached files are {files}. Find where they were saved in the sandbox (call that folder ATTACHED).
-
-1. Place the attachments and unpack the tool:
-   mkdir -p ~/cyberplexity/attached && cp ATTACHED/* ~/cyberplexity/attached/ && python3 -m zipfile -e ~/cyberplexity/attached/{HARNESS} ~/cyberplexity
+1. Fetch the tool at its pinned commit:
+   rm -rf ~/cyberplexity && git clone --quiet {shlex.quote(harness_url)} ~/cyberplexity && git -C ~/cyberplexity checkout --quiet --detach {harness_commit}
 2. Start the review in the background so it survives the command ending:
    cd ~/cyberplexity && (set -m; nohup {command} > ~/cyberplexity/cloud-run.log 2>&1 &)
 3. About once a minute run:
@@ -354,21 +363,18 @@ def run_cloud(args, extra):
     if (folder / f"{args.name}.json").exists():
         stop(f"reports/{args.project}/{args.name}.json already exists; choose another --name")
     stage = Path(tempfile.mkdtemp(prefix="cyberplexity-cloud-"))
-    attachments = [stage / HARNESS]
-    harness_commit = archive_commit(ROOT, attachments[0], "the Cyberplexity checkout")
-    inner_target = args.target
+    harness_url, harness_commit, _ = published(ROOT, "the Cyberplexity checkout")
+    target, commit, subdir = args.target, args.commit, args.subdir
     if is_folder(args.target):
-        attachments.append(stage / SOURCE)
-        archive_commit(Path(repository), attachments[-1], "the folder to review")
-        inner_target = "attached:" + SOURCE
-    inner = [inner_target, "--project", args.project, "--name", args.name, "--mode", args.mode]
-    if args.commit and not is_folder(args.target):
-        inner += ["--commit", args.commit]
+        target, commit, subdir = published(Path(repository), "the folder to review")
+    inner = [target, "--project", args.project, "--name", args.name, "--mode", args.mode]
+    if commit:
+        inner += ["--commit", commit]
+    if subdir:
+        inner += ["--subdir", subdir]
     brief = brief_text(args)
     if brief.strip():
-        attachments.append(stage / BRIEF)
-        attachments[-1].write_text(brief, encoding="utf-8")
-        inner += ["--instructions-file", "attached:" + BRIEF]
+        inner += ["--instructions-base64", base64.b64encode(brief.encode()).decode()]
     inner += [flag for flag, on in (("--no-scan", args.no_scan), ("--codeql-eligible", args.codeql_eligible),
                                     ("--no-threat-analysis", args.no_threat_analysis)) if on]
     origin = os.environ.get("BREACHLOOM_API_URL")
@@ -382,10 +388,8 @@ def run_cloud(args, extra):
     answer = stage / "answer.md"
     command = [cli, "computer", "exec", "--device", "cloud", "--on-interaction", "deny", "--timeout", args.timeout,
                f"--save-assets={assets}", "--output-last-message", str(answer)]
-    for path in attachments:
-        command += ["--attach", str(path)]
     say(f"[cloud] sending Cyberplexity {harness_commit[:12]} to Perplexity Cloud; the session link follows")
-    done = subprocess.run(command, input=cloud_prompt(inner, [path.name for path in attachments], minutes),
+    done = subprocess.run(command, input=cloud_prompt(harness_url, harness_commit, inner, minutes),
                           text=True, stdout=subprocess.DEVNULL)
     try:
         say(answer.read_text(errors="replace").strip()[-3000:])

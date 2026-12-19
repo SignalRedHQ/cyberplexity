@@ -499,7 +499,7 @@ def launch(data, reports, projects, report_file, extra=()):
     EXTRA holds binary flags given verbatim on a command line; the binary validates them itself.
     """
     allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible",
-               "clean_copy", "commit"}
+               "clean_copy", "commit", "subdir"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("Unexpected run request.")
     project = next((item for item in projects if item["name"] == data.get("project")), None)
@@ -540,6 +540,11 @@ def launch(data, reports, projects, report_file, extra=()):
                 raise ValueError("A commit can be pinned for a URL project or a clean copy, not for a working folder.")
             pin(source, data["commit"])
         commit = git(source, "rev-parse", "HEAD")
+        if data.get("subdir"):
+            inner = (source / str(data["subdir"])).resolve()
+            if not inner.is_dir() or not inner.is_relative_to(source.resolve()):
+                raise ValueError("The subfolder to review does not exist in that repository.")
+            source = inner
         created = []
         try:
             if instructions.strip():
