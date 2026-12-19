@@ -260,6 +260,43 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(audit_context.cost_of({"usage": None}), 0.0)
         self.assertEqual(audit_context.cost_of({"usage": {"cost": {"total_cost": True}}}), 0.0)
 
+    def test_tracker_check_searches_the_forge_by_code_names_only(self):
+        (self.root / "app/store.py").write_text("import os\n\nclass BlobStoreConnector:\n    def __init__(self):\n        pass\n\n"
+            "    def pull_everything(self, name):\n        return os.path.join('/data', name)\n")
+        kit = self.toolkit({"search", "decisions"}, answers={"decisions:screen": {"shown": {"noul": 0.9}, "known": {"noul": 0.97}}})
+        case = {"title": "SECRET TITLE", "violating_condition": "secret detail",
+                "references": [{"path": "app/store.py", "line": 8, "role": "sink"}]}
+        self.assertEqual(kit.code_names(case), ["pull_everything", "BlobStoreConnector"])
+        asked = []
+        class Reply:
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+            def read(self, *args):
+                return json.dumps({"items": [{"number": 7, "title": "Confine BlobStoreConnector downloads", "state": "open",
+                    "html_url": "https://github.com/acme/widget/pull/7", "pull_request": {}, "created_at": "2026-01-02T00:00:00Z"}]}).encode()
+        def fake_open(req, timeout=None):
+            asked.append(req.full_url)
+            return Reply()
+        kit.forge = "acme/widget"
+        with patch.object(audit_context.request, "urlopen", side_effect=fake_open), patch.object(audit_context, "FORGE_INTERVAL", 0):
+            triage = kit.screen(case)
+            kit.tracker_items(case)
+        self.assertEqual(len(asked), 2)  # one search per name, then served from memory
+        self.assertTrue(all("repo%3Aacme/widget" in url and "SECRET" not in url and "secret" not in url for url in asked))
+        self.assertEqual(triage["tracker_items"][0]["kind"], "pull request")
+        self.assertEqual(triage["publicly_known"], 0.97)
+        state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:screen")["state"])
+        self.assertEqual(state["project_issue_tracker"][0]["number"], 7)
+        kit.forge = ""
+        self.assertEqual(kit.tracker_items(case), [])
+        for url, expected in (("git@github.com:acme/widget.git", "acme/widget"), ("https://github.com/acme/widget", "acme/widget"),
+                              ("https://git.example.org/acme/widget.git", None)):
+            class Git:
+                stdout = url + "\n"
+            kit.forge = None
+            with patch.object(audit_context.subprocess, "run", return_value=Git()):
+                self.assertEqual(kit.forge_repository(), expected)
+
     def test_attack_chains_use_only_recorded_candidates(self):
         kit = self.toolkit({"routing"})
         supported = [{"id": "P-1", "title": "A"}, {"id": "P-2", "title": "B"}, {"id": "P-3", "title": "C"}]

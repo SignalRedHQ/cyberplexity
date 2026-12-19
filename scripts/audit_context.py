@@ -36,7 +36,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from urllib import error, request
+from urllib import error, parse, request
 
 try:  # optional: the pure Python path is fast enough for a few thousand chunks
     import numpy
@@ -70,11 +70,15 @@ MODEL_QUESTIONS = ("security model, threat model and trust assumptions of this p
 # Words that mark code refusing, restricting or erroring on a configuration.
 REFUSAL = re.compile(r"\b(raise|reject|refus|incompatible|not supported|unsupported|not allowed|forbid|cannot|must not|"
     r"err\(|bail!|panic!|abort|exit\(|invalid|only when|requires)")
+# A line that opens a named definition, in the common languages.
+DEFINITION = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?(?:export\s+)?(?:async\s+)?(?:static\s+)?(?:def|class|fn|func|function|struct|impl|trait|interface|type)\s+"
+    r"(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)")
 STRONG_REFUSAL = re.compile(r"incompatible|not supported|unsupported|not allowed|forbid|refus|reject|must not|cannot")
 GENERIC_TERMS = {"src", "lib", "app", "apps", "mod", "main", "core", "base", "util", "utils", "common", "index", "server",
     "client", "service", "services", "handler", "handlers", "route", "routes", "router", "views", "models", "types", "config",
     "internal", "python", "rust", "package", "packages", "init", "__init__", "test", "tests", "data", "code", "file", "files",
     "request", "response", "check", "error", "value", "string", "line 1", "line 2"}
+FORGE_INTERVAL = 6.5  # seconds between anonymous tracker searches
 RESEARCH_LIMIT = 300  # distinct public research requests in one campaign
 SCREEN_BELOW = 0.12
 DUPLICATE_ABOVE = 0.93
@@ -188,6 +192,8 @@ class Toolkit:
         self.chunks, self.vectors, self.queries, self.searches, self.plans = [], None, {}, {}, {}
         self.doc_chunks, self.doc_vectors, self.security_model, self.known = [], None, "", []
         self.dependencies, self.known_ids = None, set()
+        self.forge, self.tracker = None, {}
+        self.forge_pace, self.forge_last = threading.Lock(), 0.0
         self.cache_key = "cyberplexity-audit-" + hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
         if "embeddings" in self.features:
             try:
@@ -800,6 +806,98 @@ class Toolkit:
         return pages or [{"url": row["url"], "title": row["title"], "passage": row["excerpt"]}
                          for row in (found.get("other_results") or found.get("results") or [])[:3]]
 
+    def forge_repository(self):
+        """'owner/name' when the checkout's origin is a public GitHub repository, else None."""
+        if self.forge is None:
+            self.forge = ""
+            try:
+                url = subprocess.run(["git", "-C", str(self.root), "remote", "get-url", "origin"], capture_output=True,
+                    text=True, timeout=10, stdin=subprocess.DEVNULL).stdout.strip()
+            except (OSError, subprocess.TimeoutExpired):
+                url = ""
+            match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
+            if match:
+                self.forge = match.group(1)
+        return self.forge or None
+
+    def code_names(self, case, limit=2):
+        """Names a maintainer would use for the cited code: the enclosing definitions and the file."""
+        names = []
+        for ref in case.get("references", [])[:3]:
+            try:
+                lines = (self.root / ref["path"]).read_text(encoding="utf-8", errors="replace").splitlines()
+            except (OSError, KeyError, TypeError):
+                continue
+            for index in range(min(len(lines), int(ref.get("line") or 1)) - 1, -1, -1):
+                found = DEFINITION.match(lines[index])
+                if not found:
+                    continue
+                name = found.group(1)
+                # Distinctive names only: a dunder or a common word matches half the tracker.
+                if name not in names and len(name) >= 8 and not name.startswith("__") and name.lower() not in GENERIC_TERMS:
+                    names.append(name)
+                if lines[index][:1] not in (" ", "\t"):
+                    break  # reached a top-level definition
+            stem = Path(ref["path"]).stem
+            if stem not in names and stem.lower() not in GENERIC_TERMS and len(stem) >= 8:
+                names.append(stem)
+        return names[:limit]
+
+    def tracker_items(self, case):
+        """Issues and pull requests in the project's own tracker that mention the cited code.
+
+        Web search indexes trackers late and partly; the forge's search is current. Only the public
+        repository name and code identifiers are sent, never the candidate's text.
+        """
+        repository = self.forge_repository() if "search" in self.features else None
+        if not repository:
+            return []
+        items, seen = [], set()
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "cyberplexity-audit"}
+        if os.environ.get("GITHUB_TOKEN"):  # optional: lifts the anonymous search rate limit
+            headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
+        for name in self.code_names(case):
+            with self.lock:
+                cached = self.tracker.get(name)
+            if cached is None:
+                if "Authorization" not in headers:
+                    # Anonymous search allows about ten requests a minute: space them instead of failing.
+                    with self.forge_pace:
+                        wait = self.forge_last + FORGE_INTERVAL - time.monotonic()
+                        if wait > 0:
+                            time.sleep(wait)
+                        self.forge_last = time.monotonic()
+                started = time.monotonic()
+                url = "https://api.github.com/search/issues?per_page=8&q=" + parse.quote(f"repo:{repository} {name}")
+                event = {"stage": "tracker:search", "endpoint": "forge", "model": None,
+                    "usage": {"cost": {"total_cost": 0.0, "basis": "free_api"}}}
+                try:
+                    with request.urlopen(request.Request(url, headers=headers), timeout=30) as response:
+                        rows = json.load(response).get("items") or []
+                    event["status"] = 200
+                except (error.URLError, TimeoutError, ValueError) as exc:
+                    event["status"] = getattr(exc, "code", None)
+                    rows = None
+                    if event["status"] in (403, 429):
+                        # Rate limited: say so once rather than report an empty tracker as "nothing known".
+                        message = "Project tracker search was rate limited; novelty against the tracker is unchecked for some candidates."
+                        with self.lock:
+                            if message not in self.errors:
+                                self.errors.append(message)
+                event["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+                cached = [{"number": row.get("number"), "title": str(row.get("title") or "")[:160], "state": row.get("state"),
+                    "kind": "pull request" if "pull_request" in row else "issue", "url": row.get("html_url"),
+                    "opened": str(row.get("created_at") or "")[:10]} for row in rows or [] if isinstance(row, dict)]
+                with self.lock:
+                    self.events.append(event)
+                    if rows is not None:
+                        self.tracker[name] = cached
+            for item in cached:
+                if item["url"] not in seen:
+                    seen.add(item["url"])
+                    items.append(item)
+        return items[:14]
+
     def research_notes(self, prefix, limit=5):
         """Baseline Search and Context passages, most relevant to this area first."""
         research = self.report.get("research") or {}
@@ -1089,6 +1187,7 @@ class Toolkit:
             excerpts.append({"path": ref["path"], "cited_line": ref["line"], "role": ref.get("role"),
                 "code": "\n".join(f"{n}: {lines[n - 1][:300]}" for n in range(first, last + 1))})
         public = self.public_check(case)
+        tracker = self.tracker_items(case)
         documents = []
         try:
             documents = self.doc_passages(f"{case.get('title')}. {case.get('attacker')}. {case.get('violating_condition')}",
@@ -1098,12 +1197,12 @@ class Toolkit:
         state = {"claim": {key: case.get(key) for key in ("title", "invariant", "attacker", "preconditions",
             "entry_to_effect", "violating_condition", "counterevidence")}, "source_excerpts": excerpts,
             "project_documentation": documents, "documented_security_model": self.security_model,
-            "public_sources": public}
+            "public_sources": public, "project_issue_tracker": tracker}
         questions = {
             "shown": {"type": "noul", "instructions": "Do the source excerpts contain the specific code condition that the claim calls the violating condition? Answer no when the excerpts are merely related code or the claim describes something the excerpts do not show."},
             "guarded": {"type": "noul", "instructions": "Do the source excerpts show a check, validation or authorization that prevents the claimed violation on the described path?"},
             "by_design": {"type": "noul", "instructions": "Do the project documentation, the documented security model or the public sources say that this specific behavior is intended, an accepted limitation, or outside the project's security model, for example because the claimed attacker is a party the project already trusts with that power? Answer no when they are silent, only loosely related, or only a general disclaimer such as sample code, demo or no warranty."},
-            "known": {"type": "noul", "instructions": "Do the public sources describe this same behavior or flaw in this project as already reported, documented, assigned a CVE or advisory, or discussed by its maintainers? Answer no when they are about a different issue or a different project."},
+            "known": {"type": "noul", "instructions": "Do the public sources, or an issue or pull request listed from the project's own tracker, describe this same behavior or flaw in this project as already reported, documented, assigned a CVE or advisory, or being fixed? Answer no when they are about a different issue, a different component or a different project."},
             "severity": {"type": "score", "instructions": "If the claim holds, how severe is the security impact?",
                 "criteria": ["Informational or hardening only", "Limited impact needing unusual preconditions",
                     "Meaningful impact reachable by an ordinary, low-privileged actor", "Serious compromise of data, assets or identities",
@@ -1129,6 +1228,7 @@ class Toolkit:
             "publicly_known": number("known", "noul"),
             "documents": [{"path": d["path"], "first_line": d["first_line"]} for d in documents],
             "public_sources": [{"url": page["url"], "title": page["title"]} for page in public],
+            "tracker_items": tracker,
             "public_passages": public}
 
     # ---- orchestrator ----------------------------------------------------
@@ -1241,6 +1341,7 @@ def impact(state, features):
         "overturned_on_final_review": sum(case.get("state") == "rejected_on_final_review" for case in everything),
         "candidates_screened_by_decisions": len(screened),
         "screened_as_documented_by_design": sum((case.get("triage") or {}).get("reason") == "documented_by_design" for case in screened),
+        "supported_and_already_in_tracker_or_public": sum(((case.get("triage") or {}).get("publicly_known") or 0) >= 0.5 for case in supported),
         "supported_and_not_publicly_known": sum(((case.get("triage") or {}).get("publicly_known") or 0) < 0.5 for case in supported),
         "rejected_as_by_design_in_challenge": sum((case.get("verification") or {}).get("design_intent") in
             ("documented_as_intended", "outside_documented_security_model") for case in everything),
