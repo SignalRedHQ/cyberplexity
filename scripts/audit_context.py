@@ -47,7 +47,15 @@ try:  # optional: the pure Python path is fast enough for a few thousand chunks
 except ImportError:  # pragma: no cover
     numpy = None
 
-API = "https://api.perplexity.ai/"
+def _api_base():
+    # Same rule as deep_audit.api_base: HTTPS, or a loopback forwarder for a hosted run.
+    value = str(os.environ.get("PERPLEXITY_API_BASE") or "").strip().rstrip("/")
+    if value.startswith("https://") or value.startswith(("http://127.0.0.1:", "http://localhost:")):
+        return value
+    return "https://api.perplexity.ai"
+
+
+API = _api_base() + "/"
 FEATURES = ("embeddings", "docs", "search", "research", "semgrep", "decisions", "routing", "cache")
 EMBED_MODEL, EMBED_USD_PER_TOKEN = "pplx-embed-v2-context-0.6b", 0.02 / 1e6
 DECIDER, DECIDER_USD_PER_TOKEN = "pplx-decider-latest", 0.02 / 1e6
