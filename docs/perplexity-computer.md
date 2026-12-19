@@ -1,127 +1,72 @@
-# Running Cyberplexity in Perplexity Computer
+# Running in Perplexity Cloud
 
-The README's [Choose how to run](../README.md#choose-how-to-run) table compares
-every route. This page covers the remote ones in detail: the Computer plugin
-(route 4), driving a Computer thread from an MCP client, and the two Agent
-Sandbox routes (5 and 6).
+`python3 scripts/review.py TARGET --where cloud` runs a review server-side. It is the same review as a local run: the same script, binary, scanners, Perplexity calls and options, and the same report file. This page explains how that is arranged, what it needs, and where it stops.
 
-Perplexity Computer and the Agent API are separate execution routes. The
-[Computer MCP server](https://docs.perplexity.ai/docs/getting-started/integrations/computer-mcp-server)
-uses OAuth, not a Perplexity API key. A Computer thread can keep an uploaded
-source snapshot and audit ledger for follow-up questions. Its sandbox can run
-Python, Node, and Unix commands; available Rust and scanner versions still need
-to be checked in that sandbox before claiming a successful run.
+## What happens
 
-## Computer plugin
+1. **On your computer** the script checks that the [Perplexity CLI](https://github.com/perplexityai/perplexity) is signed in and that a credential for `api.perplexity.ai` is saved. It works out which pushed commit of this harness and of the target to use, then starts one headless Computer session with `perplexity computer exec --device cloud`.
+2. **In the cloud sandbox** Computer runs three commands it was given: clone the harness at that commit, start `scripts/cloud_run.sh` in the background, and poll its log until it ends. Its instructions forbid reviewing code itself, editing files or retrying.
+3. **`cloud_run.sh`** installs Rust and Semgrep if the sandbox lacks them, builds the release binary and calls `scripts/review.py` with your arguments. From here the run is identical to a local one: clone the target, run the dependency and code scanners, run the binary in the chosen mode.
+4. **The result** is `reports/<project>/<name>.json` with its log, zipped, shared by the session and unpacked into `reports/<project>/` on your computer. The script prints the report path, and the CLI prints the session link.
 
-Build `python3 scripts/computer_plugin_bundle.py --output /private/cyberplexity-computer-plugin.zip`, then upload the ZIP under **Plugins → Add custom → Upload plugin or skill**. The bundle contains a `plugin.json`, one `SKILL.md`, the verified harness source archive, the static runner, and the report query tool. It contains no credentials. A personal plugin should appear under Installed after upload; installation alone does not prove that Computer ran any scanner.
+A build takes about two minutes in the sandbox. A full review then takes as long as it does locally; `--timeout` (default four hours) bounds the session.
 
-The skill guides Computer to run the pinned static baseline, use its native research tools for source-audit waves, checkpoint the full report, and query evidence in follow-up turns. Computer's [custom credential vault](https://www.perplexity.ai/help-center/en/articles/20260716-using-custom-api-credentials-in-computer) proxies API credentials without exposing raw values to the sandbox. Breachloom calls from Computer must use that route; placing a key in a shell command or archive would defeat it.
+## The API key
 
-## Remote-only test
+A cloud session never holds your Perplexity API key. Save it once:
 
-1. Package source with `python3 scripts/computer_bundle.py --output /private/cyberplexity-source.zip`.
-   Inspect the archive list before uploading it. The packager includes the
-   reviewed skill ID manifest and skips other hidden files,
-   build output, local reports, and common credential file names; it cannot
-   establish that source comments or examples contain no sensitive data.
-2. Connect to Computer MCP with OAuth. Call `create_attachment_upload`, upload
-   the archive to the returned URL, then pass its attachment URL to
-   `call_perplexity_computer`. Keep the returned `thread_id` and use it for all
-   follow-ups. If a call times out, use `read_thread` before starting another run.
-3. In Computer, verify `COMPUTER-MANIFEST.json` hashes, inspect available tools,
-   install only missing toolchains in its sandbox, and run the project tests,
-   scanner smoke checks, and a representative audit wave there. Record exact
-   commands, versions, exit codes, costs, coverage, and artifacts. A claimed
-   tool result without an execution record is a gap.
-4. Keep the full JSON snapshot attached to the thread. Use `report_query.py`
-   inside Computer for a brief answer or drill down by record ID, area, or JSON
-   pointer. Further waves can resume from the state file in the same thread.
+```sh
+perplexity computer credentials add --host api.perplexity.ai
+```
 
-For a public GitHub repository, `scripts/perplexity_cloud.py` is the lighter
-route. It runs source review in the [Agent Sandbox](https://docs.perplexity.ai/docs/agent-api/tools/sandbox)
-and needs only a standard-library Python caller and an Agent API key. Private
-GitHub access requires the [GitHub connector](https://docs.perplexity.ai/docs/agent-api/tools/connectors)
-in the same API Project as that key. With Sandbox and that connector in the same
-Agent request, Perplexity can authenticate `git` and `gh` for private checkouts
-when the connected account has repository access. A GitHub connection in a
-Computer account does not automatically authorize an Agent API Project.
+The key is read from a hidden prompt and stored in your [credential vault](https://www.perplexity.ai/help-center/en/articles/20260716-using-custom-api-credentials-in-computer). In the sandbox, `pplx credentials run` starts a program behind a proxy that adds the credential to requests for that one host and refuses every other host. A review needs ordinary network access as well, so only `scripts/vault_forward.py` runs behind that proxy. It listens on a loopback port and forwards to `api.perplexity.ai`; the review runs normally with `PERPLEXITY_API_BASE` pointing at it.
 
-Computer MCP attachment upload can require approval from the calling client.
-If that approval is unavailable, stop and report that the remote test did not
-run; do not substitute local test results for Computer results.
+- New credentials are set to "Always allow". A headless session cannot answer an approval prompt, so a credential set to "Ask for approval" stops the run.
+- Without a usable credential the run ends before the review starts and says which command to run.
+- Breachloom validation works the same way with a credential saved for the Breachloom host.
 
-## Agent Sandbox fallback
+## Source access
 
-If Computer is unavailable for the account, the [Agent API custom skill](https://docs.perplexity.ai/docs/agent-api/skills)
-route can carry the same source snapshot into a Perplexity Sandbox. Build a
-separate, source-only test skill with
-`python3 scripts/agent_sandbox_bundle.py --output /private/cyberplexity-agent-test.zip`.
-Its outer ZIP contains one `SKILL.md`, a verifier, a bounded test runner, and a nested source ZIP; the
-verifier checks every file hash before extracting the project. Upload this ZIP
-to `/v1/skills` in the API Project, then call Agent with `sandbox` and the new
-custom skill ID. `scripts/perplexity_full_cloud.py` and
-`scripts/perplexity_remote_static.py` do the build and upload themselves when
-`--source-skill-id` is omitted: they publish the bundle once, record the hosted
-skill in the ignored `.cyberplexity-skills.sandbox.json`, reuse it while the
-harness files are unchanged, and publish a new revision when they change. The Agent API key and its Project are separate from Computer
-OAuth. This is a remote execution fallback, but it is not evidence that the
-Computer workflow itself passed.
+The sandbox fetches source by Git.
 
-Record the uploaded skill revision and retain the Agent response ID. Agent
-requests currently select a custom skill by ID and load its active revision;
-the request shape used here does not pin a revision. Verify the active revision
-before a run if the skill may have changed. In the tested Agent Sandbox image, Python and Node were present while Rust
-and Semgrep required installation inside that container. Run the verifier
-first, then use the test runner or a scoped source review. A completed Agent
-response can be continued with `previous_response_id` for a later question;
-the next response gets conversation context, while Sandbox files must be
-recreated or fetched again.
+- A URL target is cloned there, at `--commit` when given.
+- For a local folder the script sends the folder's remote URL, its current commit and its path inside the repository. The commit must already be on the remote. Uncommitted and unpushed work is not sent, and the script says so when the folder has any.
+- The harness is fetched the same way, at the commit you have checked out, so a cloud run uses the code you are looking at once it is pushed.
+- A private repository needs the GitHub connector on your Perplexity account.
 
-For a report that the Agent can query on later turns, use
-`scripts/report_projection_bundle.py` to package a full JSON review with
-`report_query.py` as a separate custom skill. Record that skill's revision and
-keep the Agent response ID. This preserves the data behind the short chat
-view and supports record, area, coverage, and JSON-pointer questions.
+## Options
 
-## Execution and credentials
+Everything in the README's [options table](../README.md#options-the-same-in-both-places) applies. Harness options pass through unchanged. Options that name a file on your computer, such as imported scanner reports, cannot follow the run to the cloud; the viewer refuses them for a cloud run, and on the command line the harness reports the missing file.
 
-The Chrome browser extension gives Computer access to browser tabs. A browser
-tab does not supply a shell for Semgrep, CodeQL, Rust, or project tests. Those
-commands belong in Computer's Linux sandbox or the Agent API Sandbox. The
-Agent Sandbox has network access and can install missing packages. Record
-each remote build, scan, and test as a separate execution receipt with its
-source revision, tool version, scope, outcome, and environment limitations.
+`--audit-validation=auto` can run the reviewed project's own tests. In a cloud run they execute in the sandbox, not on your computer.
 
-Do not place `PERPLEXITY_API_KEY` or `BREACHLOOM_API_KEY` in a skill ZIP, report,
-prompt, or repository. The caller's API key authorizes the Agent request but is
-not automatically available to code running inside Agent Sandbox. The Sandbox
-can use Perplexity's built-in Search, Fetch, and People SDK methods, while the
-outer caller can orchestrate Agent, Context, Embeddings, and Decisions API
-requests with its own key. A single self-contained Computer run needs a
-Computer-managed credential that grants the required API calls; this has not
-been verified for this account. Likewise, an optional Breachloom handoff needs
-its credential configured outside the uploaded source and supplied only to the
-approved execution route.
+## Asking Computer directly
 
-Use the GitHub connector attached to the same API Project for private Agent
-source access. Pair it with Sandbox in the request and leave `allowed_tools` and
-connector approval policy unset so its credentials are available to `git` and
-`gh`, as described in Perplexity's connector documentation. The pinned-clone
-route still requires successful `git` receipts and has not yet been verified on
-a private repository. `previous_response_id` carries conversation context between Agent
-requests, while a versioned report skill carries the full immutable snapshot;
-Sandbox files do not persist across responses. Upload a new snapshot revision
-after a wave changes the audit ledger.
+You can also start from a Computer thread instead of the script. In a task that uses the Cloud sandbox, ask:
 
-For an API-orchestrated cloud campaign, `scripts/perplexity_cloud.py` can pin
-`--github-ref` to the static baseline's exact commit. Give it
-`--baseline-report`, `--baseline-commit`, and `--enriched-report` together to
-checkpoint one combined schema 8 report after every area. The baseline commit
-is an operator declaration: the old baseline JSON does not itself prove the
-checkout hash. The combined report keeps static scanner evidence, source
-candidates, unsuccessful Agent attempts, untouched areas, and exact Sandbox
-response IDs distinct. Its cloud path count means paths named in successful
-source-read commands, not complete files or traced line coverage. A paused or
-incomplete Agent response can retain those verified reads as an explicit gap;
-it cannot supply a source conclusion or confirmed finding.
+> Clone github.com/SignalRedHQ/cyberplexity and follow skills/cyberplexity-computer/SKILL.md to review github.com/OWNER/REPO at commit COMMIT, three waves.
+
+That skill tells Computer to run the same `scripts/cloud_run.sh`, so the review is the same one. Cloud sessions do not load `AGENTS.md` or repository skills on their own, which is why the request names the file. To make the skill available in every session, build `python3 scripts/computer_plugin_bundle.py --output dist/cyberplexity-computer-plugin.zip` and upload it under **Plugins → Add custom**. The plugin carries a verified copy of the harness and no credentials.
+
+Follow-up questions work in the same thread: the report stays in the session, and `scripts/report_query.py` answers by record, area or JSON pointer.
+
+## What has been checked
+
+- An offline review of the fixture in `benchmarks/` ran end to end in a cloud session: clone, toolchain install, build, scanner step, binary, and the report returned to `reports/`.
+- The forwarder reached an API through a saved vault credential from inside the sandbox, and a host with no saved credential was refused cleanly.
+- A Full-mode cloud review needs your own saved Perplexity credential, so run one before relying on it.
+- Breachloom validation from a cloud run uses the same forwarder and has not been run end to end.
+
+## Troubleshooting
+
+| Message | Meaning |
+| --- | --- |
+| `save your Perplexity API key in your Perplexity credential vault` | No credential for `api.perplexity.ai`. Run the command shown. |
+| `commit ... is not on a remote yet` | Push, or give a repository URL. |
+| `the session returned no result file` | Open the printed session link. The last lines of the sandbox log are in the session's answer. |
+| Exit code 70 or 71 in the answer | The sandbox could not install Rust or build the harness. |
+| `Semgrep could not be installed` | Threat analysis was skipped and the report records the gap. |
+
+## Other integrations in this repository
+
+`scripts/perplexity_cloud.py`, `scripts/perplexity_full_cloud.py` and `scripts/perplexity_remote_static.py` drive the Agent API's Sandbox tool directly with an API key. They predate `--where cloud`. The Agent Sandbox cannot be given a key, so those scripts run the scanners and an Agent-only source audit, without the Embeddings, Decisions and Orchestrator stages. Their output is not equivalent to a review made by `scripts/review.py`. Use them only if you cannot use Computer.
