@@ -261,6 +261,14 @@ def final_review(args, state, toolkit, root, paths, deadline, requests_left=None
     if not waiting or time.monotonic() >= deadline or requests_left == 0:
         return
     agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline, requests_left or 0)
+    lookup = getattr(toolkit, "publicity", None)
+    if lookup:
+        # Only candidates that survived the challenge are looked up on the public web and in the tracker.
+        for case in waiting:
+            try:
+                lookup(case)
+            except Exception as exc:  # a lookup that fails must not block the review
+                state.setdefault("errors", []).append(f"Public lookup for {case.get('id')} failed: {type(exc).__name__}: {exc}")
     groups = [waiting[start:start + FINAL_GROUP] for start in range(0, len(waiting), FINAL_GROUP)]
     def review(group):
         try:

@@ -143,14 +143,6 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(kit.duplicate_of({"title": "Missing owner check on order", "violating_condition": "owner"}, known), "P-1")
         self.assertIsNone(kit.duplicate_of({"title": "sql built from term", "violating_condition": "sql"}, known))
         area = {"prefix": "app/orders", "file_count": 1, "sample_paths": ["app/orders/views.py"]}
-        scout_map = {"purpose": "order routes", "gaps": ["owner check unverified"], "candidates": [{"title": "no owner check"}]}
-        self.assertEqual(kit.route(area, {}, scout_map), (True, {"outcome": "routed", "route": "another_pass"}))
-        asked = kit.calls[-1][2]
-        self.assertIn("no owner check", asked["messages"][0]["content"])
-        self.assertEqual({asked["routing"]["default_model"], asked["routing"]["routes"][0]["model"]}, {"scout"})
-        kit.answers["route"] = "none"
-        self.assertEqual(kit.route(area, {}), (False, {"outcome": "routed", "route": "one_pass_enough"}))
-        self.assertEqual(self.toolkit(set()).route(area, {}), (True, {"outcome": "routing_off"}))
         self.assertIn("views.py: def get_order(order_id):", kit.describe(area, {}))
         with patch.object(audit_context.shutil, "which", return_value=None):
             self.assertEqual(kit.plan_semgrep("lens", ["python"]), [])
@@ -223,14 +215,23 @@ class ToolkitTest(unittest.TestCase):
         (self.root / "SECURITY.md").write_text("Reports are public by design.\nAnyone may read /reports without signing in.\n" * 3)
         kit = self.toolkit({"docs", "search", "decisions"}, answers={
             "decisions:screen": {"shown": {"noul": 0.9}, "guarded": {"noul": 0.1}, "severity": {"score": 2.0}},
-            "decisions:intent": {"by_design": {"noul": 0.99}, "known": {"noul": 0.8}}})
+            "decisions:intent": {"by_design": {"noul": 0.99}},
+            "decisions:public": {"by_design": {"noul": 0.4}, "known": {"noul": 0.8}}})
         kit.forge = "acme/widget"
         case = {"title": "Reports readable without login", "violating_condition": "no login check", "attacker": "anyone",
                 "references": [{"path": "app/reports/queries.py", "line": 2, "role": "route"}]}
         triage = kit.screen(case)
-        self.assertEqual((triage["screened_out"], triage["reason"], triage["publicly_known"]), (True, "documented_by_design", 0.8))
+        self.assertEqual((triage["screened_out"], triage["reason"], triage["publicly_known"]), (True, "documented_by_design", None))
         self.assertEqual(triage["documents"][0]["path"], "SECURITY.md")
+        # Before the challenge only the code and the project's own documents are consulted: nothing is searched.
+        self.assertFalse([call for call in kit.calls if call[0] in ("search", "v1/context")])
+        case["triage"] = triage
+        triage = kit.publicity(case)
+        self.assertEqual((triage["publicly_known"], triage["by_design_with_public_sources"]), (0.8, 0.4))
         self.assertEqual(triage["public_sources"][0]["url"], "https://advisories.example/a")
+        searches = len([call for call in kit.calls if call[0] == "search"])
+        kit.publicity(case)
+        self.assertEqual(len([call for call in kit.calls if call[0] == "search"]), searches)  # looked up once
         state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:intent")["state"])
         self.assertIn("public by design", state["project_documentation"][0]["text"])
         search = next(body for path, _, body in kit.calls if path == "search")
@@ -241,10 +242,12 @@ class ToolkitTest(unittest.TestCase):
         self.assertFalse(kit.reference_was_shown("  ", {"triage": triage}))
         # A less than certain reading is left to the challenge; a project with no public identity is not searched.
         unsure = self.toolkit({"docs", "search", "decisions"}, answers={
-            "decisions:screen": {"shown": {"noul": 0.9}}, "decisions:intent": {"by_design": {"noul": 0.9}, "known": {"noul": 0.1}}})
+            "decisions:screen": {"shown": {"noul": 0.9}}, "decisions:intent": {"by_design": {"noul": 0.9}}})
         unsure.forge = ""
-        verdict = unsure.screen(case)
+        other = dict(case, triage=None)
+        verdict = unsure.screen(other)
         self.assertEqual((verdict["screened_out"], verdict["by_design"], verdict["public_sources"]), (False, 0.9, []))
+        self.assertEqual(unsure.publicity(other)["public_sources"], [])
         self.assertFalse([call for call in unsure.calls if call[0] == "search"])
 
     def test_counter_evidence_finds_where_switch_meets_control(self):
@@ -301,7 +304,7 @@ class ToolkitTest(unittest.TestCase):
         (self.root / "app/store.py").write_text("import os\n\nclass BlobStoreConnector:\n    def __init__(self):\n        pass\n\n"
             "    def pull_everything(self, name):\n        return os.path.join('/data', name)\n")
         kit = self.toolkit({"search", "decisions"}, answers={"decisions:screen": {"shown": {"noul": 0.9}},
-            "decisions:intent": {"known": {"noul": 0.97}}})
+            "decisions:public": {"known": {"noul": 0.97}}})
         case = {"title": "SECRET TITLE", "violating_condition": "secret detail",
                 "references": [{"path": "app/store.py", "line": 8, "role": "sink"}]}
         self.assertEqual(kit.code_names(case), ["pull_everything", "BlobStoreConnector"])
@@ -319,14 +322,14 @@ class ToolkitTest(unittest.TestCase):
             return Reply()
         kit.forge = "acme/widget"
         with patch.object(audit_context.request, "urlopen", side_effect=fake_open), patch.object(audit_context, "FORGE_INTERVAL", 0):
-            triage = kit.screen(case)
+            triage = kit.publicity(case)
             kit.tracker_items(case)
         self.assertEqual(len(asked), 2)  # one search per name, then served from memory
         self.assertTrue(all("repo%3Aacme/widget" in url and "SECRET" not in url and "secret" not in url for url in asked))
         self.assertEqual(triage["tracker_items"][0]["kind"], "pull request")
         self.assertEqual(triage["tracker_items"][0]["matching_text"], ["downloads could escape the directory"])
         self.assertEqual(triage["publicly_known"], 0.97)
-        state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:intent")["state"])
+        state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:public")["state"])
         self.assertEqual(state["project_issue_tracker"][0]["number"], 7)
         kit.forge = ""
         self.assertEqual(kit.tracker_items(case), [])
