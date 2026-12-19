@@ -217,6 +217,8 @@ class Inspector:
             return None
 
     def call(self, name, args):
+        if not isinstance(args, dict):
+            args = {}
         if self.calls >= self.max_calls:
             return {"error": "tool call budget exhausted"}
         self.calls += 1
@@ -418,7 +420,10 @@ def summarize_evidence(report, prefix):
 
 def grounded_refs(candidate, inspector):
     refs, seen = [], set()
-    for ref in candidate.get("references", [])[:12]:
+    listed = candidate.get("references") if isinstance(candidate, dict) else None
+    for ref in (listed if isinstance(listed, list) else [])[:12]:
+        if not isinstance(ref, dict):
+            continue
         checked = inspector.reference(ref)
         if checked and (checked["path"], checked["line"]) not in seen:
             refs.append(checked)
@@ -536,12 +541,30 @@ def final_review(case, agent, toolkit, root, paths, max_calls=14):
     answer = agent.run(FINAL_REVIEW + prompt, schema, "final:" + str(case.get("area")), verifier, max_calls,
         tools=[tool for tool in toolkit.tool_schemas() if tool["name"] != "research_public_sources"],
         cache_key=toolkit.cache_key)
-    verdict = next((row for row in answer.get("verdicts", []) if isinstance(row, dict)), {})
+    rows = answer.get("verdicts") if isinstance(answer, dict) else None
+    verdict = next((row for row in rows or [] if isinstance(row, dict)), {})
     return verdict, grounded_refs(verdict, verifier), verifier.summary()
+
+
+def disposition(verdict, grounded):
+    """The family and state a verdict earns. A by-design verdict counts only with a document reference."""
+    by_design = verdict.get("design_intent") in BY_DESIGN and bool(trimmed(verdict.get("design_reference")))
+    if by_design and verdict.get("verdict") == "supported":
+        # The reviewer both supports it and calls it intended: leave the contradiction to a person.
+        return "unresolved_hypotheses", "design_intent_conflict"
+    if by_design:
+        # The project documents this as intended: not a finding, whatever the code shows.
+        return "rejected_candidates", "rejected_as_documented_design"
+    if verdict.get("verdict") == "supported" and len(grounded) >= 2:
+        return "source_supported_candidates", "source_supported_candidate"
+    if verdict.get("verdict") == "rejected" and grounded:
+        return "rejected_candidates", "rejected_by_source_challenge"
+    return "unresolved_hypotheses", "unresolved_after_challenge"
 
 
 def settle(case, verdict, verifier, output):
     """Record one challenged candidate under the family its verdict earns."""
+    verdict = verdict if isinstance(verdict, dict) else {}
     verified_refs = grounded_refs(verdict, verifier)
     case["verification"] = {"verdict": verdict.get("verdict", "unresolved"),
         "reason": trimmed(verdict.get("reason"), 800), "missing_check": trimmed(verdict.get("missing_check"), 400),
@@ -550,23 +573,23 @@ def settle(case, verdict, verifier, output):
     if intent:
         case["verification"].update(design_intent=intent, design_reference=trimmed(verdict.get("design_reference"), 200))
     (case.get("triage") or {}).pop("public_passages", None)
-    if intent in BY_DESIGN and verdict.get("verdict") == "supported":
-        # The reviewer both supports it and calls it intended: leave the contradiction to a person.
-        case["state"] = "design_intent_conflict"
-        output["unresolved_hypotheses"].append(case)
-    elif intent in BY_DESIGN:
-        # The project documents this as intended: not a finding, whatever the code shows.
-        case["state"] = "rejected_as_documented_design"
-        output["rejected_candidates"].append(case)
-    elif verdict.get("verdict") == "supported" and len(verified_refs) >= 2:
-        case["state"] = "source_supported_candidate"
-        output["source_supported_candidates"].append(case)
-    elif verdict.get("verdict") == "rejected" and verified_refs:
-        case["state"] = "rejected_by_source_challenge"
-        output["rejected_candidates"].append(case)
-    else:
-        case["state"] = "unresolved_after_challenge"
-        output["unresolved_hypotheses"].append(case)
+    family, case["state"] = disposition(verdict, verified_refs)
+    output[family].append(case)
+    return family
+
+
+def clean_area_answer(answer):
+    """Coerce an area answer to the shapes the rest of the audit relies on; a non-object is an error."""
+    if not isinstance(answer, dict):
+        raise ValueError("Area answer was not an object")
+    for field in AREA_SCHEMA["required"]:
+        if field == "purpose":
+            answer[field] = answer.get(field) if isinstance(answer.get(field), str) else ""
+        else:
+            value = answer.get(field)
+            answer[field] = value if isinstance(value, list) else []
+    answer["candidates"] = [row for row in answer["candidates"] if isinstance(row, dict)]
+    return answer
 
 
 def audit(args):
@@ -598,6 +621,7 @@ def audit(args):
             args.model, getattr(args, "scout_model", None) or audit_context.SCOUT_MODEL, agent.deadline,
             getattr(args, "exclude_prefix", None) or ())
     known_cases = list(getattr(args, "known_candidates", None) or [])
+    tool_events, stopped = [], False
     lens = getattr(args, "audit_lens", "trace the most consequential invariants")
     output = {"schema_version": "perplexity-source-audit-v1", "started_at": now(),
         "model": args.model, "project": str(root), "scope": {"source_files": len(paths), "discovered_areas": total_areas,
@@ -625,7 +649,7 @@ def audit(args):
     for index, area in enumerate(areas, 1):
         if any(row["prefix"] == area["prefix"] for row in output["areas"]):
             continue
-        if time.monotonic() >= agent.deadline:
+        if stopped or time.monotonic() >= agent.deadline:
             output["errors"].append("Time budget reached before all selected areas were reviewed")
             break
         prefix = area["prefix"]
@@ -634,6 +658,10 @@ def audit(args):
         previous = [row for row in prior_records if row.get("prefix") == prefix]
         previously_read = {path for row in previous for path in row.get("tool_summary", {}).get("read_paths", [])}
         area_files = area["all_paths"]
+        own = set(area_files)
+        def files_read():
+            # Only this area's files count toward its read target, however much related code was shown.
+            return sum(path in own for path in inspector.read_spans)
         target = min(len([path for path in area_files if path not in previously_read]), args.min_files_per_area)
         legacy_prompt = ("You are performing a real source security audit, not a generic vulnerability brainstorm. "
             "Read production implementation before answering. Start with at least three new source files when possible. "
@@ -654,7 +682,12 @@ def audit(args):
         if toolkit:
             context = toolkit.area_context(area, lens)
             model, route = toolkit.route(area, context)
-            seeded = toolkit.seed(area, lens, inspector) if not previously_read else []
+            seeded = []
+            if not previously_read:
+                try:
+                    seeded = toolkit.seed(area, lens, inspector)
+                except (RuntimeError, ValueError) as exc:
+                    toolkit.disable("embeddings", exc)
             extra_tools = toolkit.tool_schemas()
             instructions = toolkit.instructions() if "cache" in toolkit.features else None
             task = (f"Audit objective: {brief or 'Identify security invariants and concrete source-level failures.'}\n"
@@ -677,7 +710,7 @@ def audit(args):
                     break
                 unread = [path for path in area_files if path not in previously_read and path not in inspector.read_spans]
                 followup = (f"\nPass {pass_index + 1}/{args.passes_per_area}. Read new production files before answering. "
-                    f"Read {len(inspector.read_spans)} new files so far; target {target}; next unread files: {json.dumps(unread[:30])}. "
+                    f"Read {files_read()} new files so far; target {target}; next unread files: {json.dumps(unread[:30])}. "
                     f"Unresolved gaps from the previous pass: {json.dumps(passes[-1].get('gaps', [])[:8]) if passes else '[]'}. "
                     "Trace the most important uncovered input, guard, state change and output. Revisit unread spans in previously opened files when needed. Carry forward gaps that remain open; remove a gap only after checking the relevant code. Do not repeat a completed lead.")
                 pass_model = model
@@ -704,21 +737,20 @@ def audit(args):
                     result = agent.run(prompt + followup, AREA_SCHEMA, "audit:"+prefix,
                         inspector, max(1, args.max_tool_calls-inspector.calls), pass_model, instructions,
                         extra_tools, toolkit.cache_key if toolkit else None)
-                except ValueError as exc:
-                    # One malformed reply should not cost the whole area: keep earlier passes, or try the next one.
+                    result = clean_area_answer(result)
+                except (ValueError, RuntimeError, TimeoutError) as exc:
+                    # One failed or malformed pass should not cost the whole area: keep earlier passes, or try the next one.
                     output["errors"].append(f"{prefix}: pass {pass_index + 1}: {exc}")
                     malformed += 1
                     if passes or malformed > 1:
                         break
                     continue
-                if not isinstance(result, dict):
-                    raise ValueError("Area answer was not an object")
                 passes.append(result)
                 lines_read = inspector.summary()["unique_lines_read"]
                 stalled_passes = stalled_passes + 1 if lines_read <= previous_lines_read else 0
                 previous_lines_read = lines_read
                 escalate = bool(toolkit) and pass_index == 0 and pass_model != model
-                if len(inspector.read_spans) >= target and not result.get("gaps") and not escalate:
+                if files_read() >= target and not result.get("gaps") and not escalate:
                     break
                 if stalled_passes >= 2:
                     break
@@ -735,7 +767,7 @@ def audit(args):
                             seen.add(key)
                 return values[:limit]
             open_gaps = combined("gaps", 24)
-            read_target_met = len(inspector.read_spans) >= target
+            read_target_met = files_read() >= target
             area_state = ("sampled_with_gaps" if open_gaps or not read_target_met
                 else "read_target_met_no_recorded_gaps")
             area_record = {"prefix": prefix, "file_count": area["file_count"],
@@ -760,8 +792,6 @@ def audit(args):
                 if toolkit:
                     case["context_leads"] = sorted(context)
                     duplicate = toolkit.duplicate_of(case, known_cases)
-                    if not duplicate:
-                        toolkit.remember(case)
                     if duplicate:
                         # The same flaw is already recorded; do not pay to challenge it twice.
                         case.update(state="duplicate_candidate", duplicate_of=duplicate)
@@ -776,6 +806,8 @@ def audit(args):
                         output["unresolved_hypotheses"].append(case)
                         area_record["candidate_ids"].append(case["id"])
                         continue
+                if toolkit:
+                    toolkit.remember(case)  # from here on other areas treat it as taken
                 pending.append(case)
             # Candidates of one area cite the same code, so the toolkit challenges them together.
             size = CHALLENGE_BATCH if toolkit else 1
@@ -789,12 +821,15 @@ def audit(args):
                         answer = agent.run(challenge, schema, "challenge:"+prefix, verifier, verifier.max_calls,
                             tools=[tool for tool in extra_tools if tool["name"] != "research_public_sources"],
                             cache_key=toolkit.cache_key)
-                        verdicts = {row.get("id"): row for row in answer.get("verdicts", []) if isinstance(row, dict)}
+                        rows = answer.get("verdicts") if isinstance(answer, dict) else None
+                        verdicts = {row.get("id"): row for row in rows or [] if isinstance(row, dict)}
                     else:
                         verdicts = {group[0]["id"]: agent.run(LEGACY_CHALLENGE + f"Candidate: {json.dumps(group[0], ensure_ascii=False)}",
                             VERIFY_SCHEMA, "challenge:"+prefix, verifier, verifier.max_calls)}
                 except (RuntimeError, ValueError, TimeoutError) as exc:
                     for case in group:
+                        if toolkit:
+                            toolkit.forget(case)  # never judged: a later rediscovery must be challenged
                         case["state"] = "challenge_failed"
                         case["verification"] = {"verdict": "unresolved", "reason": str(exc)}
                         output["unresolved_hypotheses"].append(case)
@@ -805,11 +840,19 @@ def audit(args):
                     settle(case, verdicts.get(case["id"]) or {}, verifier, output)
                     area_record["candidate_ids"].append(case["id"])
             output["areas"].append(area_record)
+        except BudgetStop as exc:
+            # This area ran out of its own slice. Keep what was settled; the caller decides whether to go on.
+            output["areas"].append({"prefix": prefix, "file_count": area["file_count"], "state": "stopped_by_budget",
+                "error": str(exc), "tool_summary": inspector.summary(), "gaps": ["Area review stopped by its budget"]})
+            output["errors"].append(f"{prefix}: {exc}")
+            stopped = True
         except (RuntimeError, ValueError, TimeoutError) as exc:
             output["areas"].append({"prefix": prefix, "file_count": area["file_count"],
                 "state": "failed", "error": str(exc), "tool_summary": inspector.summary(), "gaps": ["Area review did not complete"]})
             output["errors"].append(f"{prefix}: {exc}")
-        output["api_events"] = agent.events + (toolkit.drain() if toolkit and not getattr(args, "toolkit", None) else [])
+        if toolkit and not getattr(args, "toolkit", None):
+            tool_events.extend(toolkit.drain())
+        output["api_events"] = agent.events + tool_events
         checkpoint.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
     reviewed = sum(a.get("read_target_met") is True for a in output["areas"])
     output["coverage"] = {"areas_reaching_read_target": reviewed,

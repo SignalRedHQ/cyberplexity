@@ -63,7 +63,7 @@ MAX_DOC_CHUNKS = 6000
 BY_DESIGN_ABOVE = 0.9
 MODEL_QUESTIONS = ("security model, threat model and trust assumptions of this project",
     "who is trusted: operators, administrators, API clients, tenants, plugins, peers and loaded files",
-    "authentication, API keys and exposing the server to untrusted networks or users",
+    "authentication, credentials and exposure to untrusted networks, users or inputs",
     "known security limitations, non-goals and what is not considered a vulnerability",
     "isolation between users, tenants or requests; what is and is not guaranteed",
     "running untrusted code, plugins, templates, data files or remote content: documented risks")
@@ -78,9 +78,9 @@ GENERIC_TERMS = {"src", "lib", "app", "apps", "mod", "main", "core", "base", "ut
 RESEARCH_LIMIT = 300  # distinct public research requests in one campaign
 SCREEN_BELOW = 0.12
 DUPLICATE_ABOVE = 0.93
-DEEP_ROUTE = ("The area handles authentication, authorization, sessions or tenant boundaries, money, "
-    "balances or payouts, cryptography or secrets, builds commands, queries, file paths or outbound "
-    "requests from caller input, or already has scanner or threat-model leads.")
+DEEP_ROUTE = ("The area enforces a security boundary or handles something of value: identity, permissions, isolation "
+    "between parties, valuable assets or secrets; or it builds commands, queries, file paths or outbound requests "
+    "from caller input; or it already has scanner or threat-model leads.")
 RULES = ("You are performing a real source security audit, not a generic vulnerability brainstorm. "
     "Read production implementation before answering. Start with at least three new source files when possible. "
     "Map purpose, actors, protected assets, external inputs, state changes, trust boundaries and guards in this area. "
@@ -165,8 +165,9 @@ def parse_features(text):
 
 
 def cost_of(event):
-    cost = (event.get("usage") or {}).get("cost") or {}
-    value = cost.get("total_cost") if isinstance(cost, dict) else None
+    usage = event.get("usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    value = cost.get("total_cost") if isinstance(cost, dict) else cost
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
@@ -218,7 +219,9 @@ class Toolkit:
             try:
                 with request.urlopen(req, timeout=90) as response:
                     result = json.load(response)
-                    usage = dict(result.get("usage") or {})
+                    if not isinstance(result, dict):
+                        raise ValueError("unexpected response shape")
+                    usage = dict(result.get("usage")) if isinstance(result.get("usage"), dict) else {}
                     route = response.headers.get("x-perplexity-autoroute-route")
                     if route is not None:
                         result["_route"] = route
@@ -226,7 +229,8 @@ class Toolkit:
                     rate = PRICES.get(str(result.get("model")))
                     if price is None and rate and "prompt_tokens" in usage:
                         price = lambda u, rate=rate: ((u.get("prompt_tokens") or 0) * rate[0] + (u.get("completion_tokens") or 0) * rate[1]) / 1e6
-                    if not isinstance((usage.get("cost") or {}).get("total_cost"), (int, float)) and price:
+                    reported = usage.get("cost")
+                    if not (isinstance(reported, dict) and isinstance(reported.get("total_cost"), (int, float))) and price:
                         usage["cost"] = {"total_cost": round(price(usage), 8), "basis": "list_rate"}
                     event.update(status=response.status, usage=usage,
                         elapsed_ms=int((time.monotonic() - started) * 1000))
@@ -320,16 +324,22 @@ class Toolkit:
                     return []
                 middle = len(items) // 2
                 return embed_batch(items[:middle]) + embed_batch(items[middle:])
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for pairs in pool.map(embed_batch, batches):
-                for item, vector in pairs:
-                    known[item["hash"]] = vector
+        def save():
+            if store and missing:
+                store.parent.mkdir(parents=True, exist_ok=True)
+                wanted = {chunk["hash"] for chunk in chunks}
+                store.write_text(json.dumps({key: value for key, value in known.items() if key in wanted}))
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for pairs in pool.map(embed_batch, batches):
+                    for item, vector in pairs:
+                        known[item["hash"]] = vector
+        except RuntimeError:
+            save()  # keep what was paid for; the next run embeds only the rest
+            raise
         skipped = sum(chunk["hash"] not in known for chunk in chunks)
+        save()
         chunks[:] = [chunk for chunk in chunks if chunk["hash"] in known]
-        if store and missing:
-            store.parent.mkdir(parents=True, exist_ok=True)
-            wanted = {chunk["hash"] for chunk in chunks}
-            store.write_text(json.dumps({key: value for key, value in known.items() if key in wanted}))
         if numpy is not None and chunks:
             matrix = numpy.stack([numpy.frombuffer(base64.b64decode(known[chunk["hash"]]), dtype=numpy.int8)
                 for chunk in chunks]).astype("float32")
@@ -468,6 +478,8 @@ class Toolkit:
             return None
         first = hit["first_line"]
         last = min(len(lines), hit["last_line"], first + max_lines - 1)
+        if first < 1 or first > last:
+            return None
         if inspector is not None:
             inspector.read_spans[hit["path"]].append((first, last))
         return "\n".join(f"{n}: {lines[n - 1][:300]}" for n in range(first, last + 1))
@@ -604,6 +616,11 @@ class Toolkit:
             if len(shown) >= limit:
                 break
         return shown
+
+    def forget(self, case):
+        with self.lock:
+            self.known_ids.discard(case.get("id"))
+            self.known[:] = [row for row in self.known if row.get("id") != case.get("id")]
 
     def remember(self, case):
         """Record a candidate once so other areas neither restate nor re-challenge it."""
@@ -854,6 +871,8 @@ class Toolkit:
                 relative = path.resolve().relative_to(self.root.resolve()).as_posix()
             except ValueError:
                 continue
+            if self.path_set and relative not in self.path_set:
+                continue  # outside the audited scope, for example an excluded folder
             number = re.search(r"q(\d+)$", str(row.get("check_id") or ""))
             matches.append({"path": relative, "line": (row.get("start") or {}).get("line"),
                 "purpose": by_id.get(number.group(0) if number else "", rules[0])["message"], "snippet": str((row.get("extra") or {}).get("lines") or "")[:200]})
@@ -936,7 +955,7 @@ class Toolkit:
             questions = {f"a{index}": {"type": "score",
                 "instructions": f"How likely is it that source area a{index} contains a real security flaw under this review lens?",
                 "criteria": ["Very unlikely: tests, fixtures, assets, generated or presentation-only code",
-                    "Unlikely: little contact with untrusted input, identity, money or secrets",
+                    "Unlikely: little contact with untrusted input, identity, valuable assets or secrets",
                     "Plausible: handles requests or state with some security relevance",
                     "Likely: enforces or depends on a security boundary, or has tool leads",
                     "Very likely: boundary-critical code with concrete tool leads"]} for index in range(len(shortlist))}
@@ -1037,13 +1056,15 @@ class Toolkit:
                 low, high = (middle, high) if starts[middle] <= offset else (low, middle - 1)
             return low + 1
         ranges = []
-        for span in sorted(spans, key=lambda span: -(span.get("score") or 0))[:3]:
-            if not isinstance(span.get("start"), int) or not isinstance(span.get("end"), int):
-                continue
+        spans = [span for span in spans if isinstance(span, dict) and isinstance(span.get("start"), int)
+            and isinstance(span.get("end"), int)] if isinstance(spans, list) else []
+        def strength(span):
+            return span["score"] if isinstance(span.get("score"), (int, float)) else 0.0
+        for span in sorted(spans, key=strength, reverse=True)[:3]:
             hit = {"path": path, "first_line": max(1, line_of(span["start"]) - 4), "last_line": line_of(max(span["start"], span["end"] - 1)) + 4}
             if any(hit["first_line"] <= other["last_line"] and other["first_line"] <= hit["last_line"] for other in ranges):
                 continue
-            hit["score"] = round(span.get("score") or 0, 3)
+            hit["score"] = round(strength(span), 3)
             hit["code"] = self.code(hit, inspector, 40)
             ranges.append(hit)
         if not ranges and "embeddings" in self.features:
@@ -1085,8 +1106,8 @@ class Toolkit:
             "known": {"type": "noul", "instructions": "Do the public sources describe this same behavior or flaw in this project as already reported, documented, assigned a CVE or advisory, or discussed by its maintainers? Answer no when they are about a different issue or a different project."},
             "severity": {"type": "score", "instructions": "If the claim holds, how severe is the security impact?",
                 "criteria": ["Informational or hardening only", "Limited impact needing unusual preconditions",
-                    "Meaningful impact for an ordinary authenticated user", "Serious compromise of data, funds or accounts",
-                    "Unauthenticated compromise of data, funds, accounts or the host"]}}
+                    "Meaningful impact reachable by an ordinary, low-privileged actor", "Serious compromise of data, assets or identities",
+                    "Compromise of data, assets, identities or the host by an actor with no privileges"]}}
         try:
             result = self.post("v1/decisions", {"model": DECIDER, "state": json.dumps(state, ensure_ascii=False),
                 "questions": questions}, "decisions:screen",

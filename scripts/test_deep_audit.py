@@ -95,6 +95,18 @@ class AuditEvidenceTests(unittest.TestCase):
             self.assertIsNone(ref(10, "value_10 = 11"))
             self.assertIsNone(ref(19, "value_22 = 22"))
 
+    def test_malformed_agent_output_is_coerced_not_fatal(self):
+        answer = deep_audit.clean_area_answer({"purpose": None, "gaps": None, "candidates": [{"title": "a"}, "junk", None]})
+        self.assertEqual((answer["purpose"], answer["gaps"], answer["candidates"], answer["guards"]), ("", [], [{"title": "a"}], []))
+        with self.assertRaises(ValueError):
+            deep_audit.clean_area_answer(["not", "an", "object"])
+        with tempfile.TemporaryDirectory() as temp:
+            inspector = deep_audit.Inspector(Path(temp), [], 4)
+            self.assertIn("paths", inspector.call("list_project_files", None))
+            self.assertEqual(deep_audit.grounded_refs({"references": None}, inspector), [])
+            self.assertEqual(deep_audit.grounded_refs({"references": ["text", 3]}, inspector), [])
+            self.assertEqual(deep_audit.grounded_refs("not a dict", inspector), [])
+
     def test_design_intent_decides_a_challenged_candidate(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -107,12 +119,14 @@ class AuditEvidenceTests(unittest.TestCase):
             for name, verdict in (
                     ("supported", {"verdict": "supported", "design_intent": "not_documented"}),
                     ("guarantee", {"verdict": "supported", "design_intent": "violates_documented_guarantee"}),
-                    ("intended", {"verdict": "rejected", "design_intent": "documented_as_intended"}),
-                    ("conflict", {"verdict": "supported", "design_intent": "outside_documented_security_model"}),
+                    ("intended", {"verdict": "rejected", "design_intent": "documented_as_intended", "design_reference": "docs/security.md"}),
+                    ("conflict", {"verdict": "supported", "design_intent": "outside_documented_security_model", "design_reference": "SECURITY.md"}),
+                    ("unreferenced", {"verdict": "supported", "design_intent": "documented_as_intended", "design_reference": " "}),
+                    ("garbled", {"verdict": "supported", "references": "none"}),
                     ("rejected", {"verdict": "rejected"}), ("missing", {})):
                 output = {"source_supported_candidates": [], "unresolved_hypotheses": [], "rejected_candidates": []}
                 case = {"id": name, "triage": {"public_passages": [{"url": "u"}]}}
-                deep_audit.settle(case, dict(verdict, references=refs, reason="r"), verifier, output)
+                deep_audit.settle(case, dict({"references": refs, "reason": "r"}, **verdict), verifier, output)
                 outcomes[name] = (case["state"], next(key for key, rows in output.items() if rows))
                 self.assertNotIn("public_passages", case["triage"])
             self.assertEqual(outcomes, {
@@ -120,6 +134,8 @@ class AuditEvidenceTests(unittest.TestCase):
                 "guarantee": ("source_supported_candidate", "source_supported_candidates"),
                 "intended": ("rejected_as_documented_design", "rejected_candidates"),
                 "conflict": ("design_intent_conflict", "unresolved_hypotheses"),
+                "unreferenced": ("source_supported_candidate", "source_supported_candidates"),
+                "garbled": ("unresolved_after_challenge", "unresolved_hypotheses"),
                 "rejected": ("rejected_by_source_challenge", "rejected_candidates"),
                 "missing": ("unresolved_after_challenge", "unresolved_hypotheses")})
 
