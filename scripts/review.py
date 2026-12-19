@@ -385,6 +385,7 @@ def run_cloud(args, extra):
     budget = next((item.split("=", 1)[1] for item in extra if item.startswith("--audit-max-minutes=")), "60")
     minutes = (int(budget) if budget.isdigit() and int(budget) else 180) + 60
     assets = stage / "assets"
+    assets.mkdir()
     answer = stage / "answer.md"
     command = [cli, "computer", "exec", "--device", "cloud", "--on-interaction", "deny", "--timeout", args.timeout,
                f"--save-assets={assets}", "--output-last-message", str(answer)]
