@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -50,15 +51,15 @@ OPTIONS = [
     _n("audit-max-minutes", "Source-audit minutes", "", 0, BIG, 60, "0 means no time limit.", modes=FULL, basic=True),
     _n("audit-max-waves", "Source-audit waves", "", 0, BIG, 6,
        "0 continues until another budget or no progress.", modes=FULL, basic=True),
+    _o("audit-validation", "choice", "Validation after each wave", "",
+       "auto and local run the reviewed project's own tests on this computer. none never executes project code.",
+       choices=["auto", "none", "local", "sandbox", "breachloom"], default="auto", modes=FULL, basic=True),
 
     _o("audit-quick", "bool", "Skip the iterative source audit", AUDIT, modes=FULL),
     _n("audit-areas-per-wave", "Source areas per wave", AUDIT, 1, BIG, 12, modes=FULL),
     _n("audit-max-requests", "Perplexity request cap", AUDIT, 0, BIG, 0, "0 means no cap.", modes=FULL),
     _o("audit-initial-lens", "choice", "Initial lens", AUDIT, "Later waves rotate through the others.",
        choices=LENSES, modes=FULL),
-    _o("audit-validation", "choice", "Validation engine", AUDIT,
-       "auto and local run bounded project tests on this computer.",
-       choices=["auto", "none", "local", "sandbox", "breachloom"], default="auto", modes=FULL),
     _n("audit-validation-seconds", "Validation seconds", AUDIT, 0, BIG, 180, modes=FULL),
     _o("audit-perplexity-tools", "text", "Perplexity context tools", AUDIT,
        "all, none, or a comma list of embeddings, search, research, semgrep, decisions, routing, cache.", modes=FULL),
@@ -146,13 +147,72 @@ OPTIONS = [
 ]
 
 
-def has_key():
-    if os.environ.get("PERPLEXITY_API_KEY"):
-        return True
+def key_source():
+    """Where the binary will take its Perplexity key from; never the key itself."""
+    shell = os.environ.get("PERPLEXITY_API_KEY") or ""
     try:
-        return bool(re.search(r"^(?:export )?PERPLEXITY_API_KEY=\S", (ROOT / ".env").read_text(errors="replace"), re.M))
+        found = re.search(r"^(?:export )?PERPLEXITY_API_KEY=[\"']?([^\s\"']+)",
+                          (ROOT / ".env").read_text(errors="replace"), re.M)
     except OSError:
-        return False
+        found = None
+    saved = found[1] if found else ""
+    return {"source": "environment" if shell else "env_file" if saved else None,
+            "overrides_env_file": bool(shell and saved and shell != saved)}
+
+
+def has_key():
+    return key_source()["source"] is not None
+
+
+def scanner_tools():
+    """What the scanner step can run on this computer, by the same checks it makes itself."""
+    def row(name, ready, note):
+        return {"name": name, "ready": bool(ready), "note": note}
+    which = shutil.which
+    pnpm = which("pnpm") or which("corepack") or which("npx")
+    cargo_audit = which("cargo-audit") or (ROOT / ".cache/tools/cargo-audit/bin/cargo-audit").is_file()
+    snyk = which("snyk") and os.environ.get("SNYK_TOKEN")
+    linux = platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64")
+    return [
+        row("npm audit", which("npm"), "" if which("npm") else "npm not found"),
+        row("pnpm audit", pnpm, "" if pnpm else "pnpm not found"),
+        row("cargo audit", cargo_audit or which("cargo"),
+            "" if cargo_audit else "built on first use" if which("cargo") else "cargo not found"),
+        row("Snyk", snyk, "" if snyk else "SNYK_TOKEN not set" if which("snyk") else "Snyk CLI not found"),
+        row("CodeQL", which("codeql") or linux,
+            "needs your confirmation" if which("codeql")
+            else "downloaded on first use; needs your confirmation" if linux else "CodeQL CLI not found"),
+    ]
+
+
+def git(folder, *args):
+    try:
+        result = subprocess.run(["git", "-C", str(folder), *args], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def source_state(project):
+    """Describe what a run of this project would read, so the form can say it before the run."""
+    source = project["repository"]
+    if not source.startswith(("/", "~/")):
+        return {"kind": "url"}
+    folder = Path(source).expanduser()
+    if not folder.is_dir():
+        return {"kind": "folder", "missing": True}
+    commit = git(folder, "rev-parse", "--short=12", "HEAD")
+    if commit is None:
+        return {"kind": "folder", "git": False}
+    state = {"kind": "folder", "git": True, "commit": commit.strip()}
+    status = git(folder, "status", "--porcelain", "--ignored")
+    if status is not None:
+        lines = status.splitlines()
+        state.update(untracked=sum(line.startswith("??") for line in lines),
+                     ignored=sum(line.startswith("!!") for line in lines),
+                     modified=sum(not line.startswith(("??", "!!")) for line in lines))
+    return state
 
 
 def schema():
@@ -163,7 +223,8 @@ def schema():
         except (OSError, ValueError, KeyError, TypeError):
             continue
     semgrep = shutil.which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep") is not None
-    return {"modes": list(MODES), "binary": BINARY.is_file(), "key": has_key(), "semgrep": semgrep,
+    return {"modes": list(MODES), "binary": BINARY.is_file(), "key": has_key(), "key_source": key_source(),
+            "semgrep": semgrep, "scanners": scanner_tools(),
             "options": [dict(o, choices=ids) if o["kind"] == "multi" else o for o in OPTIONS]}
 
 
@@ -228,17 +289,24 @@ def arguments(mode, values, base, report_file, options):
     return argv
 
 
-def checkout(project, update):
-    """Return the local source folder, cloning a URL project into the ignored cache."""
+def checkout(project, update, clean=False):
+    """Return the source folder to review: the local folder, a clean copy of its commit, or a URL clone."""
     source = project["repository"]
-    if source.startswith(("/", "~/")):
-        folder = Path(source).expanduser()
-        if not folder.is_dir():
-            raise ValueError("The project's local folder no longer exists.")
-        return folder
     folder = CHECKOUTS / project["name"]
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -oBatchMode=yes")
-    if (folder / ".git").is_dir():
+    if source.startswith(("/", "~/")):
+        origin = Path(source).expanduser()
+        if not origin.is_dir():
+            raise ValueError("The project's local folder no longer exists.")
+        if not clean:
+            return origin
+        if git(origin, "rev-parse", "HEAD") is None:
+            raise ValueError("A clean copy needs a Git checkout with at least one commit.")
+        # A fresh clone holds exactly the committed files: no untracked, ignored or modified ones.
+        shutil.rmtree(folder, ignore_errors=True)
+        CHECKOUTS.mkdir(parents=True, exist_ok=True)
+        command = ["git", "clone", "--quiet", "--no-hardlinks", "--", str(origin.resolve()), str(folder)]
+    elif (folder / ".git").is_dir():
         if not update:
             return folder
         command = ["git", "-C", str(folder), "pull", "--ff-only", "--quiet"]
@@ -412,7 +480,8 @@ def register(run):
 
 def launch(data, reports, projects, report_file):
     """Validate a run request, start the binary and return its report key."""
-    allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible"}
+    allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible",
+               "clean_copy"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("Unexpected run request.")
     project = next((item for item in projects if item["name"] == data.get("project")), None)
@@ -445,7 +514,9 @@ def launch(data, reports, projects, report_file):
             raise ValueError("This project already has a review running.")
         if output.exists() or record_path.exists():
             raise FileExistsError(name)
-        source = checkout(project, data.get("update_checkout", True) is not False)
+        source = checkout(project, data.get("update_checkout", True) is not False,
+                          data.get("clean_copy") is True)
+        commit = git(source, "rev-parse", "HEAD")
         created = []
         try:
             if instructions.strip():
@@ -473,6 +544,8 @@ def launch(data, reports, projects, report_file):
         record = {"project": project["name"], "name": name, "mode": mode, "pid": 0,
                   "started": int(time.time()), "status": "running", "exit": None,
                   "command": ["cyberplexity", *command[1:]]}
+        if commit:
+            record.update(commit=commit.strip(), clean_copy=data.get("clean_copy") is True)
         write_record(record_path, record)
         run = Run(record, record_path, Pending(output, reports), plan)
         register(run)
@@ -521,7 +594,8 @@ def list_runs(reports):
         key = f"{record['project']}/{record['name']}.json"
         live = RUNS.get(key)
         row = {field: (live.record if live else record).get(field)
-               for field in ("project", "name", "mode", "started", "ended", "status", "exit")}
+               for field in ("project", "name", "mode", "started", "ended", "status", "exit", "commit",
+                             "clean_copy")}
         row.update(report=key, live=live is not None)
         if row["status"] == "running" and not live:
             row["status"] = "unknown"

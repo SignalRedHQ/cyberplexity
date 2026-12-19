@@ -60,6 +60,61 @@ class RunTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=values):
                 view_runs.arguments(mode, values, Path("/r/p/run"), lambda raw: None, options)
 
+    def git(self, *args):
+        import subprocess
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
+                       check=True, capture_output=True)
+
+    def test_clean_copy_reviews_only_committed_files(self):
+        (self.source / "tracked.py").write_text("x = 1\n")
+        self.git("init", "-q")
+        self.git("add", "tracked.py")
+        self.git("commit", "-q", "-m", "init")
+        (self.source / "notes.txt").write_text("untracked\n")
+        (self.source / ".git/info/exclude").write_text("ignored.txt\n")
+        (self.source / "ignored.txt").write_text("ignored\n")
+        (self.source / "tracked.py").write_text("x = 2\n")
+        state = view_runs.source_state(self.projects[0])
+        self.assertEqual((state["git"], state["untracked"], state["ignored"], state["modified"]), (True, 1, 1, 1))
+        self.fake('ls "$1" | tr "\\n" " "; cat "$1/tracked.py"\n')
+        with patch.object(view_runs, "CHECKOUTS", Path(self.temp.name) / "checkouts"):
+            asis = self.launch(name="asis")
+            self.assertTrue(wait_for(lambda: all(not run.alive() for run in view_runs.RUNS.values())))
+            clean = self.launch(name="clean", clean_copy=True)
+            self.assertTrue(wait_for(lambda: all(not run.alive() for run in view_runs.RUNS.values())))
+        read = lambda name: (self.reports / "example" / f"{name}.json").read_text()
+        self.assertIn("notes.txt", read("asis"))
+        self.assertIn("x = 2", read("asis"))
+        self.assertEqual(read("clean"), "tracked.py x = 1\n")
+        record = json.loads((self.reports / "example" / "clean.run").read_text())
+        self.assertTrue(record["clean_copy"])
+        self.assertRegex(record["commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(asis["project"], clean["project"])
+
+    def test_clean_copy_needs_a_git_checkout(self):
+        self.fake("true\n")
+        self.assertEqual(view_runs.source_state(self.projects[0]), {"kind": "folder", "git": False})
+        with patch.object(view_runs, "CHECKOUTS", Path(self.temp.name) / "checkouts"):
+            with self.assertRaisesRegex(ValueError, "Git checkout"):
+                self.launch(clean_copy=True)
+
+    def test_key_source_reports_origin_and_never_the_key(self):
+        root = Path(self.temp.name)
+        (root / ".env").write_text("PERPLEXITY_API_KEY=file-key\n")
+        with patch.object(view_runs, "ROOT", root):
+            with patch.dict(os.environ, {"PERPLEXITY_API_KEY": "shell-key"}):
+                self.assertEqual(view_runs.key_source(), {"source": "environment", "overrides_env_file": True})
+            with patch.dict(os.environ, {"PERPLEXITY_API_KEY": "file-key"}):
+                self.assertFalse(view_runs.key_source()["overrides_env_file"])
+            with patch.dict(os.environ):
+                os.environ.pop("PERPLEXITY_API_KEY", None)
+                self.assertEqual(view_runs.key_source(), {"source": "env_file", "overrides_env_file": False})
+                (root / ".env").unlink()
+                self.assertIsNone(view_runs.key_source()["source"])
+        self.assertNotIn("key", json.dumps(view_runs.scanner_tools()).replace("SNYK_TOKEN", ""))
+        self.assertEqual([tool["name"] for tool in view_runs.scanner_tools()],
+                         ["npm audit", "pnpm audit", "cargo audit", "Snyk", "CodeQL"])
+
     def test_every_cli_flag_has_a_control(self):
         cli = (view_runs.ROOT / "src/cli.rs").read_text()
         flags = set()

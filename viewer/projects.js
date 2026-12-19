@@ -74,7 +74,7 @@ function projectView(catalog,params,picker,content){
   if(!runs.length)return;
   add('h2','Runs');
   for(const run of runs){
-   const text=run.name+' · '+run.mode+' · '+(run.status==='finished'?'Local process finished':run.status)+' · '+new Date(run.started*1000).toLocaleString();
+   const text=run.name+' · '+run.mode+' · '+(run.status==='finished'?'Local process finished':run.status)+' · '+new Date(run.started*1000).toLocaleString()+(run.commit?' · commit '+run.commit.slice(0,12)+(run.clean_copy?' (committed files only)':''):'');
    const openable=rows.some(row=>row.path===run.report);
    const line=add(openable?'a':'span',text+(openable?' ↗':''));
    if(openable)line.href='/?report='+encodeURIComponent(run.report);

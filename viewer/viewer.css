@@ -61,8 +61,15 @@
 .run-group{border:1px solid var(--line);border-radius:11px;padding:10px 14px;background:var(--bg)}
 .run-group[open] summary{margin-bottom:12px}
 #run-dialog #run-form .actions{position:sticky;bottom:0;margin:0 -26px -26px;padding:14px 26px;background:var(--paper);border-top:1px solid var(--line)}
-#run-form #run-note{display:grid;gap:6px;font-size:13px}
-#run-note:empty{display:none}
+#run-status{display:grid;gap:6px;font-size:13px}
+#run-status:empty{display:none}
+#run-status span{padding:8px 11px;border-radius:9px;border-left:3px solid var(--line);background:var(--bg);color:var(--muted)}
+#run-status .ok{border-left-color:var(--accent)}
+#run-status .warn{border-left-color:var(--warn);color:var(--ink)}
+#run-status .stop{border-left-color:var(--warn);background:var(--wash);color:var(--warn);font-weight:600}
+#run-form small.warn{color:var(--warn);font-weight:600}
+#run-form #run-summary{font-size:13px;color:var(--ink);padding:10px 12px;border-radius:9px;background:var(--tint)}
+#run-summary:empty,#run-form small:empty{display:none}
 #live-stop{color:var(--warn)}
 #live-logbox{margin-top:12px}
 #live-logbox summary{cursor:pointer;font-weight:600}
