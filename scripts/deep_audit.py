@@ -507,7 +507,10 @@ SIGNIFICANCE = ("You are the last reviewer before these candidates are reported 
     "report costs their trust. An earlier reviewer has verified that the quoted lines exist, so do not re-derive the code "
     "facts. Decide whether each candidate deserves a maintainer's attention by answering three questions. First, what power "
     "does the stated attacker gain that the project's own identity and trust model does not already give that party? If "
-    "none, reject. Second, does the project's documentation, or a public page given here, describe the behavior as intended, "
+    "none, reject; the injured party may be the operator, since value or effect gained at the operator's expense counts. "
+    "Where no document states the rule a candidate says is broken, judge the rule by what the surrounding code evidently "
+    "intends, such as a record it keeps of each use, and do not answer unresolved merely because the rule is undocumented. "
+    "Second, does the project's documentation, or a public page given here, describe the behavior as intended, "
     "a known limitation or out of scope? Third, does any code given as counter-evidence show the project refusing the "
     "configuration the candidate needs, or enforcing the missing control at another layer? If so, reject and quote it. "
     "Support a candidate only when all three leave it standing. Quote at least one line you were given or read for each "
@@ -800,7 +803,7 @@ def audit(args):
                 toolkit.remember(row)
             prompt = task if instructions else toolkit.instructions() + "\n" + task
         try:
-            passes = []
+            passes, per_pass = [], []
             malformed = 0
             previous_lines_read = 0
             stalled_passes = 0
@@ -824,19 +827,21 @@ def audit(args):
                         # the code already read; measured, the main model then answered without reading
                         # anything. It is kept for the challenge and the final review, where it reads the cited code.
                         pass_model = model = toolkit.scout_model
-                        if pass_index >= 1 and route is None:
-                            # Decided once, from what the scout found: is another pass on this area worth it?
-                            again, route = toolkit.route(area, context, passes[-1] if passes else None)
-                            if not again:
-                                break
+                    gap_code = []
                     if passes:
                         last = passes[-1]
+                        gap_code = toolkit.code_for(last.get("gaps", [])[:4], inspector)
+                        if not unread and not gap_code:
+                            # Another pass is worth it only if it has something new to read: an unread file of this
+                            # area, or code that answers an open question. (A routed model was asked this before
+                            # and said yes 31 times out of 31.)
+                            route = {"outcome": "nothing_new_to_read"}
+                            break
                         followup += ("\nMap from the previous pass (do not redo it): " + json.dumps({
                             "purpose": trimmed(last.get("purpose"), 400), "entry_points": last.get("entry_points", [])[:10],
                             "guards": last.get("guards", [])[:10],
                             "candidates_already_recorded": [trimmed(c.get("title"), 120) for c in last.get("candidates", [])]},
                             ensure_ascii=False))
-                        gap_code = toolkit.code_for(last.get("gaps", [])[:4], inspector)
                         if gap_code:
                             followup += ("\nCode Embeddings matched to the open gaps, already read and quotable: "
                                 + json.dumps(gap_code, ensure_ascii=False))
@@ -856,6 +861,7 @@ def audit(args):
                         break
                     continue
                 passes.append(result)
+                per_pass.append(len(result["candidates"]))
                 lines_read = inspector.summary()["unique_lines_read"]
                 stalled_passes = stalled_passes + 1 if lines_read <= previous_lines_read else 0
                 previous_lines_read = lines_read
@@ -864,7 +870,7 @@ def audit(args):
                 if stalled_passes >= 2:
                     break
             if not passes:
-                raise ValueError("Area review exhausted its tool budget without an answer")
+                raise ValueError("Area review produced no usable answer")
             result = passes[-1]
             def combined(field, limit=16):
                 values, seen = [], set()
@@ -889,7 +895,8 @@ def audit(args):
                 "state_changes": combined("state_changes"), "guards": combined("guards"),
                 "gaps": open_gaps, "tool_summary": inspector.summary(), "candidate_ids": []}
             if toolkit:
-                area_record.update(model=model, route=route, context_leads={key: len(value) for key, value in context.items()})
+                area_record.update(model=model, route=route, candidates_by_pass=per_pass,
+                    context_leads={key: len(value) for key, value in context.items()})
             pending, seen_ids = [], set()
             for raw in combined("candidates", 6):
                 refs = grounded_refs(raw, inspector)
