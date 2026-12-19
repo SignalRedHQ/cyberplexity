@@ -77,8 +77,11 @@ python3 scripts/view_reports.py
 
 Open `http://127.0.0.1:8765/`, choose **New project**, enter a repository URL or local folder, then **Run review**.
 
-- The form defaults to Full mode with threat analysis and exposes every command-line option under **Advanced options**. Optional additional instructions are sent to Perplexity as the audit brief.
-- Before the review it runs the dependency and code scanners available on this computer (npm, pnpm and cargo audits, Snyk with `SNYK_TOKEN`, CodeQL once you confirm use rights) and records anything skipped as a gap. This is the only local route that runs them for you.
+- The form defaults to Full mode with threat analysis and exposes every command-line option under **Advanced options**. Optional additional instructions are sent to Perplexity as the audit brief. A summary above **Start review** says what the run will do, how long it may take and what is sent to Perplexity.
+- The top of the form says where the Perplexity key comes from, and warns when a key in the environment overrides a different one in `.env`.
+- For a local folder it shows the current commit and how many untracked, ignored and modified entries the folder holds. Tick **Review committed files only** to review a fresh copy of that commit instead of the working folder.
+- Before the review it runs the dependency and code scanners available on this computer (npm, pnpm and cargo audits, Snyk with `SNYK_TOKEN`, CodeQL once you confirm use rights) and records anything skipped as a gap. The form lists which of them it found. This is the only local route that runs them for you.
+- **Validation after each wave** defaults to `auto`, which can run the reviewed project's own tests on this computer. Choose `none` for code you do not trust.
 - It then starts the same release binary as route 2, follows its progress, and can stop a run it started. No coding agent is involved.
 - URL projects are cloned at their latest commit into `.cache/checkouts/`. Run files are saved beside the report in `reports/<project>/`.
 

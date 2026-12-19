@@ -46,16 +46,18 @@
 <dialog id="run-dialog" aria-labelledby="run-title">
 <form id="run-form">
 <div class="row"><h2 id="run-title">Run review</h2><button type="button" id="close-run" aria-label="Close">✕</button></div>
-<label><span>Project</span><select id="run-project"></select><small id="run-source"></small></label>
+<div id="run-status" role="status" aria-live="polite"></div>
+<label><span>Project</span><select id="run-project"></select><small id="run-source"></small><small id="run-source-state"></small></label>
 <label class="check" id="run-checkout" hidden><input type="checkbox" id="run-update" checked><span>Fetch the latest commit before the run</span></label>
-<label><span>Mode</span><select id="run-mode"></select></label>
-<label class="check"><input type="checkbox" id="run-scan" checked><span>Run dependency and code scanners first</span><small>npm, pnpm and cargo audits, Snyk and CodeQL, each when its tool and credentials are available on this computer. Anything skipped is recorded in the report as a gap. A missing cargo-audit is built once into .cache/tools.</small></label>
-<label class="check"><input type="checkbox" id="run-codeql"><span>I have CodeQL use rights for this repository</span><small>The CodeQL licence does not cover every codebase. Left unticked, CodeQL is skipped and recorded.</small></label>
+<label class="check" id="run-clean" hidden><input type="checkbox" id="run-clean-copy"><span>Review committed files only</span><small>Reviews a fresh copy of the current commit, made in .cache/checkouts. Left unticked, every file in the folder is read, including untracked and ignored ones.</small></label>
+<label><span>Mode</span><select id="run-mode"></select><small id="run-mode-help"></small></label>
+<label class="check"><input type="checkbox" id="run-scan" checked><span>Run dependency and code scanners first</span><small id="run-scanner-tools"></small><small>Anything skipped is recorded in the report as a gap, never as a clean scan.</small></label>
+<label class="check" id="run-codeql-row"><input type="checkbox" id="run-codeql"><span>I have CodeQL use rights for this repository</span><small>The CodeQL licence does not cover every codebase. Left unticked, CodeQL is skipped and recorded.</small></label>
 <label><span>Additional instructions (optional)</span><textarea id="run-instructions" rows="4" maxlength="8000" placeholder="Focus areas, scope limits, invariants to check, what to ignore…"></textarea><small>Sent to Perplexity as the audit brief: it steers planning, specialist selection, threat analysis and every source-audit wave. Not used in Offline mode.</small></label>
 <div id="run-basic" class="run-grid"></div>
 <label><span>Report name</span><input id="run-name" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="Automatic: mode and start time"></label>
 <details id="run-advanced"><summary>Advanced options</summary><div id="run-groups"></div></details>
-<p id="run-note"></p>
+<p id="run-summary"></p>
 <p id="run-error" role="alert"></p>
 <div class="actions"><button type="button" id="cancel-run">Cancel</button><button type="submit" class="primary-project">Start review</button></div>
 </form></dialog>

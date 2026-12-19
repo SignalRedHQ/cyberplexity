@@ -232,6 +232,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(json.dumps(data).encode(), "application/json; charset=utf-8")
         elif route == "/api/run-options":
             self.send_bytes(json.dumps(view_runs.schema()).encode(), "application/json; charset=utf-8")
+        elif route == "/api/run-source":
+            name = parse_qs(urlsplit(self.path).query).get("project", [None])[0]
+            project = next((item for item in projects() if item["name"] == name), None)
+            if project is None:
+                self.send_error(404)
+                return
+            self.send_bytes(json.dumps(view_runs.source_state(project)).encode(), "application/json; charset=utf-8")
         elif route == "/api/runs":
             self.send_bytes(json.dumps({"runs": view_runs.list_runs(REPORTS)}).encode(),
                             "application/json; charset=utf-8")
