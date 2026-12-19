@@ -158,6 +158,11 @@ def schedule(areas, history, count, wave, brief="", lens_index=None, focus_prefi
             return selected[:1]
     if not revisits or wave == 1:
         return unseen[:count]
+    if any("decision_score" in area or "semantic_score" in area for area in areas):
+        # Areas ranked from evidence: an unseen area is worth more than a second look at a seen one.
+        # Measured on two large campaigns, revisits took 28% of area passes and gave none of the
+        # final findings. Revisit only when the unseen areas cannot fill the wave.
+        return (unseen + revisits)[:count]
     if wave == 2 and brief:
         relevant_unseen = [area for area in unseen if focused(area) or "decision_score" in area
             or "semantic_score" in area or any(area_relevance(area, brief, lens_index)[:2])]
@@ -228,6 +233,9 @@ def merge_area(state, finished, lens):
     for record in result["areas"]:
         record["wave"] = state["wave"]
         record["lens"] = lens
+        # Why this area was chosen, so the ranking can be checked against what it found.
+        record.update({key: area[key] for key in ("priority_score", "decision_score", "semantic_score",
+            "pattern_leads", "scanner_leads", "dependency_leads") if key in area})
         state["areas"].append(record)
     for key in ("source_supported_candidates", "unresolved_hypotheses", "rejected_candidates"):
         for case in result[key]:

@@ -143,9 +143,14 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(kit.duplicate_of({"title": "Missing owner check on order", "violating_condition": "owner"}, known), "P-1")
         self.assertIsNone(kit.duplicate_of({"title": "sql built from term", "violating_condition": "sql"}, known))
         area = {"prefix": "app/orders", "file_count": 1, "sample_paths": ["app/orders/views.py"]}
-        self.assertEqual(kit.route(area, {})[0], "deep")
+        scout_map = {"purpose": "order routes", "gaps": ["owner check unverified"], "candidates": [{"title": "no owner check"}]}
+        self.assertEqual(kit.route(area, {}, scout_map), (True, {"outcome": "routed", "route": "another_pass"}))
+        asked = kit.calls[-1][2]
+        self.assertIn("no owner check", asked["messages"][0]["content"])
+        self.assertEqual({asked["routing"]["default_model"], asked["routing"]["routes"][0]["model"]}, {"scout"})
         kit.answers["route"] = "none"
-        self.assertEqual(kit.route(area, {}), ("scout", {"outcome": "routed", "route": "scout"}))
+        self.assertEqual(kit.route(area, {}), (False, {"outcome": "routed", "route": "one_pass_enough"}))
+        self.assertEqual(self.toolkit(set()).route(area, {}), (True, {"outcome": "routing_off"}))
         self.assertIn("views.py: def get_order(order_id):", kit.describe(area, {}))
         with patch.object(audit_context.shutil, "which", return_value=None):
             self.assertEqual(kit.plan_semgrep("lens", ["python"]), [])
@@ -190,13 +195,13 @@ class ToolkitTest(unittest.TestCase):
         self.assertIn("1: def require_owner", found["matches"][0]["code"])
         self.assertIn("error", inspector.call("locate_in_file", {"path": "../secret", "what": "anything"}))
 
-    def test_locate_maps_spans_to_lines(self):
-        text = (self.root / "app/common/authz.py").read_text()
-        start = text.index("assert row.user == user")
-        kit = self.toolkit({"decisions"}, answers={"decisions:locate": {"where": {"type": "locate", "spans": [
-            {"start": start, "end": start + 10, "text": "assert row", "score": 0.9}]}}})
-        found = kit.locate("app/common/authz.py", "owner comparison")
-        self.assertEqual((found["matches"][0]["first_line"], found["matches"][0]["last_line"]), (1, 7))
+    def test_locate_is_offered_with_embeddings_and_stays_in_the_file(self):
+        kit = self.toolkit({"embeddings"})
+        self.assertIn("locate_in_file", [tool["name"] for tool in kit.tool_schemas()])
+        found = kit.locate("app/common/authz.py", "where the owner is compared")
+        self.assertEqual({match["path"] for match in found["matches"]}, {"app/common/authz.py"})
+        self.assertNotIn("locate_in_file", [tool["name"] for tool in self.toolkit({"decisions"}).tool_schemas()])
+        self.assertFalse([call for call in kit.calls if call[0] == "v1/decisions"])
 
     def test_public_check_feeds_design_and_novelty_scores(self):
         (self.root / "SECURITY.md").write_text("Reports are public by design.\nAnyone may read /reports without signing in.\n" * 3)

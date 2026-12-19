@@ -608,6 +608,8 @@ def clean_area_answer(answer):
             value = answer.get(field)
             answer[field] = value if isinstance(value, list) else []
     answer["candidates"] = [row for row in answer["candidates"] if isinstance(row, dict)]
+    if not answer["purpose"].strip() and not any(answer[field] for field in AREA_SCHEMA["required"] if field != "purpose"):
+        raise ValueError("Area answer was empty")
     return answer
 
 
@@ -741,12 +743,16 @@ def audit(args):
                         followup += "\nAlready recorded by other areas (do not report again): " + json.dumps(elsewhere, ensure_ascii=False)
                     # The cheap scout maps the area first; the routed model then works from that map
                     # and from the code Embeddings finds for the open gaps, instead of starting over.
-                    if pass_index == 0 and "routing" in toolkit.features:
-                        pass_model = toolkit.scout_model
-                    elif route is None:
-                        # Decided once, after the scout has mapped the area, from what it found.
-                        model, route = toolkit.route(area, context, passes[-1] if passes else None)
-                        pass_model = model
+                    if "routing" in toolkit.features:
+                        # Discovery runs on the scout model. A later pass starts a new conversation without
+                        # the code already read; measured, the main model then answered without reading
+                        # anything. It is kept for the challenge and the final review, where it reads the cited code.
+                        pass_model = model = toolkit.scout_model
+                        if pass_index >= 1 and route is None:
+                            # Decided once, from what the scout found: is another pass on this area worth it?
+                            again, route = toolkit.route(area, context, passes[-1] if passes else None)
+                            if not again:
+                                break
                     if passes:
                         last = passes[-1]
                         followup += ("\nMap from the previous pass (do not redo it): " + json.dumps({
@@ -759,8 +765,11 @@ def audit(args):
                             followup += ("\nCode Embeddings matched to the open gaps, already read and quotable: "
                                 + json.dumps(gap_code, ensure_ascii=False))
                 try:
+                    left = args.max_tool_calls - inspector.calls
+                    if pass_index == 0 and args.passes_per_area > 1:
+                        left = min(left, -(-args.max_tool_calls * 2 // 3))  # the first pass may not spend the whole area budget
                     result = agent.run(prompt + followup, AREA_SCHEMA, "audit:"+prefix,
-                        inspector, max(1, args.max_tool_calls-inspector.calls), pass_model, instructions,
+                        inspector, max(1, left), pass_model, instructions,
                         extra_tools, toolkit.cache_key if toolkit else None, cache_prompt=cached)
                     result = clean_area_answer(result)
                 except (ValueError, RuntimeError, TimeoutError) as exc:
@@ -774,8 +783,7 @@ def audit(args):
                 lines_read = inspector.summary()["unique_lines_read"]
                 stalled_passes = stalled_passes + 1 if lines_read <= previous_lines_read else 0
                 previous_lines_read = lines_read
-                escalate = bool(toolkit) and pass_index == 0 and "routing" in toolkit.features
-                if files_read() >= target and not result.get("gaps") and not escalate:
+                if files_read() >= target and not result.get("gaps"):
                     break
                 if stalled_passes >= 2:
                     break
