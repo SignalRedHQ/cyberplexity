@@ -130,7 +130,6 @@ class AuditEvidenceTests(unittest.TestCase):
                 case = {"id": name, "triage": {"public_passages": [{"url": "u"}]}}
                 deep_audit.settle(case, dict({"references": refs, "reason": "r"}, **verdict), verifier, output)
                 outcomes[name] = (case["state"], next(key for key, rows in output.items() if rows))
-                self.assertNotIn("public_passages", case["triage"])
             self.assertEqual(outcomes, {
                 "supported": ("source_supported_candidate", "source_supported_candidates"),
                 "guarantee": ("source_supported_candidate", "source_supported_candidates"),
@@ -165,6 +164,16 @@ class AuditEvidenceTests(unittest.TestCase):
         self.assertEqual(verdict["properties"]["id"]["enum"], ["P-1", "P-2"])
         self.assertIn("design_intent", verdict["required"])
         self.assertNotIn("design_intent", deep_audit.VERIFY_SCHEMA["properties"])
+        # The final review asks about significance, hides the earlier verdict and passes on only its verified lines.
+        cases[0].update(state="source_supported_candidate", latest_inconclusive_review={"reason": "old"},
+            verification={"verdict": "supported", "reason": "SECRET REASON", "references": [{"path": "a.py", "line": 5, "quote": "x"}]})
+        final_prompt, _ = deep_audit.challenge_request(cases, Kit(), None, final=True)
+        self.assertTrue(final_prompt.startswith(deep_audit.SIGNIFICANCE))
+        self.assertNotIn("SECRET REASON", final_prompt)
+        self.assertNotIn("latest_inconclusive_review", final_prompt)
+        final_blocks = json.loads(final_prompt.split("Candidates:\n", 1)[1])
+        self.assertEqual(final_blocks[0]["lines_an_earlier_reviewer_verified_in_source"][0]["line"], 5)
+        self.assertEqual(final_blocks[0]["public_pages_about_this_behavior"], [{"url": "https://e.example"}])
 
 
 if __name__ == "__main__":

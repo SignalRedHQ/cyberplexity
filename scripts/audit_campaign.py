@@ -248,40 +248,50 @@ def merge_area(state, finished, lens):
     return True
 
 
-def final_review(args, state, toolkit, root, paths, deadline, requests_left=None):
-    """Give every supported candidate one more independent attempt at disproof before it is reported.
+FINAL_GROUP = 3
 
-    A review that could not run leaves the candidate waiting for the next invocation.
+
+def final_review(args, state, toolkit, root, paths, deadline, requests_left=None):
+    """Give every supported candidate a last significance review before it is reported.
+
+    Candidates go three to a request. One whose review could not run, or was missing from the
+    answer, is left waiting for the next invocation.
     """
     waiting = [case for case in state["source_supported_candidates"] if "final_review" not in case]
     if not waiting or time.monotonic() >= deadline or requests_left == 0:
         return
     agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline, requests_left or 0)
-    def review(case):
+    groups = [waiting[start:start + FINAL_GROUP] for start in range(0, len(waiting), FINAL_GROUP)]
+    def review(group):
         try:
-            verdict, refs, reads = deep_audit.final_review(case, agent, toolkit, root, paths)
+            return group, deep_audit.final_review(group, agent, toolkit, root, paths), None
         except Exception as exc:  # a budget stop or a malformed answer: try again next time
-            return case, None, f"{type(exc).__name__}: {exc}"
-        family, outcome = deep_audit.disposition(verdict, refs)
-        if verdict.get("verdict") == "supported" and refs and outcome == "unresolved_after_challenge":
-            family = "source_supported_candidates"  # one grounded quote is enough to uphold an earlier verdict
-        return case, {"verdict": verdict.get("verdict", "unresolved"), "reason": deep_audit.trimmed(verdict.get("reason"), 900),
-            "design_intent": verdict.get("design_intent"), "design_reference": deep_audit.trimmed(verdict.get("design_reference"), 200),
-            "references": refs, "tool_summary": reads}, family
-    with ThreadPoolExecutor(max_workers=max(1, min(getattr(args, "parallel_areas", 1), len(waiting)))) as pool:
-        for case, result, family in pool.map(review, waiting):
-            if result is None:
-                state.setdefault("errors", []).append(f"Final review of {case.get('id')} did not complete: {family}")
-                continue
-            case["final_review"] = result
-            if family == "source_supported_candidates":
-                continue
-            # Moved by hand: record_candidate_review deliberately never demotes a decided candidate.
-            case["state"] = "rejected_on_final_review" if family == "rejected_candidates" else "unresolved_on_final_review"
-            state["source_supported_candidates"][:] = [row for row in state["source_supported_candidates"] if row is not case]
-            state[family].append(case)
-            state.setdefault("candidate_history", []).append({"id": case.get("id"), "disposition": family,
-                "case": {"state": case["state"], "final_review": result}})
+            return group, {}, f"{type(exc).__name__}: {exc}"
+    with ThreadPoolExecutor(max_workers=max(1, min(getattr(args, "parallel_areas", 1), len(groups)))) as pool:
+        for group, answers, problem in pool.map(review, groups):
+            for case in group:
+                if case.get("id") not in answers:
+                    state.setdefault("errors", []).append(
+                        f"Final review of {case.get('id')} did not complete: {problem or 'no verdict returned'}")
+                    continue
+                verdict, refs, reads = answers[case["id"]]
+                shown = getattr(toolkit, "reference_was_shown", None)
+                check = (lambda reference, case=case: shown(reference, case)) if shown and "docs" in getattr(toolkit, "features", ()) else None
+                family, outcome = deep_audit.disposition(verdict, refs, check)
+                if verdict.get("verdict") == "supported" and refs and outcome == "unresolved_after_challenge":
+                    family = "source_supported_candidates"  # one grounded quote is enough to uphold an earlier verdict
+                case["final_review"] = {"verdict": verdict.get("verdict", "unresolved"),
+                    "reason": deep_audit.trimmed(verdict.get("reason"), 900), "design_intent": verdict.get("design_intent"),
+                    "design_reference": deep_audit.trimmed(verdict.get("design_reference"), 200),
+                    "references": refs, "tool_summary": reads}
+                if family == "source_supported_candidates":
+                    continue
+                # Moved by hand: record_candidate_review deliberately never demotes a decided candidate.
+                case["state"] = "rejected_on_final_review" if family == "rejected_candidates" else "unresolved_on_final_review"
+                state["source_supported_candidates"][:] = [row for row in state["source_supported_candidates"] if row is not case]
+                state[family].append(case)
+                state.setdefault("candidate_history", []).append({"id": case.get("id"), "disposition": family,
+                    "case": {"state": case["state"], "final_review": case["final_review"]}})
     state["api_events"].extend(agent.events)
 
 

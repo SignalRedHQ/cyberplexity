@@ -224,34 +224,36 @@ class CampaignTests(unittest.TestCase):
             "P-4": ({"verdict": "rejected", "reason": "no quote to show it"}, []),
             "P-6": ({"verdict": "supported", "design_intent": "outside_documented_security_model", "design_reference": "SECURITY.md"}, refs)}
         seen = []
-        def fake(case, agent, toolkit, root, paths):
-            seen.append(case["id"])
-            if case["id"] == "P-7":
+        def fake(group, agent, toolkit, root, paths):
+            seen.append([case["id"] for case in group])
+            if any(case["id"] == "P-8" for case in group):
                 raise audit_campaign.deep_audit.BudgetStop("Time budget reached")
-            verdict, grounded = verdicts[case["id"]]
-            return verdict, grounded, {"tool_calls": 1}
+            # P-7 is missing from the answer, as when a model returns fewer verdicts than candidates.
+            return {case["id"]: (*verdicts[case["id"]], {"tool_calls": 1}) for case in group if case["id"] in verdicts}
+        cases.append({"id": "P-8", "area": "pkg", "state": "source_supported_candidate"})
+        state["source_supported_candidates"].append(cases[-1])
         args = SimpleNamespace(model="m", parallel_areas=2)
         with patch.object(audit_campaign.deep_audit, "final_review", side_effect=fake):
             audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"))
-        self.assertEqual(sorted(seen), ["P-1", "P-2", "P-3", "P-4", "P-6", "P-7"])
-        self.assertEqual([case["id"] for case in state["source_supported_candidates"]], ["P-1", "P-5", "P-7"])
+        self.assertEqual(sorted(seen), [["P-1", "P-2", "P-3"], ["P-4", "P-6", "P-7"], ["P-8"]])  # three to a request
+        self.assertEqual([case["id"] for case in state["source_supported_candidates"]], ["P-1", "P-5", "P-7", "P-8"])
         self.assertEqual({case["id"]: case["state"] for case in state["rejected_candidates"]},
             {"P-2": "rejected_on_final_review", "P-3": "rejected_on_final_review"})
         # A rejection with no grounded quote, and support that the reviewer also calls intended, go to a person.
         self.assertEqual({case["id"]: case["state"] for case in state["unresolved_hypotheses"]},
             {"P-4": "unresolved_on_final_review", "P-6": "unresolved_on_final_review"})
-        # The review that hit its budget is not recorded, so the next invocation retries exactly that one.
+        # A candidate with no verdict, and one whose request hit its budget, are not recorded: the next invocation retries them.
         self.assertNotIn("final_review", cases[6])
-        self.assertTrue(any("P-7" in message for message in state["errors"]))
+        self.assertNotIn("final_review", cases[7])
+        self.assertTrue(any("P-7" in message for message in state["errors"]) and any("P-8" in message for message in state["errors"]))
         retried = []
-        def again(case, agent, toolkit, root, paths):
-            retried.append(case["id"])
-            return {"verdict": "supported"}, refs, {}
+        def again(group, agent, toolkit, root, paths):
+            retried.extend(case["id"] for case in group)
+            return {case["id"]: ({"verdict": "supported"}, refs, {}) for case in group}
         with patch.object(audit_campaign.deep_audit, "final_review", side_effect=again):
             audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"))
             audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"), 0)
-        self.assertEqual(retried, ["P-7"])
-
+        self.assertEqual(retried, ["P-7", "P-8"])
 
 if __name__ == "__main__":
     unittest.main()
