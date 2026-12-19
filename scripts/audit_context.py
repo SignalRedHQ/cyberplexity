@@ -898,7 +898,7 @@ class Toolkit:
                 self.forge = match.group(1)
         return self.forge or None
 
-    def code_names(self, case, limit=2):
+    def code_names(self, case, limit=3):
         """Names a maintainer would use for the cited code: the enclosing definitions and the file."""
         names = []
         for ref in case.get("references", [])[:3]:
@@ -906,7 +906,14 @@ class Toolkit:
                 lines = (self.root / ref["path"]).read_text(encoding="utf-8", errors="replace").splitlines()
             except (OSError, KeyError, TypeError):
                 continue
-            for index in range(min(len(lines), int(ref.get("line") or 1)) - 1, -1, -1):
+            cited = min(len(lines), int(ref.get("line") or 1)) - 1
+            if 0 <= cited < len(lines):
+                # The most distinctive identifier on the cited line itself: reports often name the variable, not the function.
+                words = [word for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]{9,}", lines[cited])
+                    if ("_" in word.strip("_") or re.search(r"[a-z][A-Z]", word)) and word.lower() not in GENERIC_TERMS]
+                if words and max(words, key=len) not in names:
+                    names.append(max(words, key=len))
+            for index in range(cited, -1, -1):
                 found = DEFINITION.match(lines[index])
                 if not found:
                     continue
@@ -931,7 +938,8 @@ class Toolkit:
         if not repository:
             return []
         items, seen = [], set()
-        headers = {"Accept": "application/vnd.github+json", "User-Agent": "cyberplexity-audit"}
+        # text-match returns the sentences around each hit, so a report is judged by what it says, not its title.
+        headers = {"Accept": "application/vnd.github.text-match+json", "User-Agent": "cyberplexity-audit"}
         if os.environ.get("GITHUB_TOKEN"):  # optional: lifts the anonymous search rate limit
             headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
         for name in self.code_names(case):
@@ -965,7 +973,10 @@ class Toolkit:
                 event["elapsed_ms"] = int((time.monotonic() - started) * 1000)
                 cached = [{"number": row.get("number"), "title": str(row.get("title") or "")[:160], "state": row.get("state"),
                     "kind": "pull request" if "pull_request" in row else "issue", "url": row.get("html_url"),
-                    "opened": str(row.get("created_at") or "")[:10]} for row in rows or [] if isinstance(row, dict)]
+                    "opened": str(row.get("created_at") or "")[:10],
+                    "matching_text": [" ".join(str(match.get("fragment") or "").split())[:320]
+                        for match in row.get("text_matches") or [] if isinstance(match, dict) and match.get("property") != "title"][:2]}
+                    for row in rows or [] if isinstance(row, dict)]
                 with self.lock:
                     self.events.append(event)
                     if rows is not None:

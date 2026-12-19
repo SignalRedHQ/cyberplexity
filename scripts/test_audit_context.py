@@ -284,13 +284,15 @@ class ToolkitTest(unittest.TestCase):
         case = {"title": "SECRET TITLE", "violating_condition": "secret detail",
                 "references": [{"path": "app/store.py", "line": 8, "role": "sink"}]}
         self.assertEqual(kit.code_names(case), ["pull_everything", "BlobStoreConnector"])
+        self.assertEqual(kit.code_names({"references": [{"path": "app/store.py", "line": 7}]})[0], "pull_everything")
         asked = []
         class Reply:
             def __enter__(self): return self
             def __exit__(self, *exc): return False
             def read(self, *args):
                 return json.dumps({"items": [{"number": 7, "title": "Confine BlobStoreConnector downloads", "state": "open",
-                    "html_url": "https://github.com/acme/widget/pull/7", "pull_request": {}, "created_at": "2026-01-02T00:00:00Z"}]}).encode()
+                    "html_url": "https://github.com/acme/widget/pull/7", "pull_request": {}, "created_at": "2026-01-02T00:00:00Z",
+                    "text_matches": [{"property": "title", "fragment": "Confine"}, {"property": "body", "fragment": "downloads could   escape the directory"}]}]}).encode()
         def fake_open(req, timeout=None):
             asked.append(req.full_url)
             return Reply()
@@ -301,6 +303,7 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(len(asked), 2)  # one search per name, then served from memory
         self.assertTrue(all("repo%3Aacme/widget" in url and "SECRET" not in url and "secret" not in url for url in asked))
         self.assertEqual(triage["tracker_items"][0]["kind"], "pull request")
+        self.assertEqual(triage["tracker_items"][0]["matching_text"], ["downloads could escape the directory"])
         self.assertEqual(triage["publicly_known"], 0.97)
         state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:intent")["state"])
         self.assertEqual(state["project_issue_tracker"][0]["number"], 7)
