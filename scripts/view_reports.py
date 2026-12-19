@@ -255,7 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_bytes(result[0], "application/json; charset=utf-8")
         elif route == "/assets/app.js":
-            self.send_bytes(standard_script(), "text/javascript; charset=utf-8")
+            # A function scope lets the live viewer run the renderer again for a newer report.
+            self.send_bytes(b"(()=>{\n" + standard_script() + b"\n})();\n", "text/javascript; charset=utf-8")
         else:
             assets = {"/assets/projects.js": ("viewer/projects.js", "text/javascript"),
                       "/assets/run.js": ("viewer/run.js", "text/javascript"),

@@ -640,6 +640,21 @@ def records(reports):
             yield path, record
 
 
+RESTORE = threading.Lock()
+RESTORED_AT = [0.0]
+
+
+def refresh(reports, interval=3.0):
+    """Attach reviews started outside the viewer, at most once per interval."""
+    if time.monotonic() - RESTORED_AT[0] < interval or not RESTORE.acquire(blocking=False):
+        return
+    try:
+        RESTORED_AT[0] = time.monotonic()
+        restore(reports)
+    finally:
+        RESTORE.release()
+
+
 def restore(reports):
     """Re-attach to reviews that outlived an earlier viewer process."""
     for path, record in records(reports):

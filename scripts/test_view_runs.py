@@ -3,6 +3,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -202,6 +203,16 @@ class RunTest(unittest.TestCase):
         view_runs.restore(self.reports)
         self.assertEqual(view_runs.list_runs(self.reports)[0]["status"], "failed")
         self.assertEqual(view_runs.RUNS, {})
+
+    def test_refresh_rescans_records_at_most_once_per_interval(self):
+        view_runs.RESTORED_AT[0] = 0.0
+        with mock.patch.object(view_runs, "restore") as restore:
+            view_runs.refresh(self.reports)
+            view_runs.refresh(self.reports)
+            self.assertEqual(restore.call_count, 1)
+            view_runs.RESTORED_AT[0] = 0.0
+            view_runs.refresh(self.reports)
+            self.assertEqual(restore.call_count, 2)
 
 
 if __name__ == "__main__":
