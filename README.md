@@ -71,7 +71,7 @@ The only choice is where that command runs.
 | Source it can read | Any folder or URL you can reach | Commits already pushed to a Git remote |
 | Result | `reports/<project>/<name>.json` | The same file, brought back to `reports/<project>/` |
 
-Both run the same script, binary, scanners and stages with the same options, so a report says the same things wherever it was made. Its numbers still vary from run to run, because the models do.
+Local and cloud reviews use the same Cyberplexity runner, support all six Perplexity tools, and produce the same JSON report format. Coverage can vary with scanner availability, API responses, and model output. In either mode, [Breachloom](#optional-live-validation) performs optional live validation on SignalRed’s infrastructure.
 
 ### Run locally
 

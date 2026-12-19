@@ -23,7 +23,7 @@ The key is read from a hidden prompt and stored in your [credential vault](https
 
 - New credentials are set to "Always allow". A headless session cannot answer an approval prompt, so a credential set to "Ask for approval" stops the run.
 - Without a usable credential the run ends before the review starts and says which command to run.
-- Breachloom validation works the same way with a credential saved for the Breachloom host.
+- Breachloom performs optional live validation on SignalRed’s infrastructure. The cloud session communicates with Breachloom through the credential forwarder.
 
 ## Source access
 
@@ -54,8 +54,9 @@ Follow-up questions work in the same thread: the report stays in the session, an
 
 - An offline review of the fixture in `benchmarks/` ran end to end in a cloud session: clone, toolchain install, build, scanner step, binary, and the report returned to `reports/`.
 - The forwarder reached an API through a saved vault credential from inside the sandbox, and a host with no saved credential was refused cleanly.
-- A Full-mode, one-wave cloud review of the same fixture completed through a saved vault credential (December 2026). Agent, Search, Context, Embeddings, Decisions and the Orchestrator were all called through the forwarder, for $0.58. About one request in five failed with HTTP 502 within 50 ms, before reaching the API; two of ten areas produced no usable answer. The cause is not yet known, so treat cloud coverage as possibly lower than a local run's and check the report's `errors`.
-- Breachloom validation from a cloud run uses the same forwarder and has not been run end to end.
+- A December 2026 cloud review of the fixture completed one wave in Full mode. It called all six Perplexity tools (Agent, Search, Context, Embeddings, Decisions, and Orchestrator) through the forwarder for $0.58.
+
+In that run, about one in five requests returned HTTP 502 and two of ten areas produced no usable answer. This single run does not establish a coverage difference between local and cloud execution.
 
 ## Troubleshooting
 
