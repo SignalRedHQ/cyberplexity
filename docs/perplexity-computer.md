@@ -50,14 +50,6 @@ That skill tells Computer to run the same `scripts/cloud_run.sh`, so the review 
 
 Follow-up questions work in the same thread: the report stays in the session, and `scripts/report_query.py` answers by record, area or JSON pointer.
 
-## What has been checked
-
-- An offline review of the fixture in `benchmarks/` ran end to end in a cloud session: clone, toolchain install, build, scanner step, binary, and the report returned to `reports/`.
-- The forwarder reached an API through a saved vault credential from inside the sandbox, and a host with no saved credential was refused cleanly.
-- A December 2026 cloud review of the fixture completed one wave in Full mode. It called all six Perplexity tools (Agent, Search, Context, Embeddings, Decisions, and Orchestrator) through the forwarder for $0.58.
-
-In that run, about one in five requests returned HTTP 502 and two of ten areas produced no usable answer. This single run does not establish a coverage difference between local and cloud execution.
-
 ## Troubleshooting
 
 | Message | Meaning |
