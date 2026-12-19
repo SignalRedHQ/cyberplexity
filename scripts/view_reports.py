@@ -221,6 +221,9 @@ class Handler(BaseHTTPRequestHandler):
         elif route in ("/", "/index.html"):
             self.send_bytes((ROOT / "viewer/index.html").read_bytes(), "text/html; charset=utf-8")
         elif route == "/api/reports":
+            # Reviews started from the command line appear without restarting the viewer.
+            view_runs.refresh(REPORTS)
+            watches = self.watches()
             data = catalog()
             data["projects"] = projects()
             # A finished viewer run is listed as its plain saved report again.

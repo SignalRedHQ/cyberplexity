@@ -46,12 +46,44 @@
   if(!report.summary?.tests||!report.research||!Array.isArray(report.inventory?.manifests)){
    throw new Error('This report is incomplete. Select another report or restore the original JSON.');
   }
-  document.getElementById('data').textContent=JSON.stringify(report);
-  const script=document.createElement('script');script.src='/assets/app.js';
-  script.onerror=()=>fail('The report renderer could not be loaded.');
-  document.body.append(script);
+  await renderReport(report);
  }catch(error){fail(error.message||String(error));}
 })();
+
+// The server wraps the renderer in a function scope, so a fresh script tag can render a newer report.
+function renderReport(report){
+ window.cyberplexityApp?.teardown();
+ document.getElementById('data').textContent=JSON.stringify(report);
+ document.querySelectorAll('script[data-renderer]').forEach(old=>old.remove());
+ return new Promise((resolve,reject)=>{
+  const script=document.createElement('script');script.src='/assets/app.js';script.dataset.renderer='';
+  script.onload=resolve;script.onerror=()=>reject(new Error('The report renderer could not be loaded.'));
+  document.body.append(script);
+ });
+}
+
+async function fetchReport(key){
+ const response=await fetch('/reports/'+key.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
+ if(!response.ok)return null;
+ const report=await response.json();
+ if(report.schema_version!==8||!report.summary?.tests||!report.research||!Array.isArray(report.inventory?.manifests))return null;
+ return report;
+}
+
+// Swap in a newer checkpoint without reloading. Wait while the reader is open, a field
+// has focus or review edits are unsaved, so the update never discards what the user is doing.
+async function refreshReport(key,force=false){
+ const app=window.cyberplexityApp;
+ const busy=document.querySelector('dialog[open]')||(document.activeElement&&document.activeElement!==document.body&&document.activeElement.matches('input,select,textarea'))||app?.edited();
+ if(!force&&(busy||document.hidden))return false;
+ const report=await fetchReport(key);
+ if(!report)return false;
+ const x=window.scrollX,y=window.scrollY;
+ await renderReport(report);
+ window.scrollTo(x,y);
+ document.getElementById('save').hidden=document.getElementById('theme').hidden=false;
+ return true;
+}
 
 async function monitor(key){
  const el=name=>document.getElementById('live-'+name);
@@ -91,7 +123,11 @@ async function monitor(key){
    if(p.snapshot&&initial!==p.snapshot){
     el('refresh').textContent='Load newer report';
     el('refresh').classList.add('new');
-    if((!location.hash||location.hash==='#overview')&&window.scrollY<40&&!document.hidden&&!document.querySelector('dialog[open]')&&document.activeElement===document.body)location.reload();
+    if(await refreshReport(key)){
+     initial=p.snapshot;
+     el('refresh').textContent='Refresh report';
+     el('refresh').classList.remove('new');
+    }
    }
   }catch{
    running=false;
@@ -100,7 +136,11 @@ async function monitor(key){
    el('tools').textContent='Activity unavailable';
   }finally{pending=false}
  }
- el('refresh').onclick=()=>location.reload();
+ el('refresh').onclick=async()=>{
+  if(window.cyberplexityApp?.edited()&&!confirm('Loading the newer report discards unsaved review edits. Continue?'))return;
+  if(!await refreshReport(key,true)){location.reload();return}
+  el('refresh').textContent='Refresh report';el('refresh').classList.remove('new');initial=undefined;update();
+ };
  el('stop').onclick=async()=>{
   const button=el('stop');
   if(!button.dataset.armed){button.dataset.armed='1';button.textContent='Confirm stop';setTimeout(()=>{delete button.dataset.armed;button.textContent='Stop run'},4000);return}

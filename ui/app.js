@@ -294,13 +294,13 @@ reader.onclick=e=>{
  const r=reader.getBoundingClientRect();
  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)reader.close();
 };
-$('#content').addEventListener('click',event=>{
+$('#content').onclick=event=>{
  const row=event.target.closest('.inspectable>table>tbody>tr,.report-item');
  if(!row||event.target.closest('a,summary,input,select,button:not(.inspect)'))return;
  if(!event.target.closest('.inspect')&&window.getSelection()?.toString())return;
  const button=row.querySelector('.inspect');
  if(button){button.focus({preventScroll:true});openReader(button)}
-});
+};
 function wave(){
  let paths='';
  for(let i=0;i<35;i++){
@@ -620,7 +620,7 @@ $('#scope').textContent=d.scope;
 $('#cube').innerHTML=icon('inventory');
 $('#theme').innerHTML=icon('moon');
 $('#theme').onclick=()=>{$('#theme').innerHTML=icon(document.documentElement.classList.toggle('dark')?'sun':'moon')};
-$('#save').insertAdjacentHTML('afterbegin',icon('save'));
+if(!$('#save').querySelector('svg'))$('#save').insertAdjacentHTML('afterbegin',icon('save'));
 $('#save').onclick=()=>{
  downloadJson(d,'cyberplexity-report.json');
  reviewEdited=false;
@@ -631,5 +631,7 @@ function downloadJson(data,name){
  link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
  link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
-window.addEventListener('hashchange',route);
+window.onhashchange=route;
+// The live viewer re-runs this script with a newer report; it calls teardown first.
+window.cyberplexityApp={edited:()=>reviewEdited,teardown(){clearInterval(timer);timer=null;if(reader.open)reader.close();reader.remove()}};
 route();
