@@ -10,10 +10,12 @@ from pathlib import Path
 import re
 import time
 from urllib import error, request
+import zipfile
 
 import audit_campaign
 import deep_audit
 import perplexity_cloud
+import perplexity_skill_archive
 
 MARKER = "CYBERPLEXITY_STATIC_RESULTS="
 BEACON = re.compile(rb'<script type="module" src="https://static\.cloudflareinsights\.com/beacon\.min\.js/[^"<>]+" integrity="[^"<>]+" data-cf-beacon=\'[^\'<>]+\' crossorigin="anonymous"></script>\n?')
@@ -403,7 +405,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--github-repo", required=True)
     parser.add_argument("--github-ref", required=True)
-    parser.add_argument("--source-skill-id", required=True)
+    parser.add_argument("--source-skill-id",
+        help="""API Project custom skill carrying the verified Cyberplexity harness; omit it to publish \
+the bundled harness to this API Project, or reuse the one published earlier""")
     parser.add_argument("--github-connector", action="store_true")
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--baseline", required=True, type=Path)
@@ -436,9 +440,12 @@ def main():
             args.codeql_scope_offset) < 0 \
             or not 60 <= args.codeql_step_timeout_seconds <= 7200:
         parser.error("Time and scanner budgets must be nonnegative")
+    if not re.fullmatch(r"[0-9a-f]{40}", args.github_ref):
+        parser.error("--github-ref must be a 40-character Git commit")
     try:
+        perplexity_skill_archive.resolve_source_skill(args)
         state = run(args)
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
         parser.exit(2, f"perplexity_remote_static: {exc}\n")
     print(json.dumps({"status": state.get("status"), "response_id": state.get("response_id"),
         "error": state.get("error"), "files": state.get("files")}, indent=2))
