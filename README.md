@@ -53,6 +53,14 @@ There are six ways to run a review. They differ in where the code runs, what you
 
 Routes 1 to 3 run the same release binary and give the deepest review. Routes 4 to 6 run remotely and use a simpler source audit: they do not use the Embeddings index, Decisions triage or Orchestrator stages described under [How a source-audit wave uses Perplexity](#how-a-source-audit-wave-uses-perplexity).
 
+### Running fully on Perplexity
+
+Every stage of a review can run on Perplexity's servers. Only the optional live validation by Breachloom runs outside Perplexity, on SignalRed's platform.
+
+- **Through the API:** [route 6](#6-agent-sandbox-scanners-and-waves) runs the scanners in Perplexity's Agent Sandbox, then runs the source waves with the Agent, Search and Context tools. It publishes the harness as a custom skill to your API Project. Your machine only starts the run and keeps its state files. Private repositories are read through the GitHub connector on the same API Project. No Rust toolchain, scanners or source checkout are needed locally.
+- **Through Perplexity Computer:** with [route 4](#4-perplexity-computer), Computer builds the harness, installs the scanners and reviews the source in its own sandbox, and you sign in with OAuth instead of an API key. You can ask follow-up questions in the same thread. If you run Computer against a connected device, it uses that device instead; choose the Cloud sandbox to keep everything on Perplexity's servers.
+- **What you give up:** both routes skip the Embeddings index, Decisions triage and Orchestrator stages, which only the local binary runs (routes 1 to 3). Opening a report in `python3 scripts/view_reports.py` runs a viewer on your machine, but the report can also be read in the Computer thread.
+
 A Breachloom key or SignalRed account is **not required** for any route. Missing scanner tools and skipped scopes are recorded as gaps, never as clean scans.
 
 ### Setup for the local routes
