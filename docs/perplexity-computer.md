@@ -1,5 +1,10 @@
 # Running Cyberplexity in Perplexity Computer
 
+The README's [Choose how to run](../README.md#choose-how-to-run) table compares
+every route. This page covers the remote ones in detail: the Computer plugin
+(route 4), driving a Computer thread from an MCP client, and the two Agent
+Sandbox routes (5 and 6).
+
 Perplexity Computer and the Agent API are separate execution routes. The
 [Computer MCP server](https://docs.perplexity.ai/docs/getting-started/integrations/computer-mcp-server)
 uses OAuth, not a Perplexity API key. A Computer thread can keep an uploaded
@@ -55,7 +60,11 @@ separate, source-only test skill with
 Its outer ZIP contains one `SKILL.md`, a verifier, a bounded test runner, and a nested source ZIP; the
 verifier checks every file hash before extracting the project. Upload this ZIP
 to `/v1/skills` in the API Project, then call Agent with `sandbox` and the new
-custom skill ID. The Agent API key and its Project are separate from Computer
+custom skill ID. `scripts/perplexity_full_cloud.py` and
+`scripts/perplexity_remote_static.py` do the build and upload themselves when
+`--source-skill-id` is omitted: they publish the bundle once, record the hosted
+skill in the ignored `.cyberplexity-skills.sandbox.json`, reuse it while the
+harness files are unchanged, and publish a new revision when they change. The Agent API key and its Project are separate from Computer
 OAuth. This is a remote execution fallback, but it is not evidence that the
 Computer workflow itself passed.
 

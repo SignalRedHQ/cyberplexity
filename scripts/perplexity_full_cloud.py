@@ -5,13 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
+import zipfile
 
 import audit_campaign
 import deep_audit
 import perplexity_cloud
 import perplexity_remote_static
+import perplexity_skill_archive
 import perplexity_snapshot
 
 
@@ -79,8 +82,9 @@ def main():
     parser.add_argument("--github-repo", required=True)
     parser.add_argument("--github-ref", required=True,
         help="Exact 40-character commit shared by both remote stages")
-    parser.add_argument("--source-skill-id", required=True,
-        help="API Project custom skill carrying the verified Cyberplexity source bundle")
+    parser.add_argument("--source-skill-id",
+        help="""API Project custom skill carrying the verified Cyberplexity harness; omit it to publish \
+the bundled harness to this API Project, or reuse the one published earlier""")
     parser.add_argument("--github-connector", action="store_true")
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
@@ -132,9 +136,12 @@ def main():
             or not 1000 <= args.agent_output_tokens <= 32000
             or not 60 <= args.codeql_step_timeout_seconds <= 7200):
         parser.error("Invalid budget")
+    if not re.fullmatch(r"[0-9a-f]{40}", args.github_ref):
+        parser.error("--github-ref must be a 40-character Git commit")
     try:
+        perplexity_skill_archive.resolve_source_skill(args)
         result = run(args)
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
         parser.exit(2, f"perplexity_full_cloud: {exc}\n")
     print(json.dumps(result, indent=2))
     if result["stage"] != "audit":

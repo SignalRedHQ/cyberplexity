@@ -9,6 +9,8 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import sys
+import tempfile
 import time
 from urllib import error, parse, request
 import zipfile
@@ -90,6 +92,49 @@ def publish(path: Path, key: str, existing_id=None, expected_revision=None):
         raise ValueError("Unexpected skill upload response")
     return {**info, "skill_id": result["skill_id"],
         "revision": result.get("latest_revision")}
+
+
+SOURCE_SKILL_STATE = Path(__file__).resolve().parents[1] / ".cyberplexity-skills.sandbox.json"
+
+
+def ensure_source_skill(key: str, state_path: Path = SOURCE_SKILL_STATE):
+    """Publish the harness bundle the Sandbox routes run, and revise it only when its files change.
+
+    The record of the hosted skill stays outside the bundle, so publishing does not change
+    what the next build contains.
+    """
+    import agent_sandbox_bundle
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+    with tempfile.TemporaryDirectory() as directory:
+        archive = Path(directory) / "cyberplexity-remote-test.zip"
+        details = agent_sandbox_bundle.build(archive)
+        with zipfile.ZipFile(archive) as bundle:
+            # ZIP bytes carry timestamps; the source manifest and runner files identify the content.
+            parts = sorted((item.filename, hashlib.sha256(bundle.read(item)).hexdigest())
+                for item in bundle.infolist() if not item.filename.endswith("/source.zip"))
+        digest = hashlib.sha256(json.dumps([details["source_manifest_sha256"], parts]).encode()).hexdigest()
+        if state.get("content_sha256") == digest and re.fullmatch(r"skill_[A-Za-z0-9]+", str(state.get("skill_id"))):
+            return {**state, "action": "reused"}
+        result = publish(archive, key, state.get("skill_id"), state.get("revision"))
+    record = {"skill_id": result["skill_id"], "revision": result["revision"], "name": result["name"],
+        "content_sha256": digest, "source_manifest_sha256": details["source_manifest_sha256"]}
+    temp = state_path.with_name(state_path.name + ".tmp")
+    temp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    temp.replace(state_path)
+    return {**record, "action": "revised" if state.get("skill_id") else "created"}
+
+
+def resolve_source_skill(args):
+    """Fill in args.source_skill_id for a Sandbox route when the caller did not name one."""
+    if args.source_skill_id:
+        return
+    deep_audit.load_env(args.env_file)
+    key = os.environ.get("PERPLEXITY_API_KEY")
+    if not key:
+        raise ValueError("PERPLEXITY_API_KEY is required to publish the harness skill")
+    skill = ensure_source_skill(key)
+    args.source_skill_id = skill["skill_id"]
+    print(f"Harness skill {skill['skill_id']} {skill['action']} (revision {skill['revision']})", file=sys.stderr)
 
 
 def main():
