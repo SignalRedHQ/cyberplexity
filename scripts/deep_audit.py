@@ -20,7 +20,19 @@ import sys
 import time
 from urllib import error, request
 
-API = "https://api.perplexity.ai/v1/agent"
+def api_base(environment=None):
+    """Where Perplexity API requests go: the public API, or the origin named by PERPLEXITY_API_BASE.
+
+    A hosted run sets it to a loopback forwarder that adds the key from a credential vault.
+    Anything but HTTPS or loopback HTTP is ignored, so a key is never sent in the clear.
+    """
+    value = str((os.environ if environment is None else environment).get("PERPLEXITY_API_BASE") or "").strip().rstrip("/")
+    if value.startswith("https://") or value.startswith(("http://127.0.0.1:", "http://localhost:")):
+        return value
+    return "https://api.perplexity.ai"
+
+
+API = api_base() + "/v1/agent"
 
 
 class BudgetStop(Exception):

@@ -27,6 +27,23 @@ pub struct Session {
     github_repo: Option<String>,
     retry_after_seconds: Option<u64>,
 }
+/// Where Perplexity API requests go. `PERPLEXITY_API_BASE` may name another HTTPS origin or a
+/// loopback forwarder, which is how a hosted run reaches the API through a credential vault.
+pub fn api_base() -> String {
+    let default = "https://api.perplexity.ai".to_string();
+    let Ok(value) = env::var("PERPLEXITY_API_BASE") else {
+        return default;
+    };
+    let value = value.trim().trim_end_matches('/').to_string();
+    let loopback = ["http://127.0.0.1:", "http://localhost:"]
+        .iter()
+        .any(|prefix| value.starts_with(prefix));
+    if (value.starts_with("https://") || loopback) && value.bytes().all(|c| c.is_ascii_graphic()) {
+        value
+    } else {
+        default
+    }
+}
 impl Session {
     pub fn new(mode: &'static str, search_batches: u8) -> Self {
         let key = env::var("PERPLEXITY_API_KEY")
@@ -97,7 +114,7 @@ impl Session {
         };
         let response = self
             .client
-            .post(&format!("https://api.perplexity.ai/{path}"))
+            .post(&format!("{}/{path}", api_base()))
             .timeout(Duration::from_secs(if path == "v1/agent" {
                 100
             } else {

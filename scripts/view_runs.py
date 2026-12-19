@@ -478,10 +478,28 @@ def register(run):
     threading.Thread(target=run.work if run.plan else run.follow, daemon=True).start()
 
 
-def launch(data, reports, projects, report_file):
-    """Validate a run request, start the binary and return its report key."""
+def pin(folder, commit):
+    """Check out one exact commit in a clone made for a review."""
+    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", commit or ""):
+        raise ValueError("Give the commit as a hexadecimal hash.")
+    if git(folder, "cat-file", "-e", commit + "^{commit}") is None:
+        try:
+            subprocess.run(["git", "-C", str(folder), "fetch", "--quiet", "--depth", "1", "origin", commit],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=900,
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if git(folder, "checkout", "--quiet", "--detach", commit) is None:
+        raise ValueError(f"Could not check out commit {commit}.")
+
+
+def launch(data, reports, projects, report_file, extra=()):
+    """Validate a run request, start the binary and return its report key.
+
+    EXTRA holds binary flags given verbatim on a command line; the binary validates them itself.
+    """
     allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible",
-               "clean_copy"}
+               "clean_copy", "commit"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("Unexpected run request.")
     project = next((item for item in projects if item["name"] == data.get("project")), None)
@@ -503,6 +521,7 @@ def launch(data, reports, projects, report_file):
     brief = folder / f"{name}.brief.txt"
     options = schema()["options"]
     argv = arguments(mode, data.get("options", {}), folder / name, report_file, options)
+    argv += [str(item) for item in extra]
     after = []
     for item in [item for item in argv if item.startswith("--dashboard=")]:
         # Rendering afterwards keeps campaign checkpoints in the private temp folder.
@@ -516,6 +535,10 @@ def launch(data, reports, projects, report_file):
             raise FileExistsError(name)
         source = checkout(project, data.get("update_checkout", True) is not False,
                           data.get("clean_copy") is True)
+        if data.get("commit"):
+            if source == Path(project["repository"]).expanduser():
+                raise ValueError("A commit can be pinned for a URL project or a clean copy, not for a working folder.")
+            pin(source, data["commit"])
         commit = git(source, "rev-parse", "HEAD")
         created = []
         try:

@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Run one Cyberplexity review, on this computer or in Perplexity Cloud.
+
+    python3 scripts/review.py https://github.com/OWNER/REPO
+    python3 scripts/review.py /path/to/checkout --where cloud --audit-max-waves=3
+
+Both places run this same script with the same options: fetch the source, run
+the scanners that are installed, run the release binary, and write
+reports/<project>/<name>.json. `--where cloud` sends this harness to a
+Perplexity Computer cloud session through the Perplexity CLI, runs the same
+command there and brings the report back. Options this script does not know
+are passed to the binary unchanged; see `target/release/cyberplexity --help`.
+"""
+from __future__ import annotations
+
+import argparse
+import atexit
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from urllib import error, request
+from urllib.parse import urlsplit
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+PLACEHOLDER = "supplied-by-credential-vault"
+PERPLEXITY_HOST = "api.perplexity.ai"
+RESULT = "cyberplexity-result.zip"
+HARNESS = "cyberplexity-harness.zip"
+SOURCE = "review-source.zip"
+BRIEF = "review-brief.txt"
+MAX_RESULT_BYTES = 256 * 1024 * 1024
+
+
+def say(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def stop(text, code=2):
+    say("review: " + text)
+    raise SystemExit(code)
+
+
+def is_folder(target):
+    return target.startswith(("/", "~/", "./", "../")) or target in (".", "..")
+
+
+def project_name(target):
+    tail = (Path(target).expanduser().resolve().name if is_folder(target)
+            else urlsplit(target).path.rstrip("/").rsplit("/", 1)[-1])
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", tail.removesuffix(".git")).strip("-.")[:80]
+    return name or "review"
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("target", help="Repository URL (https or ssh) or a local folder")
+    parser.add_argument("--where", choices=["local", "cloud"], default="local",
+                        help="local runs here; cloud runs the same review in Perplexity Cloud")
+    parser.add_argument("--mode", default="full", choices=["offline", "online", "decider", "agent", "full"])
+    parser.add_argument("--project", help="Folder under reports/ (default: from the target's name)")
+    parser.add_argument("--name", help="Report name (default: <mode>-<time>)")
+    parser.add_argument("--commit", help="Review this exact commit of a URL target, or of a clean copy of a folder")
+    parser.add_argument("--clean-copy", action="store_true",
+                        help="For a local folder: review a fresh clone of its current commit, not the working files")
+    parser.add_argument("--instructions", help="Additional instructions, sent to Perplexity as the audit brief")
+    parser.add_argument("--instructions-file")
+    parser.add_argument("--no-scan", action="store_true", help="Skip the dependency and code scanner step")
+    parser.add_argument("--codeql-eligible", action="store_true",
+                        help="Confirm that CodeQL's terms allow scanning this source")
+    parser.add_argument("--no-threat-analysis", action="store_true")
+    parser.add_argument("--timeout", default="4h", help="Cloud only: stop the session after this long")
+    parser.add_argument("--in-cloud", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--result-archive", type=Path, help=argparse.SUPPRESS)
+    args, extra = parser.parse_known_args(argv)
+    for item in extra:
+        if not item.startswith("--"):
+            parser.error(f"unexpected argument {item!r}; binary options are written as --flag=value")
+    if args.instructions and args.instructions_file:
+        parser.error("give --instructions or --instructions-file, not both")
+    args.project = args.project or project_name(args.target)
+    args.name = args.name or f"{args.mode}-{time.strftime('%Y%m%d-%H%M%S')}"
+    return args, extra
+
+
+def brief_text(args):
+    if args.instructions_file:
+        try:
+            return Path(args.instructions_file).expanduser().read_text(encoding="utf-8")
+        except OSError as failure:
+            stop(f"cannot read {args.instructions_file}: {failure}")
+    return args.instructions or ""
+
+
+# ---- credentials supplied by a vault -----------------------------------------------------------
+
+FORWARDERS = []
+
+
+def stop_forwarders():
+    for process in FORWARDERS:
+        try:
+            os.killpg(process.pid, 15)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def forward(host):
+    """Start a loopback forwarder to HOST behind the session's credential vault; return its base URL."""
+    wrapper = shutil.which("pplx")
+    if not wrapper:
+        return None
+    folder = Path(tempfile.mkdtemp(prefix="cyberplexity-forward-"))
+    port_file = folder / "port"
+    with (folder / "log").open("wb") as log:
+        process = subprocess.Popen(
+            [wrapper, "credentials", "run", f"custom-cred:{host}", "--", sys.executable,
+             str(ROOT / "scripts/vault_forward.py"), "--upstream", f"https://{host}", "--port-file", str(port_file)],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    if not FORWARDERS:
+        atexit.register(stop_forwarders)
+    FORWARDERS.append(process)
+    for _ in range(150):
+        if port_file.is_file():
+            return f"http://127.0.0.1:{int(port_file.read_text())}"
+        if process.poll() is not None:
+            break
+        time.sleep(0.2)
+    say(f"[vault] no saved credential could be used for {host}: " +
+        (folder / "log").read_text(errors="replace").strip()[-300:])
+    return None
+
+
+def key_accepted(base):
+    """True when the API behind BASE accepts the caller: anything but an authentication refusal."""
+    probe = request.Request(base + "/v1/embeddings", data=b"{}", method="POST",
+                            headers={"Content-Type": "application/json", "Authorization": "Bearer " + PLACEHOLDER})
+    try:
+        with request.urlopen(probe, timeout=60) as response:
+            return response.status < 500
+    except error.HTTPError as failure:
+        return failure.code not in (401, 403) and failure.code < 500
+    except (OSError, ValueError):
+        return False
+
+
+def cloud_environment(args, extra):
+    """Inside a cloud session: reach the Perplexity and Breachloom APIs through saved credentials."""
+    import view_runs
+    if args.mode != "offline" and not view_runs.has_key():
+        base = forward(PERPLEXITY_HOST)
+        if not base or not key_accepted(base):
+            stop("the Perplexity API did not accept a saved credential. On your own computer run "
+                 f"`perplexity computer credentials add --host {PERPLEXITY_HOST}` and try again.")
+        os.environ.update(PERPLEXITY_API_BASE=base, PERPLEXITY_API_KEY=PLACEHOLDER)
+        say("[vault] Perplexity API calls use the saved credential")
+    flag = "--audit-breachloom-base-url="
+    origin = next((item[len(flag):] for item in extra if item.startswith(flag)), os.environ.get("BREACHLOOM_API_URL"))
+    wanted = "--audit-validation=breachloom" in extra
+    if wanted and origin and not (os.environ.get("BREACHLOOM_TOKEN") or os.environ.get("BREACHLOOM_API_KEY")):
+        host = urlsplit(origin).hostname
+        base = forward(host) if host and urlsplit(origin).scheme == "https" else None
+        if base:
+            extra[:] = [item for item in extra if not item.startswith(flag)] + [flag + base]
+            os.environ.update(BREACHLOOM_API_URL=base, BREACHLOOM_TOKEN=PLACEHOLDER)
+            say("[vault] Breachloom calls use the saved credential")
+        else:
+            say("[vault] no saved Breachloom credential; validation will report that gap")
+
+
+# ---- the review itself: identical wherever it runs --------------------------------------------
+
+def ensure_project(name, repository):
+    import view_reports
+    found = next((item for item in view_reports.projects() if item["name"] == name), None)
+    if found:
+        if found["repository"] != repository:
+            stop(f"project {name!r} already reviews {found['repository']}; choose another --project")
+        return
+    record = view_reports.project_record({"name": name, "repository": repository})
+    folder = view_reports.REPORTS / name
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (folder / ".project").write_text(json.dumps(record), encoding="utf-8")
+
+
+def follow(run, log):
+    """Copy the run's log to stderr until it ends."""
+    position = 0
+    while True:
+        ended = run.ended
+        try:
+            with log.open("rb") as stream:
+                stream.seek(position)
+                chunk = stream.read()
+                position += len(chunk)
+            if chunk:
+                sys.stderr.write(chunk.decode(errors="replace"))
+                sys.stderr.flush()
+        except OSError:
+            pass
+        if ended:
+            return
+        time.sleep(1)
+
+
+def pack_result(folder, name, archive):
+    """Everything this run wrote for the report, in one file a cloud session can hand back."""
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and (path.stem == name or path.name.startswith(name + ".")
+                                   or path.name.startswith(name + "-partial")):
+                bundle.write(path, path.name)
+
+
+def receive_attachments(args):
+    """Inside a cloud session: turn the files sent with the request into a local folder and brief."""
+    attached = ROOT / "attached"
+    if args.instructions_file and args.instructions_file.startswith("attached:"):
+        args.instructions_file = str(attached / Path(args.instructions_file[9:]).name)
+    if args.target.startswith("attached:"):
+        folder = ROOT / ".cache/attached-source" / args.project
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        with zipfile.ZipFile(attached / Path(args.target[9:]).name) as bundle:
+            bundle.extractall(folder)
+        args.target = str(folder)
+
+
+def run_here(args, extra):
+    import view_reports
+    import view_runs
+    if args.in_cloud:
+        receive_attachments(args)
+    repository = str(Path(args.target).expanduser().resolve()) if is_folder(args.target) else args.target
+    if args.in_cloud:
+        cloud_environment(args, extra)
+    if args.mode != "offline" and not view_runs.has_key():
+        stop("PERPLEXITY_API_KEY is not set and .env has none. Set it, use --mode offline, "
+             "or run with --where cloud to use a credential saved in Perplexity.")
+    if not view_runs.BINARY.is_file():
+        stop("build the harness first: cargo build --release")
+    if not args.no_threat_analysis and "--threat-analysis" not in extra:
+        if shutil.which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep"):
+            extra.append("--threat-analysis")
+        else:
+            say("[review] Semgrep is not installed: threat analysis is skipped and recorded as a gap")
+    ensure_project(args.project, repository)
+    data = {"project": args.project, "mode": args.mode, "name": args.name, "instructions": brief_text(args),
+            "scan": not args.no_scan, "codeql_eligible": args.codeql_eligible,
+            "clean_copy": args.clean_copy or bool(args.commit and is_folder(args.target))}
+    if args.commit:
+        data["commit"] = args.commit
+    try:
+        started = view_runs.launch(data, view_reports.REPORTS, view_reports.projects(), view_reports.report_file, extra)
+    except FileExistsError:
+        stop(f"reports/{args.project}/{args.name}.json already exists; choose another --name")
+    except ValueError as failure:
+        stop(str(failure))
+    run = view_runs.RUNS[started["report"]]
+    output = view_reports.REPORTS / started["report"]
+    say(f"[review] {args.mode} review of {repository} -> {output}")
+    try:
+        follow(run, output.with_suffix(".stderr.txt"))
+    except KeyboardInterrupt:
+        run.stop()
+        follow(run, output.with_suffix(".stderr.txt"))
+    status = run.record.get("status")
+    if args.result_archive:
+        pack_result(output.parent, args.name, args.result_archive)
+    if status != "finished" or not output.is_file() or not output.stat().st_size:
+        say(f"[review] {status}: no complete report was written; see {output.with_suffix('.stderr.txt')}")
+        return 1
+    print(output)
+    return 0
+
+
+# ---- sending the same review to Perplexity Cloud ---------------------------------------------
+
+def command_output(command, **options):
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, **options)
+    except (OSError, subprocess.TimeoutExpired) as failure:
+        stop(f"{command[0]} failed: {failure}")
+
+
+def archive_commit(folder, destination, what):
+    """Zip the committed files of a Git checkout. Nothing uncommitted or ignored leaves this computer."""
+    head = command_output(["git", "-C", str(folder), "rev-parse", "HEAD"])
+    if head.returncode:
+        stop(f"{what} must be a Git checkout with at least one commit to be sent to the cloud")
+    made = subprocess.run(["git", "-C", str(folder), "archive", "--format=zip", "-o", str(destination), "HEAD"],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if made.returncode:
+        stop(f"could not archive {what}: {made.stderr.strip()[-300:]}")
+    dirty = command_output(["git", "-C", str(folder), "status", "--porcelain"]).stdout.strip()
+    if dirty:
+        say(f"[cloud] {what} has uncommitted changes; the cloud run uses commit {head.stdout.strip()[:12]} without them")
+    return head.stdout.strip()
+
+
+def cloud_prompt(inner, attachments, minutes):
+    command = shlex.join(["bash", "scripts/cloud_run.sh", *inner])
+    files = ", ".join(attachments)
+    return f"""You are only the operator of a script for this task. Run the commands below in the cloud sandbox exactly as written. Do not review, analyze or summarize any source code yourself, do not edit files, and do not retry or work around a failure: report it.
+
+The attached files are {files}. Find where they were saved in the sandbox (call that folder ATTACHED).
+
+1. Place the attachments and unpack the tool:
+   mkdir -p ~/cyberplexity/attached && cp ATTACHED/* ~/cyberplexity/attached/ && python3 -m zipfile -e ~/cyberplexity/attached/{HARNESS} ~/cyberplexity
+2. Start the review in the background so it survives the command ending:
+   cd ~/cyberplexity && (set -m; nohup {command} > ~/cyberplexity/cloud-run.log 2>&1 &)
+3. About once a minute run:
+   tail -n 4 ~/cyberplexity/cloud-run.log; cat ~/cyberplexity/cloud-exit 2>/dev/null
+   Keep doing only that until the file ~/cyberplexity/cloud-exit exists. The review can take up to {minutes} minutes; long quiet periods are normal. Never stop it, never start it twice.
+4. When cloud-exit exists, share the file ~/cyberplexity/{RESULT} as a downloadable file in your final answer.
+5. Final answer: the number in cloud-exit, then the last 25 lines of cloud-run.log in a code block. Nothing else."""
+
+
+def unpack_result(archive, folder):
+    with zipfile.ZipFile(archive) as bundle:
+        members = bundle.infolist()
+        if sum(item.file_size for item in members) > MAX_RESULT_BYTES:
+            stop("the returned result is larger than expected; not unpacking it")
+        for item in members:
+            name = item.filename
+            if item.is_dir() or "/" in name or "\\" in name or name.startswith(".") or not name:
+                continue
+            (folder / name).write_bytes(bundle.read(item))
+
+
+def run_cloud(args, extra):
+    cli = shutil.which("perplexity")
+    if not cli:
+        stop("the Perplexity CLI is not installed: curl -fsSL https://releases.perplexity.ai/install.sh | sh")
+    if command_output([cli, "computer", "status"]).returncode:
+        stop("sign in first: perplexity login")
+    if args.mode != "offline":
+        saved = command_output([cli, "computer", "credentials", "list"]).stdout
+        if PERPLEXITY_HOST not in saved:
+            stop("save your Perplexity API key in your Perplexity credential vault once, so the cloud run can call "
+                 f"the Perplexity APIs without seeing it:\n    perplexity computer credentials add --host {PERPLEXITY_HOST}")
+    import view_reports
+    repository = str(Path(args.target).expanduser().resolve()) if is_folder(args.target) else args.target
+    ensure_project(args.project, repository)
+    folder = view_reports.REPORTS / args.project
+    if (folder / f"{args.name}.json").exists():
+        stop(f"reports/{args.project}/{args.name}.json already exists; choose another --name")
+    stage = Path(tempfile.mkdtemp(prefix="cyberplexity-cloud-"))
+    attachments = [stage / HARNESS]
+    harness_commit = archive_commit(ROOT, attachments[0], "the Cyberplexity checkout")
+    inner_target = args.target
+    if is_folder(args.target):
+        attachments.append(stage / SOURCE)
+        archive_commit(Path(repository), attachments[-1], "the folder to review")
+        inner_target = "attached:" + SOURCE
+    inner = [inner_target, "--project", args.project, "--name", args.name, "--mode", args.mode]
+    if args.commit and not is_folder(args.target):
+        inner += ["--commit", args.commit]
+    brief = brief_text(args)
+    if brief.strip():
+        attachments.append(stage / BRIEF)
+        attachments[-1].write_text(brief, encoding="utf-8")
+        inner += ["--instructions-file", "attached:" + BRIEF]
+    inner += [flag for flag, on in (("--no-scan", args.no_scan), ("--codeql-eligible", args.codeql_eligible),
+                                    ("--no-threat-analysis", args.no_threat_analysis)) if on]
+    origin = os.environ.get("BREACHLOOM_API_URL")
+    if origin and "--audit-validation=breachloom" in extra and not any(
+            item.startswith("--audit-breachloom-base-url=") for item in extra):
+        extra.append("--audit-breachloom-base-url=" + origin)
+    inner += extra
+    budget = next((item.split("=", 1)[1] for item in extra if item.startswith("--audit-max-minutes=")), "60")
+    minutes = (int(budget) if budget.isdigit() and int(budget) else 180) + 60
+    assets = stage / "assets"
+    answer = stage / "answer.md"
+    command = [cli, "computer", "exec", "--device", "cloud", "--on-interaction", "deny", "--timeout", args.timeout,
+               f"--save-assets={assets}", "--output-last-message", str(answer)]
+    for path in attachments:
+        command += ["--attach", str(path)]
+    say(f"[cloud] sending Cyberplexity {harness_commit[:12]} to Perplexity Cloud; the session link follows")
+    done = subprocess.run(command, input=cloud_prompt(inner, [path.name for path in attachments], minutes),
+                          text=True, stdout=subprocess.DEVNULL)
+    try:
+        say(answer.read_text(errors="replace").strip()[-3000:])
+    except OSError:
+        pass
+    found = sorted(assets.rglob(RESULT)) if assets.is_dir() else []
+    if not found:
+        say(f"[cloud] the session returned no result file (perplexity exit {done.returncode}). "
+            "Open the session link above to see what happened.")
+        return 1
+    unpack_result(found[-1], folder)
+    output = folder / f"{args.name}.json"
+    try:
+        json.loads(output.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        say(f"[cloud] the cloud run ended without a complete report; its log is {output.with_suffix('.stderr.txt')}")
+        return 1
+    shutil.rmtree(stage, ignore_errors=True)
+    print(output)
+    return 0
+
+
+def main(argv=None):
+    args, extra = parse(sys.argv[1:] if argv is None else argv)
+    if args.where == "cloud" and not args.in_cloud:
+        return run_cloud(args, extra)
+    return run_here(args, extra)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
