@@ -157,7 +157,13 @@ class Agent:
         raise RuntimeError("Unreachable retry state")
 
     def run(self, prompt, schema, stage, inspector=None, max_calls=20, model=None,
-            instructions=None, tools=(), cache_key=None):
+            instructions=None, tools=(), cache_key=None, cache_prompt=False):
+        if cache_prompt:
+            # Measured: across the rounds of a tool loop only system instructions are read back from
+            # the prompt cache; a user message is re-billed as a cache write every round. So the
+            # whole stable prompt goes into instructions and the user turn is one line.
+            instructions = (instructions + "\n\n" if instructions else "") + prompt
+            prompt = "Carry out the task in your instructions and return the required JSON."
         payload = {"model": model or self.model, "input": prompt, "max_steps": 5,
             "reasoning": {"effort": "medium"}, "max_output_tokens": 5500,
             "response_format": {"type": "json_schema", "json_schema": {"name": "audit_result", "schema": schema}}}
@@ -541,18 +547,26 @@ def challenge_request(cases, toolkit, verifier):
 def final_review(case, agent, toolkit, root, paths, max_calls=14):
     """One more independent attempt to disprove a supported candidate. Returns (verdict, grounded references, reads)."""
     verifier = Inspector(root, paths, max_calls, extra=toolkit.call)
-    prompt, schema = challenge_request([case], toolkit, verifier)
+    # The reviewer must not see the earlier verdict: an independent look is the point.
+    blind = {key: value for key, value in case.items() if key not in ("verification", "state", "final_review")}
+    prompt, schema = challenge_request([blind], toolkit, verifier)
     answer = agent.run(FINAL_REVIEW + prompt, schema, "final:" + str(case.get("area")), verifier, max_calls,
         tools=[tool for tool in toolkit.tool_schemas() if tool["name"] != "research_public_sources"],
-        cache_key=toolkit.cache_key)
+        cache_key=toolkit.cache_key, cache_prompt="cache" in toolkit.features)
     rows = answer.get("verdicts") if isinstance(answer, dict) else None
     verdict = next((row for row in rows or [] if isinstance(row, dict)), {})
     return verdict, grounded_refs(verdict, verifier), verifier.summary()
 
 
-def disposition(verdict, grounded):
-    """The family and state a verdict earns. A by-design verdict counts only with a document reference."""
-    by_design = verdict.get("design_intent") in BY_DESIGN and bool(trimmed(verdict.get("design_reference")))
+def disposition(verdict, grounded, reference_ok=None):
+    """The family and state a verdict earns.
+
+    A by-design verdict counts only with a document reference; REFERENCE_OK, when given,
+    also checks that the reference is a real project document or a page the reviewer was shown.
+    """
+    reference = trimmed(verdict.get("design_reference"))
+    by_design = (verdict.get("design_intent") in BY_DESIGN and bool(reference)
+        and (reference_ok is None or reference_ok(reference)))
     if by_design and verdict.get("verdict") == "supported":
         # The reviewer both supports it and calls it intended: leave the contradiction to a person.
         return "unresolved_hypotheses", "design_intent_conflict"
@@ -566,7 +580,7 @@ def disposition(verdict, grounded):
     return "unresolved_hypotheses", "unresolved_after_challenge"
 
 
-def settle(case, verdict, verifier, output):
+def settle(case, verdict, verifier, output, toolkit=None):
     """Record one challenged candidate under the family its verdict earns."""
     verdict = verdict if isinstance(verdict, dict) else {}
     verified_refs = grounded_refs(verdict, verifier)
@@ -577,7 +591,8 @@ def settle(case, verdict, verifier, output):
     if intent:
         case["verification"].update(design_intent=intent, design_reference=trimmed(verdict.get("design_reference"), 200))
     (case.get("triage") or {}).pop("public_passages", None)
-    family, case["state"] = disposition(verdict, verified_refs)
+    check = (lambda reference: toolkit.reference_was_shown(reference, case)) if toolkit and "docs" in toolkit.features else None
+    family, case["state"] = disposition(verdict, verified_refs, check)
     output[family].append(case)
     return family
 
@@ -684,10 +699,10 @@ def audit(args):
             f"Previously read paths: {json.dumps(sorted(previously_read)[:60])}; prior open gaps: {json.dumps([gap for row in previous[-2:] for gap in row.get('gaps', [])][:12])}\n"
             f"Existing static leads (possibly incomplete): {json.dumps(summarize_evidence(report, prefix))}\n"
             "Return the required JSON, with at most three high-value candidates and concise lists.")
-        prompt, instructions, extra_tools, model, route, context = legacy_prompt, None, (), args.model, None, {}
+        prompt, instructions, extra_tools, model, route, context, cached = legacy_prompt, None, (), args.model, None, {}, False
         if toolkit:
             context = toolkit.area_context(area, lens)
-            model, route = toolkit.route(area, context)
+            cached = "cache" in toolkit.features
             seeded = []
             if not previously_read:
                 try:
@@ -728,6 +743,10 @@ def audit(args):
                     # and from the code Embeddings finds for the open gaps, instead of starting over.
                     if pass_index == 0 and "routing" in toolkit.features:
                         pass_model = toolkit.scout_model
+                    elif route is None:
+                        # Decided once, after the scout has mapped the area, from what it found.
+                        model, route = toolkit.route(area, context, passes[-1] if passes else None)
+                        pass_model = model
                     if passes:
                         last = passes[-1]
                         followup += ("\nMap from the previous pass (do not redo it): " + json.dumps({
@@ -742,7 +761,7 @@ def audit(args):
                 try:
                     result = agent.run(prompt + followup, AREA_SCHEMA, "audit:"+prefix,
                         inspector, max(1, args.max_tool_calls-inspector.calls), pass_model, instructions,
-                        extra_tools, toolkit.cache_key if toolkit else None)
+                        extra_tools, toolkit.cache_key if toolkit else None, cache_prompt=cached)
                     result = clean_area_answer(result)
                 except (ValueError, RuntimeError, TimeoutError) as exc:
                     # One failed or malformed pass should not cost the whole area: keep earlier passes, or try the next one.
@@ -755,7 +774,7 @@ def audit(args):
                 lines_read = inspector.summary()["unique_lines_read"]
                 stalled_passes = stalled_passes + 1 if lines_read <= previous_lines_read else 0
                 previous_lines_read = lines_read
-                escalate = bool(toolkit) and pass_index == 0 and pass_model != model
+                escalate = bool(toolkit) and pass_index == 0 and "routing" in toolkit.features
                 if files_read() >= target and not result.get("gaps") and not escalate:
                     break
                 if stalled_passes >= 2:
@@ -832,7 +851,7 @@ def audit(args):
                         challenge, schema = challenge_request(group, toolkit, verifier)
                         answer = agent.run(challenge, schema, "challenge:"+prefix, verifier, verifier.max_calls,
                             tools=[tool for tool in extra_tools if tool["name"] != "research_public_sources"],
-                            cache_key=toolkit.cache_key)
+                            cache_key=toolkit.cache_key, cache_prompt=cached)
                         rows = answer.get("verdicts") if isinstance(answer, dict) else None
                         verdicts = {row.get("id"): row for row in rows or [] if isinstance(row, dict)}
                     else:
@@ -849,7 +868,7 @@ def audit(args):
                     output["errors"].append(f"{prefix}: {exc}")
                     continue
                 for case in group:
-                    settle(case, verdicts.get(case["id"]) or {}, verifier, output)
+                    settle(case, verdicts.get(case["id"]) or {}, verifier, output, toolkit)
                     area_record["candidate_ids"].append(case["id"])
             output["areas"].append(area_record)
         except BudgetStop as exc:

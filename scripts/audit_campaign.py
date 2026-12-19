@@ -25,11 +25,23 @@ import deep_audit
 UNANSWERED = ("failed", "stopped_by_budget")
 MIN_AREA_REQUESTS = 4  # fewer cannot finish one tool loop and its challenge
 SKIP_AREA_BELOW = 1.0
-# Candidates that received a verdict. Only these make a rediscovery a duplicate; one that was
-# never judged (failed challenge, weak quotes) must be challenged when it is found again.
-JUDGED = {"source_supported_candidate", "rejected_by_source_challenge", "rejected_as_documented_design",
-    "rejected_on_final_review", "unresolved_after_challenge", "unresolved_on_final_review",
-    "design_intent_conflict", "documented_by_design"}
+# Verdicts that stand: a rediscovery of one of these is a duplicate.
+FINAL_VERDICTS = {"source_supported_candidate", "rejected_as_documented_design", "rejected_on_final_review",
+    "unresolved_on_final_review", "documented_by_design"}
+# Verdicts from a single challenge. One reviewer can be wrong, so a rediscovery gets one more
+# challenge before the verdict stands; a candidate that was never judged is always challenged.
+SINGLE_VERDICTS = {"rejected_by_source_challenge", "unresolved_after_challenge", "design_intent_conflict"}
+
+
+def stands(case, state):
+    """True when a recorded candidate should make a rediscovery a duplicate."""
+    if case.get("state") in FINAL_VERDICTS:
+        return True
+    if case.get("state") not in SINGLE_VERDICTS:
+        return False
+    judged = sum(row.get("id") == case.get("id") and (row.get("case") or {}).get("state") in SINGLE_VERDICTS | FINAL_VERDICTS
+        for row in state.get("candidate_history", []))
+    return judged >= 2
 LANGUAGES = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
     ".go": "go", ".java": "java", ".rs": "rust", ".rb": "ruby", ".php": "php", ".cs": "csharp"}
 
@@ -401,7 +413,8 @@ def run(args):
         toolkit = audit_context.Toolkit(os.environ.get("PERPLEXITY_API_KEY", ""), root, paths, base, brief,
             features, getattr(args, "tool_cache", None) or audit_context.default_cache(root),
             args.model, getattr(args, "scout_model", None) or audit_context.SCOUT_MODEL,
-            None if deadline == float("inf") else deadline, getattr(args, "exclude_prefix", None) or ())
+            None if deadline == float("inf") else deadline, getattr(args, "exclude_prefix", None) or (),
+            args.max_requests)
     languages = sorted({LANGUAGES[Path(path).suffix.lower()] for path in paths if Path(path).suffix.lower() in LANGUAGES})
     def absorb_tool_events():
         if toolkit:
@@ -469,7 +482,7 @@ def run(args):
                 audit_lens=lens, max_requests=remaining_requests,
                 toolkit=toolkit, perplexity_tools="none",
                 known_candidates=[case for family in ("source_supported_candidates", "unresolved_hypotheses",
-                    "rejected_candidates") for case in state[family] if case.get("state") in JUDGED])
+                    "rejected_candidates") for case in state[family] if stands(case, state)])
             print(f"  [{position}/{len(chosen)}] {area['prefix']}", file=sys.stderr, flush=True)
             try:
                 return deep_audit.audit(options)
@@ -496,6 +509,12 @@ def run(args):
                     atomic_json(args.output, render_report(base, state))
             for future in as_completed(list(pending)):
                 merge_area(state, (future, pending[future]), lens)
+                if toolkit:
+                    # Let a later wave re-challenge what a single reviewer rejected or left open.
+                    for family in ("unresolved_hypotheses", "rejected_candidates"):
+                        for case in state[family]:
+                            if case.get("state") in SINGLE_VERDICTS and not stands(case, state):
+                                toolkit.forget(case)
                 absorb_tool_events()
                 atomic_json(args.state, state)
                 atomic_json(args.output, render_report(base, state))
@@ -517,6 +536,11 @@ def run(args):
         if args.max_stagnant_waves and state["stagnant_waves"] >= args.max_stagnant_waves:
             state["status"] = "paused_no_progress"
             break
+        if toolkit and not getattr(args, "skip_final_review", False):
+            # Before any runtime validation, so only candidates that survived the final review are validated.
+            left = max(0, args.max_requests - requests_used()) if args.max_requests else None
+            final_review(args, state, toolkit, root, paths, deadline, left)
+            absorb_tool_events()
         if args.validation != "none" and time.monotonic() < deadline:
             import audit_validation
             audit_validation.load_validation_env(args.env_file)
@@ -587,7 +611,8 @@ def main():
     parser.add_argument("--areas-per-wave", type=int, default=12)
     parser.add_argument("--max-waves", type=int, default=1, help="0 keeps scheduling waves")
     parser.add_argument("--max-minutes", type=int, default=60, help="0 has no wall-clock limit")
-    parser.add_argument("--max-requests", type=int, default=0, help="0 has no API request limit")
+    parser.add_argument("--max-requests", type=int, default=0,
+        help="0 has no API request limit. Counts every Perplexity request, including indexing and ranking")
     parser.add_argument("--area-minutes", type=int, default=20)
     parser.add_argument("--max-tool-calls", type=int, default=32)
     parser.add_argument("--min-files-per-area", type=int, default=8)

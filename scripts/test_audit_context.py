@@ -122,7 +122,7 @@ class ToolkitTest(unittest.TestCase):
         report = {"security_review": {"findings": [{"title": "Tainted SQL", "severity": "high", "category": "sast",
             "location": {"file": "app/orders/views.py", "line": 2}}]}}
         kit = self.toolkit({"embeddings", "decisions", "research"}, report,
-            {"decisions:screen": {"shown": {"noul": 0.04}, "guarded": {"noul": 0.9}, "severity": {"score": 1.0}}})
+            {"decisions:screen": {"shown": {"noul": 0.01}, "guarded": {"noul": 0.9}, "severity": {"score": 1.0}}})
         ranked = {card["prefix"]: card for card in kit.rerank(catalog, "owner checks", ["python"])}
         self.assertGreater(ranked["app/orders"]["priority_score"], ranked["app/pages"]["priority_score"])
         self.assertEqual(ranked["app/orders"]["scanner_leads"], 1)
@@ -132,7 +132,9 @@ class ToolkitTest(unittest.TestCase):
         case = {"title": "x", "violating_condition": "y", "references": [{"path": "app/orders/views.py", "line": 2, "role": "sink"}]}
         triage = kit.screen(case)
         self.assertTrue(triage["screened_out"])
-        self.assertEqual((triage["shown"], triage["guarded"]), (0.04, 0.9))
+        self.assertEqual((triage["shown"], triage["guarded"], triage["reason"]), (0.01, 0.9, "not_shown_by_quoted_code"))
+        # A candidate the quoted code does not show is dropped before anything is searched.
+        self.assertFalse([call for call in kit.calls if call[0] in ("search", "v1/context") or call[1] == "decisions:intent"])
         self.assertIsNone(self.toolkit({"embeddings"}).screen(case))
 
     def test_duplicates_routing_and_pattern_plan(self):
@@ -161,8 +163,10 @@ class ToolkitTest(unittest.TestCase):
         kit.remember({"id": "P-1", "title": "Order owner unchecked", "references": [{"path": "app/orders/views.py", "line": 2}]})
         kit.remember({"id": "P-2", "title": "SQL built from term", "references": [{"path": "app/reports/queries.py", "line": 3}]})
         self.assertEqual(kit.recorded_elsewhere("app/orders"), ["SQL built from term (app/reports/queries.py)"])
-        self.assertEqual(kit.code_for(["where sql is built"], inspector)[0]["path"], "app/reports/queries.py")
-        self.assertEqual(kit.code_for([], inspector), [])
+        fresh = deep_audit.Inspector(self.root, self.paths, 8, extra=kit.call)
+        self.assertEqual(kit.code_for(["where sql is built"], fresh)[0]["path"], "app/reports/queries.py")
+        self.assertEqual(kit.code_for(["where sql is built"], inspector), [])  # the seeded pass already holds every file
+        self.assertEqual(kit.code_for([], fresh), [])
 
     def test_dependency_leads_and_locate_fallback(self):
         report = {"inventory": {"manifests": [{"manifest": "requirements.txt", "components": [
@@ -196,19 +200,31 @@ class ToolkitTest(unittest.TestCase):
 
     def test_public_check_feeds_design_and_novelty_scores(self):
         (self.root / "SECURITY.md").write_text("Reports are public by design.\nAnyone may read /reports without signing in.\n" * 3)
-        kit = self.toolkit({"docs", "search", "decisions"}, answers={"decisions:screen": {
-            "shown": {"noul": 0.9}, "guarded": {"noul": 0.1}, "by_design": {"noul": 0.95}, "known": {"noul": 0.8},
-            "severity": {"score": 2.0}}})
+        kit = self.toolkit({"docs", "search", "decisions"}, answers={
+            "decisions:screen": {"shown": {"noul": 0.9}, "guarded": {"noul": 0.1}, "severity": {"score": 2.0}},
+            "decisions:intent": {"by_design": {"noul": 0.99}, "known": {"noul": 0.8}}})
+        kit.forge = "acme/widget"
         case = {"title": "Reports readable without login", "violating_condition": "no login check", "attacker": "anyone",
                 "references": [{"path": "app/reports/queries.py", "line": 2, "role": "route"}]}
         triage = kit.screen(case)
         self.assertEqual((triage["screened_out"], triage["reason"], triage["publicly_known"]), (True, "documented_by_design", 0.8))
         self.assertEqual(triage["documents"][0]["path"], "SECURITY.md")
         self.assertEqual(triage["public_sources"][0]["url"], "https://advisories.example/a")
-        state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:screen")["state"])
+        state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:intent")["state"])
         self.assertIn("public by design", state["project_documentation"][0]["text"])
         search = next(body for path, _, body in kit.calls if path == "search")
-        self.assertTrue(all(query.startswith(self.root.name) for query in search["query"]))
+        self.assertTrue(all(query.startswith(("widget ", "acme/widget ")) for query in search["query"]))
+        self.assertTrue(kit.reference_was_shown("see SECURITY.md, section 2", {"triage": triage}))
+        self.assertTrue(kit.reference_was_shown("https://advisories.example/a", {"triage": triage}))
+        self.assertFalse(kit.reference_was_shown("docs/invented.md", {"triage": triage}))
+        self.assertFalse(kit.reference_was_shown("  ", {"triage": triage}))
+        # A less than certain reading is left to the challenge; a project with no public identity is not searched.
+        unsure = self.toolkit({"docs", "search", "decisions"}, answers={
+            "decisions:screen": {"shown": {"noul": 0.9}}, "decisions:intent": {"by_design": {"noul": 0.9}, "known": {"noul": 0.1}}})
+        unsure.forge = ""
+        verdict = unsure.screen(case)
+        self.assertEqual((verdict["screened_out"], verdict["by_design"], verdict["public_sources"]), (False, 0.9, []))
+        self.assertFalse([call for call in unsure.calls if call[0] == "search"])
 
     def test_counter_evidence_finds_where_switch_meets_control(self):
         (self.root / "app/args.py").write_text("def check(cfg):\n    if cfg.fast_port is not None:\n        if cfg.access_key:\n"
@@ -263,7 +279,8 @@ class ToolkitTest(unittest.TestCase):
     def test_tracker_check_searches_the_forge_by_code_names_only(self):
         (self.root / "app/store.py").write_text("import os\n\nclass BlobStoreConnector:\n    def __init__(self):\n        pass\n\n"
             "    def pull_everything(self, name):\n        return os.path.join('/data', name)\n")
-        kit = self.toolkit({"search", "decisions"}, answers={"decisions:screen": {"shown": {"noul": 0.9}, "known": {"noul": 0.97}}})
+        kit = self.toolkit({"search", "decisions"}, answers={"decisions:screen": {"shown": {"noul": 0.9}},
+            "decisions:intent": {"known": {"noul": 0.97}}})
         case = {"title": "SECRET TITLE", "violating_condition": "secret detail",
                 "references": [{"path": "app/store.py", "line": 8, "role": "sink"}]}
         self.assertEqual(kit.code_names(case), ["pull_everything", "BlobStoreConnector"])
@@ -285,16 +302,22 @@ class ToolkitTest(unittest.TestCase):
         self.assertTrue(all("repo%3Aacme/widget" in url and "SECRET" not in url and "secret" not in url for url in asked))
         self.assertEqual(triage["tracker_items"][0]["kind"], "pull request")
         self.assertEqual(triage["publicly_known"], 0.97)
-        state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:screen")["state"])
+        state = json.loads(next(body for path, stage, body in kit.calls if stage == "decisions:intent")["state"])
         self.assertEqual(state["project_issue_tracker"][0]["number"], 7)
         kit.forge = ""
         self.assertEqual(kit.tracker_items(case), [])
-        for url, expected in (("git@github.com:acme/widget.git", "acme/widget"), ("https://github.com/acme/widget", "acme/widget"),
-                              ("https://git.example.org/acme/widget.git", None)):
-            class Git:
-                stdout = url + "\n"
+        def git(top, url):
+            def run(command, **kwargs):
+                class Done:
+                    stdout = (top if "rev-parse" in command else url) + "\n"
+                return Done()
+            return run
+        here, parent = str(self.root.resolve()), str(self.root.resolve().parent)
+        for top, url, expected in ((here, "git@github.com:acme/widget.git", "acme/widget"), (here, "https://github.com/acme/widget", "acme/widget"),
+                                   (here, "https://git.example.org/acme/widget.git", None),
+                                   (parent, "git@github.com:acme/host-repo.git", None)):  # a folder inside another repository
             kit.forge = None
-            with patch.object(audit_context.subprocess, "run", return_value=Git()):
+            with patch.object(audit_context.subprocess, "run", side_effect=git(top, url)):
                 self.assertEqual(kit.forge_repository(), expected)
 
     def test_attack_chains_use_only_recorded_candidates(self):

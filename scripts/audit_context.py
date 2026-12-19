@@ -60,7 +60,9 @@ DOC_SUFFIXES = (".md", ".rst", ".mdx", ".txt", ".adoc")
 DOC_SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__", "tests", "test",
     "third_party", "3rdparty", "licenses"}
 MAX_DOC_CHUNKS = 6000
-BY_DESIGN_ABOVE = 0.9
+# Decisions ends a candidate by itself only when it is all but certain; these are not tuned cut-offs
+# between observed scores, they mark "no real doubt". Everything in between goes to the challenge.
+BY_DESIGN_CERTAIN = 0.97
 MODEL_QUESTIONS = ("security model, threat model and trust assumptions of this project",
     "who is trusted: operators, administrators, API clients, tenants, plugins, peers and loaded files",
     "authentication, credentials and exposure to untrusted networks, users or inputs",
@@ -80,7 +82,7 @@ GENERIC_TERMS = {"src", "lib", "app", "apps", "mod", "main", "core", "base", "ut
     "request", "response", "check", "error", "value", "string", "line 1", "line 2"}
 FORGE_INTERVAL = 6.5  # seconds between anonymous tracker searches
 RESEARCH_LIMIT = 300  # distinct public research requests in one campaign
-SCREEN_BELOW = 0.12
+SCREEN_BELOW = 0.03
 DUPLICATE_ABOVE = 0.93
 DEEP_ROUTE = ("The area enforces a security boundary or handles something of value: identity, permissions, isolation "
     "between parties, valuable assets or secrets; or it builds commands, queries, file paths or outbound requests "
@@ -111,6 +113,10 @@ RULES = ("You are performing a real source security audit, not a generic vulnera
     "power, is not a candidate: record it under gaps as 'by design' with the document path. "
     "Code given to you under 'Relevant code' is already read: do not read it again. "
     "Return the required JSON, with at most three high-value candidates and concise lists.")
+
+
+class OutOfTime(RuntimeError):
+    """The campaign's time or request budget ended; nothing is wrong with the tool that was about to be called."""
 
 
 def default_cache(root):
@@ -177,7 +183,8 @@ def cost_of(event):
 
 class Toolkit:
     def __init__(self, key, root, paths, report, brief="", features=FEATURES, cache_dir=None,
-                 deep_model="anthropic/claude-sonnet-5-5", scout_model=SCOUT_MODEL, deadline=None, exclude=()):
+                 deep_model="anthropic/claude-sonnet-5-5", scout_model=SCOUT_MODEL, deadline=None, exclude=(),
+                 request_limit=0):
         self.key, self.root, self.paths = key, Path(root), list(paths)
         self.path_set = set(self.paths)
         self.report, self.brief, self.features = report, brief, set(features)
@@ -186,13 +193,14 @@ class Toolkit:
         self.project = self.root.resolve().name
         self.exclude = tuple(prefix.strip("/") for prefix in exclude or () if prefix.strip("/"))
         self.deadline = deadline
+        self.request_limit, self.requests = request_limit, 0  # 0 means no cap on this toolkit's own requests
         self.events, self.errors = [], []
         self.lock = threading.Lock()
         self.setup = threading.RLock()  # one-time, campaign-wide derivations
         self.chunks, self.vectors, self.queries, self.searches, self.plans = [], None, {}, {}, {}
         self.doc_chunks, self.doc_vectors, self.security_model, self.known = [], None, "", []
         self.dependencies, self.known_ids = None, set()
-        self.forge, self.tracker = None, {}
+        self.forge, self.tracker, self.opposing = None, {}, {}
         self.forge_pace, self.forge_last = threading.Lock(), 0.0
         self.cache_key = "cyberplexity-audit-" + hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
         if "embeddings" in self.features:
@@ -208,6 +216,8 @@ class Toolkit:
 
     # ---- transport -------------------------------------------------------
     def disable(self, feature, exc):
+        if isinstance(exc, OutOfTime):
+            return  # running out of time is not a broken tool
         with self.lock:
             self.features.discard(feature)
             self.errors.append(f"Perplexity {feature} unavailable: {exc}")
@@ -217,7 +227,11 @@ class Toolkit:
         data = json.dumps(body, ensure_ascii=False).encode()
         for attempt in range(3):
             if self.deadline and time.monotonic() >= self.deadline:
-                raise RuntimeError("time budget reached")
+                raise OutOfTime("time budget reached")
+            with self.lock:
+                if self.request_limit and self.requests >= self.request_limit:
+                    raise OutOfTime("request budget reached")
+                self.requests += 1
             started = time.monotonic()
             req = request.Request(API + path, data=data, method="POST", headers={
                 "Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
@@ -526,12 +540,22 @@ class Toolkit:
 
     def cited_code(self, case, inspector, around=22):
         """The candidate's cited lines with surrounding code, so a challenge starts from source."""
-        shown = []
+        ranges = {}
         for ref in case.get("references", [])[:5]:
-            hit = {"path": ref["path"], "first_line": max(1, ref["line"] - around), "last_line": ref["line"] + around}
-            text = self.code(hit, inspector, 2 * around + 1)
-            if text:
-                shown.append({"path": ref["path"], "cited_line": ref["line"], "code": text})
+            ranges.setdefault(ref["path"], []).append([max(1, ref["line"] - around), ref["line"] + around, [ref["line"]]])
+        shown = []
+        for path, spans in ranges.items():
+            merged = []
+            for span in sorted(spans):  # overlapping windows around nearby citations become one
+                if merged and span[0] <= merged[-1][1] + 1:
+                    merged[-1][1] = max(merged[-1][1], span[1])
+                    merged[-1][2] += span[2]
+                else:
+                    merged.append(span)
+            for first, last, cited in merged:
+                text = self.code({"path": path, "first_line": first, "last_line": last}, inspector, last - first + 1)
+                if text:
+                    shown.append({"path": path, "cited_line": cited[0], "cited_lines": sorted(set(cited)), "code": text})
         return shown
 
     def code_for(self, questions, inspector, limit=3):
@@ -544,11 +568,16 @@ class Toolkit:
         except (RuntimeError, ValueError) as exc:
             self.disable("embeddings", exc)
             return []
+        have = inspector.read_spans if inspector is not None else {}
         shown = []
-        for hit in hits[:limit]:
+        for hit in hits:
+            if any(a <= hit["first_line"] and hit["last_line"] <= b for a, b in have.get(hit["path"], [])):
+                continue
             body = self.code(hit, inspector)
             if body:
                 shown.append({"path": hit["path"], "first_line": hit["first_line"], "code": body})
+            if len(shown) >= limit:
+                break
         return shown
 
     def counter_evidence(self, case, inspector=None, limit=3):
@@ -559,10 +588,14 @@ class Toolkit:
         """
         if "routing" not in self.features:
             return []
+        with self.lock:
+            remembered = self.opposing.get(case.get("id")) if case.get("id") else None
+        if remembered is not None:
+            # Found once per candidate; the challenge and the final review read the same windows.
+            return [dict(window, code=self.code(window, inspector, 22)) for window in remembered]
         try:
-            result = self.post("orchestrator/v1/chat/completions", {"model": "perplexity/auto", "max_tokens": 1500,
-                "routing": {"default_model": self.scout_model, "routes": [{"name": "identifier_extraction",
-                    "description": "Naming code identifiers mentioned in a short technical claim.", "model": self.scout_model}]},
+            # A plain completion through the gateway on the scout model: nothing here needs routing.
+            result = self.post("orchestrator/v1/chat/completions", {"model": self.scout_model, "max_tokens": 1500,
                 "messages": [{"role": "user", "content":
                     "A code search needs identifiers for this security claim. Reply with exactly two lines and no prose. "
                     "Line 1: up to five names, as written in code or on the command line, of the switch that turns on the "
@@ -621,7 +654,21 @@ class Toolkit:
                 shown.append({"path": window["path"], "first_line": window["first_line"], "code": body})
             if len(shown) >= limit:
                 break
+        if case.get("id"):
+            with self.lock:
+                self.opposing[case["id"]] = [{"path": row["path"], "first_line": row["first_line"],
+                    "last_line": row["first_line"] + 21} for row in shown]
         return shown
+
+    def reference_was_shown(self, reference, case):
+        """True when a by-design verdict cites a project document that exists or a page this candidate was shown."""
+        text = str(reference or "").strip()
+        if not text:
+            return False
+        documents = {chunk["path"] for chunk in self.doc_chunks}
+        triage = case.get("triage") or {}
+        pages = {row.get("url") for key in ("public_sources", "tracker_items") for row in triage.get(key) or []}
+        return any(path and path in text for path in documents) or any(url and url in text for url in pages)
 
     def forget(self, case):
         with self.lock:
@@ -773,16 +820,39 @@ class Toolkit:
                 if not isinstance(affected, (int, float)) or affected < 0.6:
                     continue
                 mentions = [p for p in passages if dependency["package"].lower() in p["passage"].lower()] or passages
-                used = []
-                try:
-                    used = self.similar(f"code that imports or calls the {dependency['package']} library", limit=4,
-                        stage="embeddings:dependencies")
-                except (RuntimeError, ValueError):
-                    pass
+                used = self.importers(dependency["package"])
+                if not used:
+                    try:
+                        used = self.similar(f"code that imports or calls the {dependency['package']} library", limit=4,
+                            stage="embeddings:dependencies")
+                    except (RuntimeError, ValueError):
+                        pass
                 leads.append(dict(dependency, affected_probability=round(affected, 3),
                     advisory={"url": mentions[0]["url"], "excerpt": mentions[0]["passage"][:500]},
                     possibly_used_at=[{"path": hit["path"], "first_line": hit["first_line"]} for hit in used]))
         return leads
+
+    def importers(self, package, limit=6):
+        """Files that import a package, by its likely module names. Exhaustive and local."""
+        base = package.lower().replace("-", "_").replace(".", "_")
+        names = {base, base.removeprefix("py"), base.removeprefix("python_"), base.removesuffix("_python"),
+            base.removesuffix("_py"), base.removesuffix("js").rstrip("_.")}
+        names = {name for name in names if len(name) >= 3}
+        if not names:
+            return []
+        pattern = re.compile(r"^\s*(?:from|import|use|require|extern crate|#include|using)\b[^\n]*\b(?:" + "|".join(map(re.escape, sorted(names)))
+            + r")\b|\brequire\(\s*[\"'](?:" + "|".join(map(re.escape, sorted(names))) + r")[\"'/]", re.I | re.M)
+        found = []
+        for path in self.paths:
+            try:
+                match = pattern.search((self.root / path).read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+            if match:
+                found.append({"path": path, "first_line": 1})
+                if len(found) >= limit:
+                    break
+        return found
 
     def public_check(self, case):
         """Search the public web for this exact behavior, as a reviewer would, and read the best pages.
@@ -790,12 +860,16 @@ class Toolkit:
         Answers two triage questions cheaply before any costly pass: is it documented or
         discussed as intended, and is it already publicly known?
         """
-        if "search" not in self.features:
+        repository = self.forge_repository() if "search" in self.features else None
+        if not repository:
+            # Without a public identity there is nothing public to find about it, and a private
+            # project's candidate titles are not sent to a search engine.
             return []
+        name = repository.split("/")[-1]
         title = " ".join(str(case.get("title") or "").split())[:140]
         condition = " ".join(str(case.get("violating_condition") or "").split())[:140]
-        queries = [f"{self.project} {title}", f"{self.project} {condition}",
-            f"{self.project} {title} intended behavior OR documentation OR security advisory OR CVE"]
+        queries = [f"{name} {title}", f"{repository} {condition}",
+            f"{name} {title} intended behavior OR documentation OR security advisory OR CVE"]
         try:
             found = self.research(queries, [])
         except RuntimeError as exc:
@@ -810,9 +884,13 @@ class Toolkit:
         """'owner/name' when the checkout's origin is a public GitHub repository, else None."""
         if self.forge is None:
             self.forge = ""
+            def git(*arguments):
+                return subprocess.run(["git", "-C", str(self.root), *arguments], capture_output=True, text=True,
+                    timeout=10, stdin=subprocess.DEVNULL).stdout.strip()
             try:
-                url = subprocess.run(["git", "-C", str(self.root), "remote", "get-url", "origin"], capture_output=True,
-                    text=True, timeout=10, stdin=subprocess.DEVNULL).stdout.strip()
+                # A folder inside some other repository is not that repository: only a checkout root counts.
+                top = git("rev-parse", "--show-toplevel")
+                url = git("remote", "get-url", "origin") if top and Path(top).resolve() == self.root.resolve() else ""
             except (OSError, subprocess.TimeoutExpired):
                 url = ""
             match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
@@ -994,8 +1072,9 @@ class Toolkit:
         matches = []
         try:
             result = self.post("orchestrator/v1/chat/completions", {"model": "perplexity/auto", "max_tokens": 2500,
-                "routing": {"default_model": self.scout_model, "routes": [{"name": "pattern_planning",
-                    "description": "Writing static-analysis search patterns for a known language.", "model": self.scout_model}]},
+                "routing": {"default_model": self.scout_model, "routes": [{"name": "data_flow_patterns",
+                    "description": "Patterns that must follow data across statements or functions, or cover several languages at once.",
+                    "model": self.deep_model}]},
                 "messages": [{"role": "user", "content": prompt}]}, "orchestrator:semgrep_plan")
             text = str(((result.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
             queries = [dict(zip(("language", "pattern", "purpose"), (part.strip().strip("`") for part in line.split("|||"))))
@@ -1173,8 +1252,29 @@ class Toolkit:
         return {"matches": ranges, "total_lines": len(starts) - 1}
 
 
+    def decide(self, state, questions, stage):
+        """One Decisions request. Returns a getter for numeric answer fields, or None when unavailable."""
+        try:
+            result = self.post("v1/decisions", {"model": DECIDER, "state": json.dumps(state, ensure_ascii=False),
+                "questions": questions}, stage,
+                lambda usage: (usage.get("input_tokens") or usage.get("prompt_tokens") or usage.get("total_tokens") or 0) * DECIDER_USD_PER_TOKEN)
+        except RuntimeError as exc:
+            self.disable("decisions", exc)
+            return None
+        answers = result.get("answers") if isinstance(result.get("answers"), dict) else {}
+        def number(name, field):
+            value = (answers.get(name) or {}).get(field) if isinstance(answers.get(name), dict) else None
+            return round(value, 4) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+        return number
+
     def screen(self, case):
-        """Probability that the quoted code shows the claimed flaw, before the challenge pass."""
+        """Cheap triage before the costly challenge, cheapest question first.
+
+        1. Decisions reads the quoted code: is the claimed flaw shown at all? A clear no ends here,
+           before anything is searched.
+        2. Only then the public web and the project's tracker are searched, and Decisions reads those
+           with the project documentation: is the behavior documented as intended, is it already known?
+        """
         if "decisions" not in self.features:
             return None
         excerpts = []
@@ -1186,50 +1286,49 @@ class Toolkit:
             first, last = max(1, ref["line"] - 8), min(len(lines), ref["line"] + 8)
             excerpts.append({"path": ref["path"], "cited_line": ref["line"], "role": ref.get("role"),
                 "code": "\n".join(f"{n}: {lines[n - 1][:300]}" for n in range(first, last + 1))})
-        public = self.public_check(case)
-        tracker = self.tracker_items(case)
-        documents = []
+        claim = {key: case.get(key) for key in ("title", "invariant", "attacker", "preconditions",
+            "entry_to_effect", "violating_condition", "counterevidence")}
+        first_look = self.decide({"claim": claim, "source_excerpts": excerpts}, {
+            "shown": {"type": "noul", "instructions": "Do the source excerpts contain the specific code condition that the claim calls the violating condition? Answer no when the excerpts are merely related code or the claim describes something the excerpts do not show."},
+            "guarded": {"type": "noul", "instructions": "Do the source excerpts show a check, validation or authorization that prevents the claimed violation on the described path?"},
+            "severity": {"type": "score", "instructions": "If the claim holds, how severe is the security impact?",
+                "criteria": ["Informational or hardening only", "Limited impact needing unusual preconditions",
+                    "Meaningful impact reachable by an ordinary, low-privileged actor", "Serious compromise of data, assets or identities",
+                    "Compromise of data, assets, identities or the host by an actor with no privileges"]}}, "decisions:screen")
+        if first_look is None or first_look("shown", "noul") is None:
+            return None
+        shown = first_look("shown", "noul")
+        triage = {"shown": shown, "guarded": first_look("guarded", "noul"), "severity_score": first_look("severity", "score"),
+            "model": DECIDER, "by_design": None, "publicly_known": None, "screened_out": shown < SCREEN_BELOW,
+            "reason": "not_shown_by_quoted_code" if shown < SCREEN_BELOW else None,
+            "documents": [], "public_sources": [], "tracker_items": [], "public_passages": []}
+        if triage["screened_out"]:
+            return triage
+        public, tracker, documents = self.public_check(case), self.tracker_items(case), []
         try:
             documents = self.doc_passages(f"{case.get('title')}. {case.get('attacker')}. {case.get('violating_condition')}",
                 limit=3, chars=1200)
         except (RuntimeError, ValueError) as exc:
             self.disable("docs", exc)
-        state = {"claim": {key: case.get(key) for key in ("title", "invariant", "attacker", "preconditions",
-            "entry_to_effect", "violating_condition", "counterevidence")}, "source_excerpts": excerpts,
-            "project_documentation": documents, "documented_security_model": self.security_model,
-            "public_sources": public, "project_issue_tracker": tracker}
-        questions = {
-            "shown": {"type": "noul", "instructions": "Do the source excerpts contain the specific code condition that the claim calls the violating condition? Answer no when the excerpts are merely related code or the claim describes something the excerpts do not show."},
-            "guarded": {"type": "noul", "instructions": "Do the source excerpts show a check, validation or authorization that prevents the claimed violation on the described path?"},
+        triage.update(documents=[{"path": d["path"], "first_line": d["first_line"]} for d in documents],
+            public_sources=[{"url": page["url"], "title": page["title"]} for page in public],
+            tracker_items=tracker, public_passages=public)
+        if not (documents or public or tracker or self.security_model):
+            return triage
+        second_look = self.decide({"claim": claim, "project_documentation": documents,
+            "documented_security_model": self.security_model, "public_sources": public, "project_issue_tracker": tracker}, {
             "by_design": {"type": "noul", "instructions": "Do the project documentation, the documented security model or the public sources say that this specific behavior is intended, an accepted limitation, or outside the project's security model, for example because the claimed attacker is a party the project already trusts with that power? Answer no when they are silent, only loosely related, or only a general disclaimer such as sample code, demo or no warranty."},
-            "known": {"type": "noul", "instructions": "Do the public sources, or an issue or pull request listed from the project's own tracker, describe this same behavior or flaw in this project as already reported, documented, assigned a CVE or advisory, or being fixed? Answer no when they are about a different issue, a different component or a different project."},
-            "severity": {"type": "score", "instructions": "If the claim holds, how severe is the security impact?",
-                "criteria": ["Informational or hardening only", "Limited impact needing unusual preconditions",
-                    "Meaningful impact reachable by an ordinary, low-privileged actor", "Serious compromise of data, assets or identities",
-                    "Compromise of data, assets, identities or the host by an actor with no privileges"]}}
-        try:
-            result = self.post("v1/decisions", {"model": DECIDER, "state": json.dumps(state, ensure_ascii=False),
-                "questions": questions}, "decisions:screen",
-                lambda usage: (usage.get("input_tokens") or usage.get("prompt_tokens") or usage.get("total_tokens") or 0) * DECIDER_USD_PER_TOKEN)
-        except RuntimeError as exc:
-            self.disable("decisions", exc)
-            return None
-        answers = result.get("answers") or {}
-        def number(name, field):
-            value = (answers.get(name) or {}).get(field)
-            return round(value, 4) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-        shown, guarded, by_design = number("shown", "noul"), number("guarded", "noul"), number("by_design", "noul")
-        if shown is None:
-            return None
-        intended = bool(documents or public) and (by_design or 0) >= BY_DESIGN_ABOVE
-        return {"shown": shown, "guarded": guarded, "by_design": by_design, "severity_score": number("severity", "score"),
-            "model": result.get("model") or DECIDER, "screened_out": shown < SCREEN_BELOW or intended,
-            "reason": "documented_by_design" if intended else "not_shown_by_quoted_code" if shown < SCREEN_BELOW else None,
-            "publicly_known": number("known", "noul"),
-            "documents": [{"path": d["path"], "first_line": d["first_line"]} for d in documents],
-            "public_sources": [{"url": page["url"], "title": page["title"]} for page in public],
-            "tracker_items": tracker,
-            "public_passages": public}
+            "known": {"type": "noul", "instructions": "Do the public sources, or an issue or pull request listed from the project's own tracker, describe this same behavior or flaw in this project as already reported, documented, assigned a CVE or advisory, or being fixed? Answer no when they are about a different issue, a different component or a different project."}},
+            "decisions:intent")
+        if second_look is not None:
+            by_design = second_look("by_design", "noul")
+            # Only a near-certain reading ends the candidate here; anything less is left to the challenge,
+            # which reads the same documents and must cite one.
+            intended = bool(documents or public) and (by_design or 0) >= BY_DESIGN_CERTAIN
+            triage.update(by_design=by_design, publicly_known=second_look("known", "noul"))
+            if intended:
+                triage.update(screened_out=True, reason="documented_by_design")
+        return triage
 
     # ---- orchestrator ----------------------------------------------------
     def describe(self, area, context):
@@ -1249,11 +1348,20 @@ class Toolkit:
             + ("Leads: " + ", ".join(leads) + (" (" + "; ".join(purposes) + ")" if purposes else "") + "." if leads else "No tool leads."))
 
 
-    def route(self, area, context):
-        """Pick the discovery model for an area; the challenge pass always uses the deep model."""
+    def route(self, area, context, scout_map=None):
+        """Pick the model for an area's later passes, from what the scout pass found.
+
+        The challenge and the final review always use the main model.
+        """
         if "routing" not in self.features or self.scout_model == self.deep_model:
             return self.deep_model, {"outcome": "routing_off"}
         summary = self.describe(area, context)
+        if isinstance(scout_map, dict):
+            found = [str(row.get("title"))[:100] for row in scout_map.get("candidates") or [] if isinstance(row, dict)]
+            summary += (" A first pass found: purpose: " + str(scout_map.get("purpose") or "")[:300]
+                + "; entry points: " + "; ".join(map(str, (scout_map.get("entry_points") or [])[:6]))[:400]
+                + "; open questions: " + "; ".join(map(str, (scout_map.get("gaps") or [])[:4]))[:400]
+                + ("; candidate flaws: " + "; ".join(found) if found else "; no candidate flaw yet") + ".")
         try:
             result = self.post("orchestrator/v1/chat/completions", {"model": "perplexity/auto", "max_tokens": 16,
                 "routing": {"default_model": self.scout_model,
