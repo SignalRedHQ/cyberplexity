@@ -41,7 +41,8 @@ class BudgetStop(Exception):
 AREA_FILES = 40
 REFERENCE_DRIFT = 6
 SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__"}
-EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".php", ".cs", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".proto", ".graphql"}
+EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".php", ".cs", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".proto", ".graphql",
+    ".sol", ".vy", ".move", ".cairo"}
 RISK_WORDS = ("auth", "access", "permission", "role", "wallet", "payment", "billing", "credit", "settle", "payout", "transfer", "admin", "proxy", "webhook", "upload", "file", "secret", "token")
 TOOLS = [
     {"type": "function", "name": "list_project_files", "description": "List real source paths under a directory prefix. Read-only.",

@@ -56,7 +56,8 @@ def offer_rejudgement(state, toolkit):
                 offered[case["id"]] = state.get("wave", 0)
                 toolkit.forget(case)
 LANGUAGES = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
-    ".go": "go", ".java": "java", ".rs": "rust", ".rb": "ruby", ".php": "php", ".cs": "csharp"}
+    ".go": "go", ".java": "java", ".rs": "rust", ".rb": "ruby", ".php": "php", ".cs": "csharp", ".sol": "solidity",
+    ".cairo": "cairo"}
 
 LENSES = (
     "authentication, authorization, tenant and object ownership boundaries",

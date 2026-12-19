@@ -269,6 +269,24 @@ class ToolkitTest(unittest.TestCase):
         self.assertIsNone(kit.recall("plan", ["other lens", ["python"]]))
         self.assertFalse(list(kit.cache_dir.glob("*.tmp")))
 
+    def test_active_specialist_pack_guides_waves_and_names_research_sites(self):
+        report = {"section_selection": {"sections": [
+            {"id": "ledger-review", "title": "Ledger review", "active": True, "guidance": "Trace every balance change.",
+             "research_sites": ["findings.example.com", "docs.example.org"]},
+            {"id": "other", "title": "Other", "active": False, "guidance": None, "research_sites": []}]}}
+        kit = self.toolkit({"search"}, report=report)
+        text = kit.instructions()
+        self.assertIn("Specialist guidance, Ledger review", text)
+        self.assertIn("Trace every balance change.", text)
+        self.assertIn("findings.example.com, docs.example.org", text)
+        self.assertNotIn("Other", text.split("Specialist guidance")[1])
+        kit.research(["share inflation first deposit"], [], by_agent=True)
+        kit.research(["share inflation first deposit"], ["chosen.example.net"], by_agent=True)
+        kit.research(["pinned package advisory"], [])
+        filters = [body.get("search_domain_filter") for path, _, body in kit.calls if path == "search"]
+        self.assertEqual(filters, [["findings.example.com", "docs.example.org"], ["chosen.example.net"], None])
+        self.assertEqual(self.toolkit({"search"}).instructions().count("Specialist guidance"), 0)
+
     def test_counter_evidence_finds_where_switch_meets_control(self):
         (self.root / "app/args.py").write_text("def check(cfg):\n    if cfg.fast_port is not None:\n        if cfg.access_key:\n"
             "            raise ValueError('--fast-port is incompatible with --access-key')\n")

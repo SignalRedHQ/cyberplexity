@@ -113,7 +113,7 @@ class RunTest(unittest.TestCase):
                 self.assertIsNone(view_runs.key_source()["source"])
         self.assertNotIn("key", json.dumps(view_runs.scanner_tools()).replace("SNYK_TOKEN", ""))
         self.assertEqual([tool["name"] for tool in view_runs.scanner_tools()],
-                         ["npm audit", "pnpm audit", "cargo audit", "Snyk", "CodeQL"])
+                         ["npm audit", "pnpm audit", "cargo audit", "Snyk", "Semgrep smart-contract rules", "CodeQL"])
 
     def test_every_cli_flag_has_a_control(self):
         cli = (view_runs.ROOT / "src/cli.rs").read_text()

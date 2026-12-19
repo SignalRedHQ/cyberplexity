@@ -14,7 +14,18 @@ pub struct Definition {
     pub description: String,
     pub kind: String,
     pub signal_terms: Vec<String>,
+    /// Sites where this field publishes findings and documentation, offered to audit-wave research.
+    pub research_sites: Vec<String>,
     pub skill: String,
+}
+
+/// The skill's instructions without its front matter, bounded for use in an audit-wave prompt.
+fn guidance(skill: &str) -> String {
+    let body = skill
+        .strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+        .map_or(skill, |(_, body)| body);
+    body.trim().chars().take(7000).collect()
 }
 
 pub fn load() -> Result<Vec<Definition>, String> {
@@ -67,6 +78,28 @@ fn load_from(root: &Path) -> Result<Vec<Definition>, String> {
                     .ok_or("Invalid specialist signal term")
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let research_sites = match &manifest["research_sites"] {
+            Value::Null => vec![],
+            Value::Array(items) if items.len() <= 20 => items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .filter(|site| {
+                            site.len() <= 120
+                                && site.contains('.')
+                                && !site.starts_with(['.', '-'])
+                                && site.bytes().all(|b| {
+                                    b.is_ascii_lowercase()
+                                        || b.is_ascii_digit()
+                                        || matches!(b, b'.' | b'-')
+                                })
+                        })
+                        .map(str::to_owned)
+                        .ok_or("Invalid specialist research site")
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err("Invalid specialist research sites".into()),
+        };
         let skill = fs::read_to_string(dir.join("SKILL.md")).map_err(|e| e.to_string())?;
         if skill.len() > 16 * 1024 {
             return Err("Specialist skill exceeds 16 KB".into());
@@ -77,6 +110,7 @@ fn load_from(root: &Path) -> Result<Vec<Definition>, String> {
             description: field("description")?,
             kind,
             signal_terms: terms,
+            research_sites,
             skill,
         });
     }
@@ -272,8 +306,15 @@ pub fn select(
             else if forced.contains(definition.id.as_str()) {(true,"forced")}
             else if agent_active {(true,"agent_selected")}
             else {(false,"not_selected")};
+        // An active pack carries its guidance and sources into the source-audit waves.
+        let carried = if active && definition.kind == "agent_source_signals" {
+            json!(guidance(&definition.skill))
+        } else {
+            Value::Null
+        };
         json!({"id":definition.id,"title":definition.title,"description":definition.description,
-            "kind":definition.kind,
+            "kind":definition.kind,"guidance":carried,
+            "research_sites":if active {json!(definition.research_sites)} else {json!([])},
             "active":active,"activation":activation,
             "reason":if activation == "forced" {"Forced by CLI input"} else if activation == "skipped" {"Skipped by CLI option"}
                 else if decision.is_some_and(|row|row["activate"] == true) && !agent_active {
@@ -388,6 +429,17 @@ mod tests {
         assert!(definitions
             .iter()
             .any(|definition| definition.id == "aws-configuration-audit"));
+        let web3 = definitions
+            .iter()
+            .find(|definition| definition.id == "web3-security")
+            .unwrap();
+        assert!(web3
+            .research_sites
+            .iter()
+            .any(|site| site == "docs.soliditylang.org"));
+        let carried = guidance(&web3.skill);
+        assert!(carried.starts_with("# Web3"));
+        assert!(!carried.contains("description:"));
     }
 
     #[test]
@@ -432,7 +484,7 @@ mod tests {
         fs::create_dir(&temp).unwrap();
         fs::create_dir(&pack).unwrap();
         fs::write(pack.join("section.json"),
-            r#"{"id":"example-review","title":"Example review","description":"Example boundary","kind":"agent_source_signals","signal_terms":["example_api("]}"#).unwrap();
+            r#"{"id":"example-review","title":"Example review","description":"Example boundary","kind":"agent_source_signals","signal_terms":["example_api("],"research_sites":["advisories.example.com"]}"#).unwrap();
         fs::write(
             pack.join("SKILL.md"),
             "Review the observed example boundary.",
@@ -442,6 +494,11 @@ mod tests {
         assert_eq!(definitions.len(), 1);
         assert_eq!(definitions[0].id, "example-review");
         assert_eq!(definitions[0].signal_terms, ["example_api("]);
+        assert_eq!(definitions[0].research_sites, ["advisories.example.com"]);
+        // A site is a bare host name: a URL or a path is refused.
+        fs::write(pack.join("section.json"),
+            r#"{"id":"example-review","title":"Example review","description":"Example boundary","kind":"agent_source_signals","signal_terms":["example_api("],"research_sites":["https://advisories.example.com/x"]}"#).unwrap();
+        assert!(load_from(&temp).is_err());
         fs::remove_dir_all(temp).unwrap();
     }
 }

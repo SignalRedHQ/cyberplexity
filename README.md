@@ -117,7 +117,7 @@ The script starts a Computer session in Perplexity Cloud, which clones this harn
 Every other harness option passes through unchanged, written as `--flag=value`; `target/release/cyberplexity --help` lists them. Options that name a file on your computer (imported scanner reports, a saved plan) apply to local runs.
 
 - A local folder is read as it is, including untracked and ignored files. Use `--clean-copy` if the working copy holds notes or secrets.
-- The scanner step runs npm, pnpm and cargo audits, Snyk with `SNYK_TOKEN`, and CodeQL once you confirm use rights. Anything it cannot run is recorded as a gap, never as a clean scan.
+- The scanner step runs npm, pnpm and cargo audits, Semgrep's smart-contract rules where there is on-chain code, Snyk with `SNYK_TOKEN`, and CodeQL once you confirm use rights. Anything it cannot run is recorded as a gap, never as a clean scan.
 - To research comparable public products, add `--project-description="<public project role>"`. That text is sent to Perplexity.
 
 ### Ways to start it
@@ -165,7 +165,9 @@ The all-tools figures are four runs of nearly the same code; the plain-loop figu
 
 ## Review roles and skills
 
-The [review skill](.agents/skills/cyberplexity-review/SKILL.md) tells the Perplexity CLI how to run a review, and the [Computer skill](skills/cyberplexity-computer/SKILL.md) tells a Computer session to run the whole harness in its sandbox. The [remote test runner](skills/cyberplexity-remote-test/SKILL.md) handles SAST and SCA execution and receipts. The dedicated [threat-modeling skill](skills/threat-modeling/SKILL.md) guides actor, asset, role, boundary, flow, and invariant analysis. [Cryptography](skills/cryptography-review/SKILL.md), [game economics](skills/game-economics/SKILL.md), and [AWS configuration](skills/aws-configuration-audit/SKILL.md) are specialist packs selected from evidence or forced with `--section ID`. Use `--skip-section ID` to suppress one. All sections feed the same report and dashboard.
+The [review skill](.agents/skills/cyberplexity-review/SKILL.md) tells the Perplexity CLI how to run a review, and the [Computer skill](skills/cyberplexity-computer/SKILL.md) tells a Computer session to run the whole harness in its sandbox. The [remote test runner](skills/cyberplexity-remote-test/SKILL.md) handles SAST and SCA execution and receipts. The dedicated [threat-modeling skill](skills/threat-modeling/SKILL.md) guides actor, asset, role, boundary, flow, and invariant analysis. [Cryptography](skills/cryptography-review/SKILL.md), [game economics](skills/game-economics/SKILL.md), [AWS configuration](skills/aws-configuration-audit/SKILL.md) and [web3 and smart contracts](skills/web3-security/SKILL.md) are specialist packs selected from evidence or forced with `--section ID`. Use `--skip-section ID` to suppress one. All sections feed the same report and dashboard.
+
+An active pack also steers the source audit: its guidance joins every wave's instructions, and the sites its manifest lists under `research_sites` are searched when the Agent researches without naming a site. The web3 pack covers Solidity, Vyper, Cairo, Move and on-chain Rust (Solana, CosmWasm). It points research at published audit findings ([Solodit](https://solodit.cyfrin.io), the Immunefi, Sherlock and Spearbit report repositories on GitHub) and at the Solidity and Solana documentation, RareSkills and Cyfrin Updraft. For such a project the scanner step also runs the [Decurity smart-contract Semgrep rules](https://github.com/Decurity/semgrep-smart-contracts), fetched into `.cache/tools/` on first use; set `CYBERPLEXITY_SMART_CONTRACT_RULES` to a local copy to avoid the fetch.
 
 ## Optional live validation
 

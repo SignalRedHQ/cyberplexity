@@ -63,7 +63,9 @@ SEARCH_USD = 0.005
 SCOUT_MODEL = "anthropic/claude-haiku-5-5"
 CHUNK_LINES, CHUNK_STEP, CHUNK_CHARS, MAX_CHUNKS = 60, 45, 2400, 40000
 CONTEXT_USD_PER_URL = 0.001
-SEMGREP_LANGUAGES = ("python", "javascript", "typescript", "go", "java", "rust", "ruby", "php", "csharp")
+SPECIALIST_CHARS = 7000
+SEMGREP_LANGUAGES = ("python", "javascript", "typescript", "go", "java", "rust", "ruby", "php", "csharp", "solidity",
+    "cairo")
 # USD per million input and output tokens, for endpoints that report tokens but no cost.
 PRICES = {"anthropic/claude-haiku-5-5": (0.10, 0.50), "anthropic/claude-sonnet-5-5": (2.0, 10.0),
     "anthropic/claude-opus-5-5": (4.0, 20.0), "openai/gpt-6-luna": (0.10, 0.50), "google/gemini-3.7-flash": (0.75, 3.75),
@@ -107,6 +109,8 @@ RULES = ("You are performing a real source security audit, not a generic vulnera
     "Do not claim runtime exploitability. If you cannot establish a path, record it in gaps. "
     "When the code path itself has no check and the only doubt is a control that would live outside the code you can read "
     "(a database constraint, a proxy rule, deployment configuration), record the candidate and name that control under preconditions. "
+    "The wave's lens says where to look first, not what may be reported: a concrete flaw in code you have read is a "
+    "candidate even when it belongs to another lens. Never leave one you could trace as a gap for a later wave. "
     "Stay in your area: read outside code only to check the guards, callers and helpers your area's code depends on. "
     "A flaw whose root cause is in another area belongs to that area's review, and anything listed as already recorded must "
     "not be reported again; spend your candidates on what is specific to this area. "
@@ -797,13 +801,15 @@ class Toolkit:
         return existing[-40:][best - 1].get("id") if score >= DUPLICATE_ABOVE else None
 
     # ---- search, context and research ------------------------------------
-    def research(self, queries, sites, results=12, pages=5):
+    def research(self, queries, sites, results=12, pages=5, by_agent=False):
         """Batched Search, then Context fetches and scores the best pages."""
         queries = [" ".join(str(q).split())[:300] for q in queries if str(q).strip()][:5]
         sites = [str(site).strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
                  for site in sites if str(site).strip()][:20]
         if not queries or any(" " in site or "." not in site or len(site) > 120 for site in sites):
             return {"error": "give one to five queries and bare site names such as nvd.nist.gov"}
+        if not sites and by_agent:
+            sites = self.specialist_sites()  # an active specialist pack names where its field publishes findings
         key = json.dumps([queries, sites])
         with self.lock:
             cached = self.searches.get(key)
@@ -1290,7 +1296,34 @@ class Toolkit:
     def instructions(self):
         """Stable system text: the audit rules and the project's documented security model."""
         model = self.derive_security_model()
-        return RULES + ("\nDocumented security model of this project, from its own documentation:\n" + model if model else "")
+        return (RULES + self.specialist_guidance()
+            + ("\nDocumented security model of this project, from its own documentation:\n" + model if model else ""))
+
+    def specialists(self):
+        """Specialist packs the baseline review activated for this project, with their guidance and sources."""
+        rows = (self.report.get("section_selection") or {}).get("sections") or []
+        return [row for row in rows if isinstance(row, dict) and row.get("active") and row.get("guidance")]
+
+    def specialist_sites(self):
+        sites = []
+        for row in self.specialists():
+            for site in row.get("research_sites") or []:
+                if isinstance(site, str) and site not in sites:
+                    sites.append(site)
+        return sites[:20]
+
+    def specialist_guidance(self):
+        """Stable prompt text: what each active specialist pack says to look for, and where to research."""
+        parts = []
+        for row in self.specialists():
+            parts.append(f"\nSpecialist guidance, {str(row.get('title') or row.get('id'))[:80]} (apply it where this area's "
+                "code is of that kind; the output format and evidence rules above still govern):\n"
+                + str(row["guidance"])[:SPECIALIST_CHARS])
+        sites = self.specialist_sites()
+        if sites and "search" in self.features:
+            parts.append("\nSites this project's specialist reviews prefer for research_public_sources: " + ", ".join(sites)
+                + ". They are used when you name no site.")
+        return "".join(parts)
 
     def call(self, name, args, inspector=None):
         """Run one Agent tool call. None means the tool is not ours."""
@@ -1317,7 +1350,7 @@ class Toolkit:
                     found["matches"] = [{k: m[k] for k in ("path", "line", "snippet")} for m in found["matches"][:25]]
                 return found
             if name == "research_public_sources" and "search" in self.features:
-                return self.research(args.get("queries") or [], args.get("sites") or [])
+                return self.research(args.get("queries") or [], args.get("sites") or [], by_agent=True)
         except (RuntimeError, ValueError) as exc:
             return {"error": str(exc)}
         return None

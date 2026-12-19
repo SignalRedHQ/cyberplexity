@@ -62,6 +62,9 @@ pub fn detect(path: &Path, extra: &[String]) -> Option<&'static str> {
         "ml" | "mli" => "OCaml",
         "tf" | "hcl" => "HCL",
         "sol" => "Solidity",
+        "vy" => "Vyper",
+        "move" => "Move",
+        "cairo" => "Cairo",
         "cmake" => "CMake",
         ext if extra
             .iter()

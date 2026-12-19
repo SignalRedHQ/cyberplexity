@@ -58,6 +58,18 @@ const DOCUMENTATION: &[(&str, &[&str])] = &[
     ("Elixir", &["hexdocs.pm"]),
     ("Scala", &["docs.scala-lang.org"]),
     ("Dockerfile", &["docs.docker.com"]),
+    (
+        "Solidity",
+        &[
+            "docs.soliditylang.org",
+            "solodit.cyfrin.io",
+            "rareskills.io",
+            "updraft.cyfrin.io",
+        ],
+    ),
+    ("Vyper", &["docs.vyperlang.org", "solodit.cyfrin.io"]),
+    ("Solana", &["solana.com", "solodit.cyfrin.io"]),
+    ("Anchor", &["solana.com", "www.anchor-lang.com"]),
 ];
 
 fn named_source_domains(query: &str) -> Vec<&'static str> {

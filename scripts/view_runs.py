@@ -179,6 +179,9 @@ def scanner_tools():
         row("cargo audit", cargo_audit or which("cargo"),
             "" if cargo_audit else "built on first use" if which("cargo") else "cargo not found"),
         row("Snyk", snyk, "" if snyk else "SNYK_TOKEN not set" if which("snyk") else "Snyk CLI not found"),
+        row("Semgrep smart-contract rules", which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep"),
+            "for Solidity, Cairo and on-chain Rust; rules fetched on first use"
+            if which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep") else "Semgrep not found"),
         row("CodeQL", which("codeql") or linux,
             "needs your confirmation" if which("codeql")
             else "downloaded on first use; needs your confirmation" if linux else "CodeQL CLI not found"),
