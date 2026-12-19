@@ -100,6 +100,8 @@ class AuditEvidenceTests(unittest.TestCase):
         self.assertEqual((answer["purpose"], answer["gaps"], answer["candidates"], answer["guards"]), ("", [], [{"title": "a"}], []))
         with self.assertRaises(ValueError):
             deep_audit.clean_area_answer(["not", "an", "object"])
+        with self.assertRaises(ValueError):
+            deep_audit.clean_area_answer({"purpose": " ", "gaps": None})
         with tempfile.TemporaryDirectory() as temp:
             inspector = deep_audit.Inspector(Path(temp), [], 4)
             self.assertIn("paths", inspector.call("list_project_files", None))

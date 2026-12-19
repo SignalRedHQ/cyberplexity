@@ -194,6 +194,17 @@ class CampaignTests(unittest.TestCase):
         chosen = [area["prefix"] for area in audit_campaign.schedule(areas, history, 2, 1)]
         self.assertEqual(sorted(chosen), ["pkg/b", "pkg/c"])
 
+    def test_ranked_areas_are_not_revisited_while_unseen_ones_remain(self):
+        areas = [{"prefix": f"pkg/m{n}", "priority_score": 100 - n, "decision_score": 3.0} for n in range(6)]
+        history = [{"prefix": f"pkg/m{n}", "gaps": ["open"]} for n in range(4)]
+        for wave in (2, 3, 4):
+            chosen = [area["prefix"] for area in audit_campaign.schedule(areas, history, 4, wave, "review the service", 0)]
+            self.assertEqual(chosen[:2], ["pkg/m4", "pkg/m5"])  # both unseen areas first
+            self.assertEqual(len(chosen), 4)                    # revisits only fill what is left
+        unranked = [{"prefix": f"pkg/m{n}", "priority_score": 100 - n} for n in range(6)]
+        legacy = [area["prefix"] for area in audit_campaign.schedule(unranked, history, 4, 3)]
+        self.assertEqual(len([prefix for prefix in legacy if prefix in ("pkg/m4", "pkg/m5")]), 2)
+
     def test_second_wave_of_ranked_areas_still_opens_unseen_ones(self):
         areas = [{"prefix": f"pkg/m{n}", "priority_score": 100 - n, "decision_score": 3.0} for n in range(8)]
         history = [{"prefix": f"pkg/m{n}", "gaps": ["open"]} for n in range(4)]

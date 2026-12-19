@@ -84,9 +84,9 @@ FORGE_INTERVAL = 6.5  # seconds between anonymous tracker searches
 RESEARCH_LIMIT = 300  # distinct public research requests in one campaign
 SCREEN_BELOW = 0.03
 DUPLICATE_ABOVE = 0.93
-DEEP_ROUTE = ("The area enforces a security boundary or handles something of value: identity, permissions, isolation "
-    "between parties, valuable assets or secrets; or it builds commands, queries, file paths or outbound requests "
-    "from caller input; or it already has scanner or threat-model leads.")
+DEEP_ROUTE = ("A first pass over this source area left work worth a second pass: it found candidate flaws or open "
+    "questions about a security boundary, identity, permissions, isolation between parties, valuable assets or secrets, "
+    "or about commands, queries, file paths or outbound requests built from caller input.")
 RULES = ("You are performing a real source security audit, not a generic vulnerability brainstorm. "
     "Read production implementation before answering. Start with at least three new source files when possible. "
     "Map purpose, actors, protected assets, external inputs, state changes, trust boundaries and guards in this area. "
@@ -150,7 +150,7 @@ TOOL_SCHEMAS = {
     "docs": _tool("find_project_docs", "Semantic search over the project's own documentation (README, SECURITY, docs). "
         "Ask what the documentation says about a behavior, trust assumption or deployment requirement. Returns passages "
         "with their file paths.", {"question": STRING}),
-    "decisions": _tool("locate_in_file", "Find where in one file something happens, for example 'where the caller's "
+    "locate": _tool("locate_in_file", "Find where in one file something happens, for example 'where the caller's "
         "permission is checked'. Returns the best matching line ranges as numbered source, quotable as read. Use it "
         "instead of reading a long file from the top.", {"path": STRING, "what": STRING}),
     "search": _tool("research_public_sources", "Research public sources. Give one to five focused queries and the sites "
@@ -1183,7 +1183,10 @@ class Toolkit:
 
     # ---- agent tools -----------------------------------------------------
     def tool_schemas(self):
-        return [TOOL_SCHEMAS[name] for name in ("embeddings", "decisions", "docs", "semgrep", "search") if name in self.features]
+        offered = [name for name in ("embeddings", "docs", "semgrep", "search") if name in self.features]
+        if "embeddings" in self.features:
+            offered.insert(1, "locate")
+        return [TOOL_SCHEMAS[name] for name in offered]
 
     def instructions(self):
         """Stable system text: the audit rules and the project's documented security model."""
@@ -1204,7 +1207,7 @@ class Toolkit:
                 shown = [dict(hit, code=self.code(hit, inspector)) for hit in fresh[:3]]
                 return {"matches": shown, "more_ranges": fresh[3:],
                     "already_read": [hit for hit in hits if hit not in fresh]}
-            if name == "locate_in_file" and "decisions" in self.features:
+            if name == "locate_in_file" and "embeddings" in self.features:
                 return self.locate(str(args.get("path") or ""), str(args.get("what") or ""), inspector)
             if name == "find_project_docs" and "docs" in self.features:
                 return {"passages": self.doc_passages(args.get("question") or "")}
@@ -1222,46 +1225,18 @@ class Toolkit:
 
     # ---- decisions -------------------------------------------------------
     def locate(self, path, what, inspector=None):
-        """Line ranges in one file that match WHAT, found by the decision model instead of an Agent read."""
+        """The windows of one file that best match WHAT, as numbered source.
+
+        Measured on two large campaigns, the decision model's span search returned nothing for
+        four of five questions about code, so this uses the embedded windows of that file directly.
+        """
         if path not in self.path_set or not 3 <= len(what) <= 300:
             return {"error": "unknown path or empty question"}
-        try:
-            text = (self.root / path).read_text(encoding="utf-8", errors="replace")[:400_000]
-        except OSError:
-            return {"error": "unreadable file"}
-        result = self.post("v1/decisions", {"model": DECIDER, "state": text,
-            "questions": {"where": {"type": "locate", "instructions": "The source code lines for: " + what}}}, "decisions:locate",
-            lambda usage: (usage.get("input_tokens") or usage.get("total_tokens") or 0) * DECIDER_USD_PER_TOKEN)
-        spans = ((result.get("answers") or {}).get("where") or {}).get("spans") or []
-        starts, total = [0], 0
-        for line in text.splitlines(keepends=True):
-            total += len(line)
-            starts.append(total)
-        def line_of(offset):
-            low, high = 0, len(starts) - 1
-            while low < high:
-                middle = (low + high + 1) // 2
-                low, high = (middle, high) if starts[middle] <= offset else (low, middle - 1)
-            return low + 1
         ranges = []
-        spans = [span for span in spans if isinstance(span, dict) and isinstance(span.get("start"), int)
-            and isinstance(span.get("end"), int)] if isinstance(spans, list) else []
-        def strength(span):
-            return span["score"] if isinstance(span.get("score"), (int, float)) else 0.0
-        for span in sorted(spans, key=strength, reverse=True)[:3]:
-            hit = {"path": path, "first_line": max(1, line_of(span["start"]) - 4), "last_line": line_of(max(span["start"], span["end"] - 1)) + 4}
-            if any(hit["first_line"] <= other["last_line"] and other["first_line"] <= hit["last_line"] for other in ranges):
-                continue
-            hit["score"] = round(strength(span), 3)
-            hit["code"] = self.code(hit, inspector, 40)
-            ranges.append(hit)
-        if not ranges and "embeddings" in self.features:
-            # The decision model found no exact span: fall back to the file's closest embedded windows.
-            for hit in self.similar(what, prefix=path, limit=2, stage="embeddings:locate"):
-                if hit["path"] == path:
-                    ranges.append(dict(hit, code=self.code(hit, inspector, 40)))
-        return {"matches": ranges, "total_lines": len(starts) - 1}
-
+        for hit in self.similar(what, prefix=path, limit=2, stage="embeddings:locate"):
+            if hit["path"] == path:
+                ranges.append(dict(hit, code=self.code(hit, inspector, 40)))
+        return {"matches": ranges} if ranges else {"matches": [], "note": "No indexed window of this file matched; read it with read_project_code."}
 
     def decide(self, state, questions, stage):
         """One Decisions request. Returns a getter for numeric answer fields, or None when unavailable."""
@@ -1360,12 +1335,13 @@ class Toolkit:
 
 
     def route(self, area, context, scout_map=None):
-        """Pick the model for an area's later passes, from what the scout pass found.
+        """Decide, from what the scout pass found, whether the area deserves another discovery pass.
 
-        The challenge and the final review always use the main model.
+        The Orchestrator's router makes the call: the request names a route for areas that need a
+        deeper look, and falling to the default means the first pass was enough. Returns (again, record).
         """
-        if "routing" not in self.features or self.scout_model == self.deep_model:
-            return self.deep_model, {"outcome": "routing_off"}
+        if "routing" not in self.features:
+            return True, {"outcome": "routing_off"}
         summary = self.describe(area, context)
         if isinstance(scout_map, dict):
             found = [str(row.get("title"))[:100] for row in scout_map.get("candidates") or [] if isinstance(row, dict)]
@@ -1376,15 +1352,14 @@ class Toolkit:
         try:
             result = self.post("orchestrator/v1/chat/completions", {"model": "perplexity/auto", "max_tokens": 16,
                 "routing": {"default_model": self.scout_model,
-                    "routes": [{"name": "deep_trace", "description": DEEP_ROUTE, "model": self.deep_model}]},
+                    "routes": [{"name": "deep_trace", "description": DEEP_ROUTE, "model": self.scout_model}]},
                 "messages": [{"role": "user", "content": "Security review of one source area. Reply with one word.\n" + summary}]},
                 "orchestrator:route")
         except RuntimeError as exc:
             self.disable("routing", exc)
-            return self.deep_model, {"outcome": "routing_failed"}
-        deep = result.get("_route") == "deep_trace" or str(result.get("model")) == self.deep_model
-        return (self.deep_model if deep else self.scout_model), {"outcome": "routed",
-            "route": "deep_trace" if deep else "scout"}
+            return True, {"outcome": "routing_failed"}
+        deep = result.get("_route") == "deep_trace"
+        return deep, {"outcome": "routed", "route": "another_pass" if deep else "one_pass_enough"}
 
 
 def attack_chains(toolkit, supported):
