@@ -22,6 +22,8 @@ import time
 import audit_context
 import deep_audit
 
+UNANSWERED = ("failed", "stopped_by_budget")
+MIN_AREA_REQUESTS = 4  # fewer cannot finish one tool loop and its challenge
 SKIP_AREA_BELOW = 1.0
 # Candidates that received a verdict. Only these make a rediscovery a duplicate; one that was
 # never judged (failed challenge, weak quotes) must be challenged when it is found again.
@@ -118,6 +120,7 @@ def schedule(areas, history, count, wave, brief="", lens_index=None, focus_prefi
             for focus in focus_prefix))
     if focus_prefix:
         areas = [area for area in areas if focused(area)]
+    history = [row for row in history if row.get("state") not in UNANSWERED]  # an area that never answered is still unseen
     visits = Counter(row["prefix"] for row in history)
     unseen = [area for area in areas if not visits[area["prefix"]]]
     unseen.sort(key=lambda area: (-focused(area),
@@ -215,7 +218,9 @@ def merge_area(state, finished, lens):
         record["lens"] = lens
         state["areas"].append(record)
     for key in ("source_supported_candidates", "unresolved_hypotheses", "rejected_candidates"):
-        merge_unique(state[key], result[key])
+        for case in result[key]:
+            # A later verdict replaces an earlier inconclusive one; an ID never sits in two families.
+            record_candidate_review(state, case, key)
     state["api_events"].extend(result["api_events"])
     state["errors"].extend(result["errors"])
     if not state["status"].startswith("paused_"):
@@ -292,7 +297,7 @@ def render_report(base, state):
     no_gaps = {area["prefix"] for area in state["areas"] if area.get("state") == "read_target_met_no_recorded_gaps"}
     attempted = {area["prefix"] for area in state["areas"]}
     touched = {area["prefix"] for area in state["areas"]
-        if area.get("state") not in ("failed", "not_started")}
+        if area.get("state") not in ("failed", "not_started", "stopped_by_budget")}
     coverage = {"areas_discovered": len(state["area_catalog"]), "areas_attempted": len(attempted),
         "areas_touched": len(touched),
         "areas_reaching_read_target": len(reached), "areas_without_recorded_gaps": len(no_gaps),
@@ -437,7 +442,16 @@ def run(args):
         print(f"Wave {state['wave']}: {len(chosen)} areas; lens: {lens}", file=sys.stderr, flush=True)
         workers = max(1, min(getattr(args, "parallel_areas", 1), len(chosen) or 1))
         # Split what is left of the request budget across this wave's areas before any of them starts.
-        share = max(1, (args.max_requests - requests_used()) // max(1, len(chosen))) if args.max_requests else 0
+        share = 0
+        if args.max_requests:
+            left = args.max_requests - requests_used()
+            if left < MIN_AREA_REQUESTS:
+                # Preparation (index, ranking, leads) counts toward the budget and has used it up.
+                state["wave"] -= 1
+                state["status"] = "paused_request_budget"
+                break
+            chosen = chosen[:max(1, left // MIN_AREA_REQUESTS)]
+            share = left // len(chosen)
         def review(position, area):
             """Audit one area. Runs in a worker thread and touches no shared campaign state."""
             remaining_requests = share
@@ -485,6 +499,12 @@ def run(args):
                 absorb_tool_events()
                 atomic_json(args.state, state)
                 atomic_json(args.output, render_report(base, state))
+        if not state["status"].startswith("paused_"):
+            # An area stopping on its own slice does not pause the campaign; running out of the campaign's budget does.
+            if time.monotonic() >= deadline:
+                state["status"] = "paused_time_budget"
+            elif args.max_requests and requests_used() >= args.max_requests:
+                state["status"] = "paused_request_budget"
         if state["status"].startswith("paused_"):
             break
         after_reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}

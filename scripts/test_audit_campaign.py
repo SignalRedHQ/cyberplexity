@@ -171,6 +171,29 @@ class CampaignTests(unittest.TestCase):
             (root / "one.go").write_text("package two\n")
             self.assertNotEqual(first, audit_campaign.source_digest(root, ["one.go"]))
 
+    def test_merged_area_keeps_one_family_per_candidate_and_unanswered_areas_stay_unseen(self):
+        state = {"wave": 2, "status": "in_progress", "areas": [], "api_events": [], "errors": [],
+            "source_supported_candidates": [], "rejected_candidates": [],
+            "unresolved_hypotheses": [{"id": "P-1", "state": "challenge_failed"}]}
+        class Done:
+            def result(self):
+                return {"areas": [{"prefix": "pkg/a", "state": "sampled_with_gaps"}], "api_events": [{"stage": "audit:pkg/a"}],
+                    "errors": [], "unresolved_hypotheses": [], "rejected_candidates": [],
+                    "source_supported_candidates": [{"id": "P-1", "state": "source_supported_candidate"}]}
+        self.assertTrue(audit_campaign.merge_area(state, (Done(), {"prefix": "pkg/a"}), "lens"))
+        self.assertEqual([case["id"] for case in state["source_supported_candidates"]], ["P-1"])
+        self.assertEqual(state["unresolved_hypotheses"], [])
+        class Broken:
+            def result(self):
+                raise TypeError("model sent null")
+        self.assertTrue(audit_campaign.merge_area(state, (Broken(), {"prefix": "pkg/b"}), "lens"))
+        self.assertEqual(state["areas"][-1]["state"], "failed")
+        areas = [{"prefix": f"pkg/{name}", "priority_score": 1.0} for name in "abc"]
+        history = state["areas"] + [{"prefix": "pkg/c", "state": "stopped_by_budget"}]
+        # The failed and budget-stopped areas never answered, so they are scheduled as unseen, not as revisits.
+        chosen = [area["prefix"] for area in audit_campaign.schedule(areas, history, 2, 1)]
+        self.assertEqual(sorted(chosen), ["pkg/b", "pkg/c"])
+
     def test_second_wave_of_ranked_areas_still_opens_unseen_ones(self):
         areas = [{"prefix": f"pkg/m{n}", "priority_score": 100 - n, "decision_score": 3.0} for n in range(8)]
         history = [{"prefix": f"pkg/m{n}", "gaps": ["open"]} for n in range(4)]
