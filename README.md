@@ -35,9 +35,13 @@ Cyberplexity gives Breachloom a deeper white box starting point: architecture, r
 
 ## Dashboard tour
 
-[**Workflow**](assets/workflow.png) · [Risk register](assets/risk-register.png) · [Language coverage](assets/language-coverage.png) · [API usage](assets/api-usage.png)
+[**Workflow**](assets/workflow.png) · [Live progress](assets/live-progress.png) · [Risk register](assets/risk-register.png) · [Language coverage](assets/language-coverage.png) · [API usage](assets/api-usage.png)
 
 [![Workflow overview showing source coverage and calls to each Perplexity tool](assets/workflow.png)](assets/workflow.png)
+
+**Live progress** · Track the current wave, elapsed time, last active tool, and reported spend while the review runs.
+
+[![Intermediate report showing wave progress, a checkpoint, and API calls still awaiting pricing](assets/live-progress.png)](assets/live-progress.png)
 
 **Risk register** · Scan findings by severity and check which ones still need validation.
 
