@@ -140,6 +140,54 @@ def pnpm_audit_command(root, node_version):
     return pnpm + ["audit", "--json"]
 
 
+def parse_audit_output(receipt, dest):
+    """Mark a npm/pnpm audit receipt valid only when it holds an advisory map."""
+    if receipt.get("state") not in ("completed", "nonzero_exit"):
+        return
+    try:
+        parsed = json.loads(dest.read_text(encoding="utf-8"))
+        if not isinstance(parsed, dict) or not any(
+                isinstance(parsed.get(key), dict) for key in ("vulnerabilities", "advisories")):
+            raise ValueError("audit output has no vulnerabilities or advisories map")
+    except (OSError, ValueError):
+        receipt["json_valid"] = False
+        return
+    receipt["json_valid"] = True
+    advisories = parsed.get("advisories")
+    vulnerabilities = parsed.get("vulnerabilities")
+    if isinstance(advisories, dict) and advisories:
+        receipt["reported_entries_count"] = len(advisories)
+        receipt["reported_entries_kind"] = "advisories"
+    elif isinstance(vulnerabilities, dict):
+        receipt["reported_entries_count"] = len(vulnerabilities)
+        receipt["reported_entries_kind"] = "affected packages"
+    else:
+        receipt["reported_entries_count"] = len(advisories)
+        receipt["reported_entries_kind"] = "advisories"
+
+
+def audit_failure_reason(receipt):
+    size = receipt.get("output_bytes")
+    lines = [line.strip() for line in (receipt.get("stderr_tail") or "").splitlines() if line.strip()]
+    hint = next((line for line in lines if "Error" in line or "ERR" in line), lines[-1] if lines else "")
+    kind = "no JSON output" if not size else "output is not an audit report"
+    return (kind + (": " + hint[:300] if hint else ""))[:500]
+
+
+def pnpm_pin_fallback(root, command):
+    """npm exec route for a pinned pnpm when the first command was Corepack."""
+    if command[:2] != ["corepack", "pnpm"] or not shutil.which("npm"):
+        return None
+    try:
+        package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        pin = re.fullmatch(r"pnpm@([0-9]+\.[0-9]+\.[0-9]+)(?:\+.*)?", package.get("packageManager", ""))
+    except (OSError, ValueError, AttributeError):
+        pin = None
+    if not pin:
+        return None
+    return ["npm", "exec", "--yes", "--package=pnpm@" + pin.group(1), "--", "pnpm", "audit", "--json"]
+
+
 def audit_reports(target, out, max_per_manager=6):
     if max_per_manager < 0:
         raise ValueError("max lockfiles per manager must be nonnegative")
@@ -155,28 +203,23 @@ def audit_reports(target, out, max_per_manager=6):
             selected_command = pnpm_audit_command(root, node_version) if name == "pnpm" else command
             dest = out / f"{name}-audit-{index}.json"
             receipt = run(selected_command, root, 180, dest)
+            parse_audit_output(receipt, dest)
+            fallback = pnpm_pin_fallback(root, selected_command) if name == "pnpm" else None
+            if fallback and receipt.get("json_valid") is False and receipt["state"] in (
+                    "completed", "nonzero_exit", "missing_tool"):
+                # Corepack releases before pnpm 12 cannot start a pnpm 12 pin;
+                # npm exec fetches the pinned release without Corepack.
+                first = {key: receipt.get(key) for key in ("command", "state", "exit_code")}
+                first["stderr_tail"] = (receipt.get("stderr_tail") or "")[-600:]
+                receipt = run(fallback, root, 240, dest)
+                parse_audit_output(receipt, dest)
+                receipt["first_attempt"] = first
             receipt["tool"] = name + " audit"
             receipt["lockfile"] = str((root / lock).relative_to(target))
-            if receipt["state"] in ("completed", "nonzero_exit"):
-                try:
-                    parsed = json.loads(dest.read_text(encoding="utf-8"))
-                    if not isinstance(parsed, dict) or not any(
-                            isinstance(parsed.get(key), dict) for key in ("vulnerabilities", "advisories")):
-                        raise ValueError("audit output has no vulnerabilities or advisories map")
-                    receipt["json_valid"] = True
-                    advisories = parsed.get("advisories")
-                    vulnerabilities = parsed.get("vulnerabilities")
-                    if isinstance(advisories, dict) and advisories:
-                        receipt["reported_entries_count"] = len(advisories)
-                        receipt["reported_entries_kind"] = "advisories"
-                    elif isinstance(vulnerabilities, dict):
-                        receipt["reported_entries_count"] = len(vulnerabilities)
-                        receipt["reported_entries_kind"] = "affected packages"
-                    else:
-                        receipt["reported_entries_count"] = len(advisories)
-                        receipt["reported_entries_kind"] = "advisories"
-                except (OSError, ValueError):
-                    receipt["json_valid"] = False
+            if receipt["state"] in ("completed", "nonzero_exit") and receipt.get("json_valid") is False:
+                # A nonzero exit with advisories is normal; one with no usable JSON is a crash.
+                receipt["state"] = "failed"
+                receipt["reason"] = audit_failure_reason(receipt)
             reports.append(receipt)
         for root in discovered[len(roots):]:
             reports.append({"tool": name + " audit",

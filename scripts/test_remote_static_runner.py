@@ -88,6 +88,57 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(reports[0]["lockfile"], "pnpm-lock.yaml")
             self.assertTrue(reports[0]["json_valid"])
 
+    def test_pnpm_12_pin_falls_back_to_npm_exec_when_corepack_crashes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "repo"
+            target.mkdir()
+            (target / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+            (target / "package.json").write_text('{"packageManager":"pnpm@12.23.0"}')
+            def execute(command, cwd, seconds, output=None):
+                if output is None:
+                    return {"state": "completed", "exit_code": 0, "stdout_tail": "v23.11.0"}
+                if command[0] == "corepack":
+                    output.write_text("")
+                    return {"state": "nonzero_exit", "exit_code": 1, "output_file": str(output),
+                        "output_bytes": 0, "command": command,
+                        "stderr_tail": "Error: Cannot find module '/x/pnpm/12.23.0/bin/pnpm.cjs'\n"}
+                output.write_text('{"advisories":{"1":{}},"metadata":{}}')
+                return {"state": "nonzero_exit", "exit_code": 1, "output_file": str(output),
+                    "output_bytes": 40, "command": command}
+            with mock.patch.object(runner.shutil, "which",
+                    side_effect=lambda name: "/bin/" + name if name in ("corepack", "npm") else None), \
+                    mock.patch.object(runner, "run", side_effect=execute):
+                reports = runner.audit_reports(target, root)
+            self.assertEqual(reports[0]["command"], ["npm", "exec", "--yes",
+                "--package=pnpm@12.23.0", "--", "pnpm", "audit", "--json"])
+            self.assertEqual(reports[0]["first_attempt"]["command"][0], "corepack")
+            self.assertEqual((reports[0]["state"], reports[0]["json_valid"],
+                reports[0]["reported_entries_count"]), ("nonzero_exit", True, 1))
+
+    def test_audit_without_json_is_failed_with_reason(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "repo"
+            target.mkdir()
+            (target / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+            (target / "package.json").write_text('{"packageManager":"pnpm@12.23.0"}')
+            def execute(command, cwd, seconds, output=None):
+                if output is None:
+                    return {"state": "completed", "exit_code": 0, "stdout_tail": "v23.11.0"}
+                output.write_text("")
+                return {"state": "nonzero_exit", "exit_code": 1, "output_file": str(output),
+                    "output_bytes": 0, "command": command,
+                    "stderr_tail": "Error: Cannot find module 'pnpm.cjs'\n"}
+            with mock.patch.object(runner.shutil, "which",
+                    side_effect=lambda name: "/bin/" + name if name in ("corepack", "npm") else None), \
+                    mock.patch.object(runner, "run", side_effect=execute):
+                reports = runner.audit_reports(target, root)
+            self.assertEqual((reports[0]["state"], reports[0]["json_valid"]), ("failed", False))
+            self.assertIn("no JSON output: Error: Cannot find module", reports[0]["reason"])
+            scope = runner.scanner_execution(reports, [], [])["scanner_scopes"][0]
+            self.assertEqual((scope["state"], scope["reason"][:14]), ("failed", "no JSON output"))
+
     def test_valid_nonzero_audit_receipt_counts_affected_packages(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

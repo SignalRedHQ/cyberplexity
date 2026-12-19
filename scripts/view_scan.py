@@ -139,6 +139,9 @@ def main(target, out):
             + (f" ({row['reason']})" if row.get("reason") else ""))
         if usable:
             args.append(f"{FLAGS[row['tool']]}={row['output_file']}")
+        elif row.get("lockfile") and row.get("state") not in ("skipped_budget", "missing_tool"):
+            say(f"WARNING {row['tool']} {row['lockfile']} has no usable report and is left out of"
+                " the assessment; pass a report with --" + FLAGS[row["tool"]].lstrip("-") + "=PATH")
     result = {"args": args, "scanner_execution": run_static.scanner_execution(sca, codeql, snyk)}
     (out / "scan.json").write_text(json.dumps(result))
 
