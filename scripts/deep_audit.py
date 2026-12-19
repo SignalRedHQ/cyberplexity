@@ -491,7 +491,8 @@ FINAL_REVIEW = ("You are the last reviewer before this candidate is reported to 
     "their trust. Assume it is wrong and work to prove that. Support it only if every attempt to disprove it fails. ")
 DESIGN_CHECK = ("Check design intent for each candidate: the project's own documentation, and public pages when given, may describe the "
     "behavior as intended, a known limitation, or outside its security model, for example because the attacker is a party it already "
-    "trusts with that power. Use find_project_docs when the passages given are not enough. Set design_intent, and give the document path "
+    "trusts with that power. An issue or pull request from the project's own tracker that reports or fixes the same flaw does "
+    "not disprove it: say in the reason that it is already known there, with its number. Use find_project_docs when the passages given are not enough. Set design_intent, and give the document path "
     "or URL in design_reference, or an empty string. Use documented_as_intended or outside_documented_security_model only when the "
     "documentation says the flawed behavior itself is acceptable; such a candidate must be rejected, not supported. When the "
     "documentation promises a control or guarantee and the code fails to enforce it, that is violates_documented_guarantee and it "
@@ -521,6 +522,8 @@ def challenge_request(cases, toolkit, verifier):
                 case["title"] + ". " + case["violating_condition"], limit=2, chars=900)
         if triage.get("public_passages"):
             block["public_pages_about_this_behavior"] = triage.pop("public_passages")
+        if triage.get("tracker_items"):
+            block["issues_and_pull_requests_mentioning_this_code"] = triage["tracker_items"]
         opposing = toolkit.counter_evidence(case, verifier)
         if opposing:
             block["code_where_the_enabling_switch_meets_the_claimed_missing_control"] = opposing
