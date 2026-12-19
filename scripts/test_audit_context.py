@@ -227,6 +227,39 @@ class ToolkitTest(unittest.TestCase):
             self.assertEqual(kit.counter_evidence({"title": "x"}, inspector), [])
         self.assertEqual(self.toolkit(set()).counter_evidence({"title": "x"}), [])
 
+    def test_semgrep_matches_outside_the_audited_scope_are_dropped(self):
+        (self.root / "secrets").mkdir()
+        (self.root / "secrets/s.py").write_text("password = 'x'\n")
+        kit = self.toolkit({"semgrep"})
+        found = {"results": [{"path": str(self.root / "secrets/s.py"), "check_id": "q0", "start": {"line": 1}, "extra": {"lines": "password"}},
+                             {"path": str(self.root / "app/orders/views.py"), "check_id": "tmp.q0", "start": {"line": 2}, "extra": {"lines": "ok"}},
+                             {"path": "/etc/hosts", "check_id": "q0", "start": {"line": 1}, "extra": {}}]}
+        class Done:
+            stdout = json.dumps(found)
+        with patch.object(audit_context.shutil, "which", return_value="/usr/bin/semgrep"), \
+                patch.object(audit_context.subprocess, "run", return_value=Done()) as run:
+            result = kit.semgrep([{"language": "python", "pattern": "password = ...", "purpose": "secrets"},
+                                  {"language": "cobol", "pattern": "x"}, {"language": "python", "pattern": "x"}])
+        self.assertEqual([(m["path"], m["purpose"]) for m in result["matches"]], [("app/orders/views.py", "secrets")])
+        self.assertEqual(result["rules_run"], 1)
+        self.assertIsInstance(run.call_args.args[0], list)
+        self.assertIn("error", kit.semgrep([{"language": "python", "pattern": "x = 1"}], prefix="../.."))
+
+    def test_bookkeeping_edges(self):
+        kit = self.toolkit({"embeddings"})
+        case = {"id": "P-9", "title": "t", "references": [{"path": "app/orders/views.py", "line": 1}]}
+        kit.remember(case)
+        kit.remember(case)
+        self.assertEqual(len(kit.known), 1)
+        kit.forget(case)
+        self.assertEqual((kit.known, kit.known_ids), ([], set()))
+        inspector = deep_audit.Inspector(self.root, self.paths, 4)
+        self.assertIsNone(kit.code({"path": "app/orders/views.py", "first_line": 500, "last_line": 520}, inspector))
+        self.assertEqual(dict(inspector.read_spans), {})
+        self.assertEqual(audit_context.cost_of({"usage": {"cost": 0.25}}), 0.25)
+        self.assertEqual(audit_context.cost_of({"usage": None}), 0.0)
+        self.assertEqual(audit_context.cost_of({"usage": {"cost": {"total_cost": True}}}), 0.0)
+
     def test_attack_chains_use_only_recorded_candidates(self):
         kit = self.toolkit({"routing"})
         supported = [{"id": "P-1", "title": "A"}, {"id": "P-2", "title": "B"}, {"id": "P-3", "title": "C"}]

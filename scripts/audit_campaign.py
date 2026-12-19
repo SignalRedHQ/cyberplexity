@@ -23,6 +23,11 @@ import audit_context
 import deep_audit
 
 SKIP_AREA_BELOW = 1.0
+# Candidates that received a verdict. Only these make a rediscovery a duplicate; one that was
+# never judged (failed challenge, weak quotes) must be challenged when it is found again.
+JUDGED = {"source_supported_candidate", "rejected_by_source_challenge", "rejected_as_documented_design",
+    "rejected_on_final_review", "unresolved_after_challenge", "unresolved_on_final_review",
+    "design_intent_conflict", "documented_by_design"}
 LANGUAGES = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
     ".go": "go", ".java": "java", ".rs": "rust", ".rb": "ruby", ".php": "php", ".cs": "csharp"}
 
@@ -139,8 +144,8 @@ def schedule(areas, history, count, wave, brief="", lens_index=None, focus_prefi
     if not revisits or wave == 1:
         return unseen[:count]
     if wave == 2 and brief:
-        relevant_unseen = [area for area in unseen if focused(area)
-            or any(area_relevance(area, brief, lens_index)[:2])]
+        relevant_unseen = [area for area in unseen if focused(area) or "decision_score" in area
+            or "semantic_score" in area or any(area_relevance(area, brief, lens_index)[:2])]
         chosen = [area for area in revisits if focused(area)][:count]
         chosen.extend(area for area in relevant_unseen if len(chosen) < max(1, count // 2)
             or not chosen)
@@ -200,8 +205,8 @@ def merge_area(state, finished, lens):
     except deep_audit.BudgetStop as exc:
         state["status"] = "paused_" + str(exc).lower().replace(" ", "_")
         return False
-    except (OSError, RuntimeError, ValueError) as exc:
-        state["errors"].append(f"{area['prefix']}: {exc}")
+    except Exception as exc:  # one area's failure, whatever it is, must not take the wave down
+        state["errors"].append(f"{area['prefix']}: {type(exc).__name__}: {exc}")
         state["areas"].append({"prefix": area["prefix"], "state": "failed", "gaps": [str(exc)],
             "tool_summary": {"read_paths": []}, "wave": state["wave"], "lens": lens})
         return True
@@ -218,30 +223,40 @@ def merge_area(state, finished, lens):
     return True
 
 
-def final_review(args, state, toolkit, root, paths, deadline):
-    """Give every supported candidate one more independent attempt at disproof before it is reported."""
+def final_review(args, state, toolkit, root, paths, deadline, requests_left=None):
+    """Give every supported candidate one more independent attempt at disproof before it is reported.
+
+    A review that could not run leaves the candidate waiting for the next invocation.
+    """
     waiting = [case for case in state["source_supported_candidates"] if "final_review" not in case]
-    if not waiting or time.monotonic() >= deadline:
+    if not waiting or time.monotonic() >= deadline or requests_left == 0:
         return
-    agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline)
+    agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline, requests_left or 0)
     def review(case):
         try:
             verdict, refs, reads = deep_audit.final_review(case, agent, toolkit, root, paths)
-        except (RuntimeError, ValueError, TimeoutError, deep_audit.BudgetStop) as exc:
-            return case, {"verdict": "not_completed", "reason": str(exc)}
+        except Exception as exc:  # a budget stop or a malformed answer: try again next time
+            return case, None, f"{type(exc).__name__}: {exc}"
+        family, outcome = deep_audit.disposition(verdict, refs)
+        if verdict.get("verdict") == "supported" and refs and outcome == "unresolved_after_challenge":
+            family = "source_supported_candidates"  # one grounded quote is enough to uphold an earlier verdict
         return case, {"verdict": verdict.get("verdict", "unresolved"), "reason": deep_audit.trimmed(verdict.get("reason"), 900),
             "design_intent": verdict.get("design_intent"), "design_reference": deep_audit.trimmed(verdict.get("design_reference"), 200),
-            "references": refs, "tool_summary": reads}
+            "references": refs, "tool_summary": reads}, family
     with ThreadPoolExecutor(max_workers=max(1, min(getattr(args, "parallel_areas", 1), len(waiting)))) as pool:
-        for case, result in pool.map(review, waiting):
+        for case, result, family in pool.map(review, waiting):
+            if result is None:
+                state.setdefault("errors", []).append(f"Final review of {case.get('id')} did not complete: {family}")
+                continue
             case["final_review"] = result
-            overturned = (result["verdict"] == "rejected" and result.get("references")) or result.get("design_intent") in deep_audit.BY_DESIGN
-            if overturned:
-                case["state"] = "rejected_on_final_review"
-                record_candidate_review(state, case, "rejected_candidates")
-            elif result["verdict"] == "unresolved":
-                case["state"] = "unresolved_on_final_review"
-                record_candidate_review(state, case, "unresolved_hypotheses")
+            if family == "source_supported_candidates":
+                continue
+            # Moved by hand: record_candidate_review deliberately never demotes a decided candidate.
+            case["state"] = "rejected_on_final_review" if family == "rejected_candidates" else "unresolved_on_final_review"
+            state["source_supported_candidates"][:] = [row for row in state["source_supported_candidates"] if row is not case]
+            state[family].append(case)
+            state.setdefault("candidate_history", []).append({"id": case.get("id"), "disposition": family,
+                "case": {"state": case["state"], "final_review": result}})
     state["api_events"].extend(agent.events)
 
 
@@ -371,6 +386,9 @@ def run(args):
         atomic_json(args.state, state)
     deadline = time.monotonic()+args.max_minutes*60 if args.max_minutes else float("inf")
     calls_at_start = len(state["api_events"])
+    def requests_used():
+        """Perplexity requests made by this invocation; local tool runs are not requests."""
+        return sum(event.get("endpoint") != "local" for event in state["api_events"][calls_at_start:])
     features = audit_context.parse_features(getattr(args, "perplexity_tools", "all"))
     toolkit = None
     if features:
@@ -395,7 +413,7 @@ def run(args):
         if time.monotonic() >= deadline:
             state["status"] = "paused_time_budget"
             break
-        if args.max_requests and len(state["api_events"]) - calls_at_start >= args.max_requests:
+        if args.max_requests and requests_used() >= args.max_requests:
             state["status"] = "paused_request_budget"
             break
         state["wave"] += 1
@@ -406,7 +424,9 @@ def run(args):
         ranked = toolkit.rerank(catalog, lens, languages) if toolkit else catalog
         absorb_tool_events()
         # Decisions judged these very unlikely to hold a flaw: spend the wave elsewhere, and say so.
-        unlikely = [area["prefix"] for area in ranked if area.get("decision_score", 9) < SKIP_AREA_BELOW]
+        wanted = lambda prefix: any(prefix == focus or prefix.startswith(focus.rstrip("/") + "/") for focus in args.focus_prefix)
+        unlikely = [area["prefix"] for area in ranked
+            if area.get("decision_score", 9) < SKIP_AREA_BELOW and not wanted(area["prefix"])]
         if unlikely and len(unlikely) < len(ranked):
             ranked = [area for area in ranked if area["prefix"] not in unlikely]
             state["areas_deprioritized_by_decisions"] = sorted(set(state.get("areas_deprioritized_by_decisions", [])) | set(unlikely))
@@ -416,10 +436,11 @@ def run(args):
         before_cases = len(state["source_supported_candidates"])
         print(f"Wave {state['wave']}: {len(chosen)} areas; lens: {lens}", file=sys.stderr, flush=True)
         workers = max(1, min(getattr(args, "parallel_areas", 1), len(chosen) or 1))
+        # Split what is left of the request budget across this wave's areas before any of them starts.
+        share = max(1, (args.max_requests - requests_used()) // max(1, len(chosen))) if args.max_requests else 0
         def review(position, area):
             """Audit one area. Runs in a worker thread and touches no shared campaign state."""
-            used = len(state["api_events"]) - calls_at_start
-            remaining_requests = max(0, args.max_requests - used) // workers if args.max_requests else 0
+            remaining_requests = share
             remaining_minutes = max(1, int((deadline-time.monotonic())/60)) if args.max_minutes else args.area_minutes
             scratch = args.state.with_name(args.state.name + f".area-{os.getpid()}-{position}.json")
             partial = scratch.with_suffix(scratch.suffix + ".partial")
@@ -431,10 +452,10 @@ def run(args):
                 min_files_per_area=args.min_files_per_area, passes_per_area=args.passes_per_area,
                 focus_prefix=[area["prefix"]], resume=False, prior_state=args.state,
                 exclude_prefix=getattr(args, "exclude_prefix", None),
-                audit_lens=lens, max_requests=max(1, remaining_requests) if args.max_requests else 0,
+                audit_lens=lens, max_requests=remaining_requests,
                 toolkit=toolkit, perplexity_tools="none",
                 known_candidates=[case for family in ("source_supported_candidates", "unresolved_hypotheses",
-                    "rejected_candidates") for case in state[family]])
+                    "rejected_candidates") for case in state[family] if case.get("state") in JUDGED])
             print(f"  [{position}/{len(chosen)}] {area['prefix']}", file=sys.stderr, flush=True)
             try:
                 return deep_audit.audit(options)
@@ -447,7 +468,7 @@ def run(args):
                 if time.monotonic() >= deadline:
                     state["status"] = "paused_time_budget"
                     break
-                if args.max_requests and len(state["api_events"]) - calls_at_start >= args.max_requests:
+                if args.max_requests and requests_used() >= args.max_requests:
                     state["status"] = "paused_request_budget"
                     break
                 pending[pool.submit(review, position, area)] = area
@@ -518,7 +539,8 @@ def run(args):
         atomic_json(args.state, state)
         atomic_json(args.output, render_report(base, state))
     if toolkit and not getattr(args, "skip_final_review", False):
-        final_review(args, state, toolkit, root, paths, deadline)
+        left = max(0, args.max_requests - requests_used()) if args.max_requests else None
+        final_review(args, state, toolkit, root, paths, deadline, left)
         absorb_tool_events()
         atomic_json(args.state, state)
     if toolkit and len(state["source_supported_candidates"]) != state.get("chained_candidates"):

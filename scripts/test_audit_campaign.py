@@ -171,31 +171,52 @@ class CampaignTests(unittest.TestCase):
             (root / "one.go").write_text("package two\n")
             self.assertNotEqual(first, audit_campaign.source_digest(root, ["one.go"]))
 
+    def test_second_wave_of_ranked_areas_still_opens_unseen_ones(self):
+        areas = [{"prefix": f"pkg/m{n}", "priority_score": 100 - n, "decision_score": 3.0} for n in range(8)]
+        history = [{"prefix": f"pkg/m{n}", "gaps": ["open"]} for n in range(4)]
+        chosen = [area["prefix"] for area in audit_campaign.schedule(areas, history, 4, 2, "review the service", 0)]
+        self.assertEqual(len(chosen), 4)
+        self.assertGreaterEqual(len([prefix for prefix in chosen if prefix in ("pkg/m4", "pkg/m5", "pkg/m6", "pkg/m7")]), 2)
+
     def test_final_review_overturns_disproved_and_by_design_candidates(self):
-        cases = [{"id": f"P-{n}", "area": "pkg", "state": "source_supported_candidate"} for n in range(1, 6)]
+        cases = [{"id": f"P-{n}", "area": "pkg", "state": "source_supported_candidate"} for n in range(1, 8)]
         cases[4]["final_review"] = {"verdict": "supported"}
         state = {"source_supported_candidates": list(cases), "unresolved_hypotheses": [], "rejected_candidates": [],
             "api_events": []}
         refs = [{"path": "a.py", "line": 1, "quote": "x", "role": "r"}]
         verdicts = {"P-1": ({"verdict": "supported", "design_intent": "not_documented"}, refs),
             "P-2": ({"verdict": "rejected", "reason": "startup refuses it"}, refs),
-            "P-3": ({"verdict": "supported", "design_intent": "documented_as_intended"}, refs),
-            "P-4": ({"verdict": "rejected", "reason": "no quote to show it"}, [])}
+            "P-3": ({"verdict": "rejected", "design_intent": "documented_as_intended", "design_reference": "docs/security.md"}, []),
+            "P-4": ({"verdict": "rejected", "reason": "no quote to show it"}, []),
+            "P-6": ({"verdict": "supported", "design_intent": "outside_documented_security_model", "design_reference": "SECURITY.md"}, refs)}
         seen = []
         def fake(case, agent, toolkit, root, paths):
             seen.append(case["id"])
+            if case["id"] == "P-7":
+                raise audit_campaign.deep_audit.BudgetStop("Time budget reached")
             verdict, grounded = verdicts[case["id"]]
             return verdict, grounded, {"tool_calls": 1}
         args = SimpleNamespace(model="m", parallel_areas=2)
         with patch.object(audit_campaign.deep_audit, "final_review", side_effect=fake):
             audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"))
-        self.assertEqual(sorted(seen), ["P-1", "P-2", "P-3", "P-4"])
-        self.assertEqual([case["id"] for case in state["source_supported_candidates"]], ["P-1", "P-4", "P-5"])
+        self.assertEqual(sorted(seen), ["P-1", "P-2", "P-3", "P-4", "P-6", "P-7"])
+        self.assertEqual([case["id"] for case in state["source_supported_candidates"]], ["P-1", "P-5", "P-7"])
         self.assertEqual({case["id"]: case["state"] for case in state["rejected_candidates"]},
             {"P-2": "rejected_on_final_review", "P-3": "rejected_on_final_review"})
-        self.assertEqual(cases[3]["final_review"]["verdict"], "rejected")
-        with patch.object(audit_campaign.deep_audit, "final_review", side_effect=AssertionError("reviewed twice")):
+        # A rejection with no grounded quote, and support that the reviewer also calls intended, go to a person.
+        self.assertEqual({case["id"]: case["state"] for case in state["unresolved_hypotheses"]},
+            {"P-4": "unresolved_on_final_review", "P-6": "unresolved_on_final_review"})
+        # The review that hit its budget is not recorded, so the next invocation retries exactly that one.
+        self.assertNotIn("final_review", cases[6])
+        self.assertTrue(any("P-7" in message for message in state["errors"]))
+        retried = []
+        def again(case, agent, toolkit, root, paths):
+            retried.append(case["id"])
+            return {"verdict": "supported"}, refs, {}
+        with patch.object(audit_campaign.deep_audit, "final_review", side_effect=again):
             audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"))
+            audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"), 0)
+        self.assertEqual(retried, ["P-7"])
 
 
 if __name__ == "__main__":
