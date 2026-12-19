@@ -94,6 +94,45 @@ class AuditEvidenceTests(unittest.TestCase):
             self.assertIsNone(ref(1, "value_10 = 10"))
             self.assertIsNone(ref(10, "value_10 = 11"))
             self.assertIsNone(ref(19, "value_22 = 22"))
+            # Re-spaced or badly numbered quotes of a line that was read are accepted; unread lines never are.
+            (root / "b.py").write_text("\n".join(f"total_{n} = compute_total(order_{n})" for n in range(1, 41)) + "\n")
+            wide = deep_audit.Inspector(root, ["b.py"], 4)
+            wide.call("read_project_code", {"path": "b.py", "start_line": 1, "line_count": 20})
+            far = lambda line, quote: wide.reference({"path": "b.py", "line": line, "quote": quote, "role": "r"})
+            self.assertEqual(far(1, "total_15   =   compute_total( order_15 )")["line"], 15)
+            self.assertEqual(far(40, "total_12 = compute_total(order_12)")["line"], 12)
+            self.assertIsNone(far(30, "total_30 = compute_total(order_30)"))  # line 30 was never read
+            self.assertIsNone(ref(1, "value_15   =   15"))  # too short to accept away from its line
+
+    def test_candidate_with_unmatched_quotes_gets_one_repair_request(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "a.py").write_text("\n".join(f"value_{n} = compute({n})" for n in range(1, 41)) + "\n")
+            inspector = deep_audit.Inspector(root, ["a.py"], 4)
+            inspector.call("read_project_code", {"path": "a.py", "start_line": 1, "line_count": 40})
+            class Kit:
+                def code(self, hit, inspector, max_lines):
+                    return "numbered code around line %d" % hit["first_line"]
+            class Agent:
+                def __init__(self, answer):
+                    self.answer, self.prompts = answer, []
+                def run(self, prompt, schema, stage, **kwargs):
+                    self.prompts.append((stage, kwargs.get("model")))
+                    return self.answer
+            raw = {"title": "t", "violating_condition": "v", "references": [{"path": "a.py", "line": 10, "quote": "paraphrased"},
+                                                                         {"path": "../x", "line": 1, "quote": "q"}, "junk"]}
+            good = Agent({"references": [{"path": "a.py", "line": 10, "quote": "value_10 = compute(10)", "role": "sink"},
+                                         {"path": "a.py", "line": 12, "quote": "value_12 = compute(12)", "role": "path"},
+                                         {"path": "a.py", "line": 13, "quote": "not in the file at all", "role": "x"}]})
+            refs = deep_audit.repair_references(raw, good, Kit(), inspector, "pkg", "scout", True)
+            self.assertEqual([ref["line"] for ref in refs], [10, 12])
+            self.assertEqual(good.prompts, [("repair:pkg", "scout")])
+            self.assertEqual(deep_audit.repair_references({"references": [{"path": "nope.py", "line": 1}]}, good, Kit(), inspector, "pkg", "m", False), [])
+            self.assertEqual(len(good.prompts), 1)  # nothing to show the model, so no request
+        context = {"pattern_matches": [{"path": "a.py", "line": 3}], "related_code_outside_area": [{"path": "b.py"}],
+                   "dependency_advisories": [{"package": "x", "possibly_used_at": [{"path": "a.py"}]}], "public_research": [{"url": "u"}]}
+        self.assertEqual(deep_audit.touched_leads(context, [{"path": "a.py", "line": 3}]), ["dependency_advisories", "pattern_matches"])
+        self.assertEqual(deep_audit.touched_leads(context, [{"path": "c.py", "line": 1}]), [])
 
     def test_malformed_agent_output_is_coerced_not_fatal(self):
         answer = deep_audit.clean_area_answer({"purpose": None, "gaps": None, "candidates": [{"title": "a"}, "junk", None]})

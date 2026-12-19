@@ -481,9 +481,9 @@ class Toolkit:
             chunk = self.chunks[index]
             if not inside(chunk["path"], prefix) or (outside and inside(chunk["path"], outside)):
                 continue
-            if (chunk["path"], chunk["first"] // CHUNK_LINES) in seen:
+            if (chunk["path"], chunk["first"]) in seen:
                 continue
-            seen.add((chunk["path"], chunk["first"] // CHUNK_LINES))
+            seen.add((chunk["path"], chunk["first"]))
             ranked.append({"path": chunk["path"], "first_line": chunk["first"], "last_line": chunk["last"],
                 "score": round(scores[index], 3)})
             if len(ranked) >= limit:
@@ -560,22 +560,25 @@ class Toolkit:
 
     def code_for(self, questions, inspector, limit=3):
         """Numbered code for open questions, skipping ranges the Agent has already been given this pass."""
-        text = " ".join(str(question) for question in questions if question)[:600]
-        if "embeddings" not in self.features or not text.strip():
-            return []
-        try:
-            hits = self.similar(text, limit=limit + 3, stage="embeddings:gaps")
-        except (RuntimeError, ValueError) as exc:
-            self.disable("embeddings", exc)
+        # One query per open question: joined into one they blur, and overran the query length in most real areas.
+        questions = [str(q) for q in questions if q and not re.match(r"\s*(by design|not a (finding|candidate)|checked)", str(q), re.I)]
+        if "embeddings" not in self.features or not questions:
             return []
         have = inspector.read_spans if inspector is not None else {}
         shown = []
-        for hit in hits:
-            if any(a <= hit["first_line"] and hit["last_line"] <= b for a, b in have.get(hit["path"], [])):
-                continue
-            body = self.code(hit, inspector)
-            if body:
-                shown.append({"path": hit["path"], "first_line": hit["first_line"], "code": body})
+        for question in questions[:limit + 1]:
+            try:
+                hits = self.similar(question, limit=4, stage="embeddings:gaps")
+            except (RuntimeError, ValueError) as exc:
+                self.disable("embeddings", exc)
+                break
+            for hit in hits:
+                if any(a <= hit["first_line"] and hit["last_line"] <= b for a, b in have.get(hit["path"], [])):
+                    continue
+                body = self.code(hit, inspector)
+                if body:
+                    shown.append({"path": hit["path"], "first_line": hit["first_line"], "for_gap": question[:120], "code": body})
+                    break  # one window per question
             if len(shown) >= limit:
                 break
         return shown
@@ -1123,14 +1126,16 @@ class Toolkit:
         leads = self.scanner_leads("") if "research" in self.features else []
         cards = []
         for area in catalog:
-            prefix = area["prefix"]
-            area_hits = [hit for hit in hits if inside(hit["path"], prefix)]
-            mine = [match for match in patterns if inside(match["path"], prefix)]
+            prefix, own = area["prefix"], set(area.get("all_paths") or [])
+            # A parent area holds only the files directly in it; its children are areas of their own.
+            belongs = (lambda path, own=own: path in own) if own else (lambda path, prefix=prefix: inside(path, prefix))
+            area_hits = [hit for hit in hits if belongs(hit["path"])]
+            mine = [match for match in patterns if belongs(match["path"])]
             cards.append(dict(area, semantic_score=max((hit["score"] for hit in area_hits), default=0.0),
                 semantic_hits=len(area_hits), pattern_leads=len(mine),
                 pattern_purposes=sorted({match["purpose"] for match in mine})[:4],
-                dependency_leads=sum(inside(path, prefix) for path in advisories),
-                scanner_leads=sum(inside(lead["file"], prefix) for lead in leads if lead.get("file"))))
+                dependency_leads=sum(belongs(path) for path in advisories),
+                scanner_leads=sum(belongs(lead["file"]) for lead in leads if lead.get("file"))))
         for card in cards:
             card["priority_score"] = round(card["priority_score"] + 120 * card["semantic_score"]
                 + 6 * min(card["pattern_leads"], 8) + 12 * min(card["scanner_leads"], 5)
@@ -1176,10 +1181,12 @@ class Toolkit:
                     outside=prefix, limit=5, stage="embeddings:context")
             except (RuntimeError, ValueError) as exc:
                 self.disable("embeddings", exc)
+        own = set(area.get("all_paths") or [])
+        mine = (lambda path: path in own) if own else (lambda path: inside(path, prefix))
         context["dependency_advisories"] = [lead for lead in self.dependency_leads()
-            if any(inside(site["path"], prefix) for site in lead["possibly_used_at"])]
+            if any(mine(site["path"]) for site in lead["possibly_used_at"])]
         if "semgrep" in self.features:
-            context["pattern_matches"] = self.pattern_leads(prefix, lens)
+            context["pattern_matches"] = [match for match in self.plans.get(lens, []) if mine(match["path"])][:10]
         if "research" in self.features:
             context["scanner_and_dependency_leads"] = self.scanner_leads(prefix)
             context["public_research"] = self.research_notes(prefix)
@@ -1404,7 +1411,7 @@ def impact(state, features):
     events = state.get("api_events", [])
     def bucket(stage):
         head = str(stage or "").partition(":")[0]
-        return {"audit": "agent_discovery", "challenge": "agent_challenge", "final": "agent_final_review", "embeddings": "embeddings",
+        return {"audit": "agent_discovery", "repair": "agent_discovery", "challenge": "agent_challenge", "final": "agent_final_review", "embeddings": "embeddings",
             "search": "search", "context": "context", "decisions": "decisions", "orchestrator": "orchestrator",
             "semgrep": "semgrep"}.get(head, "other")
     spend = {}
@@ -1434,6 +1441,7 @@ def impact(state, features):
         "supported_using_semantic_search": sum(used(case, "find_related_code") for case in supported),
         "supported_using_public_research": sum(used(case, "research_public_sources") for case in supported),
         "supported_using_agent_semgrep": sum(used(case, "run_semgrep_pattern") for case in supported),
+        "candidates_regrounded_by_repair": sum(bool(case.get("references_repaired")) for case in everything),
         "duplicates_dropped_by_embeddings": sum(case.get("state") == "duplicate_candidate" for case in everything),
         "supported_with_context_leads": sum(bool(case.get("context_leads")) for case in supported),
         "overturned_on_final_review": sum(case.get("state") == "rejected_on_final_review" for case in everything),

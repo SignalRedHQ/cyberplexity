@@ -195,6 +195,22 @@ class ToolkitTest(unittest.TestCase):
         self.assertIn("1: def require_owner", found["matches"][0]["code"])
         self.assertIn("error", inspector.call("locate_in_file", {"path": "../secret", "what": "anything"}))
 
+    def test_adjacent_windows_and_own_files(self):
+        (self.root / "app/orders/long.py").write_text("\n".join(f"owner_check_{n} = load(owner, {n})" for n in range(1, 131)) + "\n")
+        (self.root / "app/orders/deep").mkdir()
+        (self.root / "app/orders/deep/child.py").write_text("def child_owner():\n    return owner_lookup()\n" * 6)
+        self.paths += ["app/orders/long.py", "app/orders/deep/child.py"]
+        kit = self.toolkit({"embeddings", "semgrep"})
+        starts = sorted(hit["first_line"] for hit in kit.similar("owner", prefix="app/orders/long.py", limit=10))
+        self.assertEqual(starts, [1, 46, 91])  # overlapping neighbours are all reachable
+        kit.plans["lens"] = [{"path": "app/orders/deep/child.py", "line": 1, "purpose": "p"}, {"path": "app/orders/views.py", "line": 2, "purpose": "p"}]
+        parent = {"prefix": "app/orders", "all_paths": ["app/orders/views.py", "app/orders/long.py"], "sample_paths": []}
+        self.assertEqual([m["path"] for m in kit.area_context(parent, "lens")["pattern_matches"]], ["app/orders/views.py"])
+        inspector = deep_audit.Inspector(self.root, self.paths, 4)
+        found = kit.code_for(["By design: owners are trusted", "where owner_check is loaded", "child owner lookup"], inspector, limit=2)
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all(row["for_gap"] != "By design: owners are trusted" for row in found))
+
     def test_locate_is_offered_with_embeddings_and_stays_in_the_file(self):
         kit = self.toolkit({"embeddings"})
         self.assertIn("locate_in_file", [tool["name"] for tool in kit.tool_schemas()])
