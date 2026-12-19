@@ -32,9 +32,20 @@ Perplexity Agent and Orchestrator are analysis teammates, not a red team service
 [SignalRed Breachloom](https://www.signalred.io/autonomous-pentest) is an optional paid service built for authorized black box and gray box testing of complex applications and APIs. It tracks coverage from captured evidence, reports gaps, independently validates findings, and adds expert review.
 Cyberplexity gives Breachloom a deeper white box starting point: architecture, roles, data flows, source evidence, and testable attack hypotheses. Breachloom's live results can then be imported into the same report without relabeling static leads as proof.
 
-![Cyberplexity workflow dashboard](assets/workflow.png)
+## Dashboard tour
 
-*The dashboard shows tool activity, source coverage, and the separate live-validation stage.*
+[**Workflow**](assets/workflow.png) · [Risk register](assets/risk-register.png) · [Language coverage](assets/language-coverage.png) · [API usage](assets/api-usage.png)
+
+[![Workflow overview showing source coverage and calls to each Perplexity tool](assets/workflow.png)](assets/workflow.png)
+
+**Risk register** · Scan findings by severity and check which ones still need validation.
+
+[![Risk register with severity and validation status for each source lead](assets/risk-register.png)](assets/risk-register.png)
+
+| **Language coverage** | **API usage** |
+| :--- | :--- |
+| See how many files were checked in each language. | Compare call volume and recorded cost by tool. |
+| [![Checked files and coverage gaps by language](assets/language-coverage.png)](assets/language-coverage.png) | [![Perplexity API calls and charges by component](assets/api-usage.png)](assets/api-usage.png) |
 
 ## Quick start
 
