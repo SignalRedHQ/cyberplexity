@@ -71,13 +71,18 @@ const audit=d.security_review?.perplexity_audit;
 const auditRows=(review,key)=>{
  const runs=[review.perplexity_audit,...(review.audit_addenda||[])].filter(Boolean);
  const rows=[],seen=new Set();
- for(const [index,run] of runs.entries()){
-  const marker=run.ledger_sha256||run.api_events?.find(event=>event.stage==='inventory')?.response_id||run.started_at||run.source_digest||`run-${index+1}`;
+ const outcome={source_supported_candidates:'Source supported',rejected_candidates:'Rejected',unresolved_hypotheses:'Unresolved'}[key];
+ let number=0;
+ for(const run of runs){
+  const marker=run.ledger_sha256||run.api_events?.find(event=>event.stage==='inventory')?.response_id;
+  if(marker&&seen.has(marker))continue;
+  if(marker)seen.add(marker);
+  number++;
+  const commit=run.source_commit||run.commit;
+  const revision=commit||run.source_digest;
+  const label=revision?(commit?'commit ':'snapshot ')+String(revision).slice(0,12):'';
   for(const row of run[key]||[]){
-   const identity=String(marker)+'\u0000'+String(row.id);
-   if(seen.has(identity))continue;
-   seen.add(identity);
-   rows.push({...row,_run_label:`run ${index+1}`});
+   rows.push({...row,_run_label:`run ${number}`,_revision:label,_outcome:outcome});
   }
  }
  const counts=new Map();

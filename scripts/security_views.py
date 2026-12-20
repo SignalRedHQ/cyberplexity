@@ -27,6 +27,98 @@ def brief(value, limit=230, sentence=False):
     return clean(raw)
 
 
+def condition_text(case):
+    for value in (case.get("holds_if"), case.get("preconditions"),
+                  (case.get("source_audit") or {}).get("preconditions")):
+        if isinstance(value, str) and value.strip():
+            text = value.strip()
+            return "" if text.lower().rstrip(".") in {
+                "none", "n/a", "unknown", "not applicable", "not specified"} else text
+    return ""
+
+
+def owner_questions(cases):
+    questions = {}
+    for case in cases:
+        values = case.get("owner_questions")
+        explicit = [case.get("owner_question"), *(values if isinstance(values, list) else [])]
+        items = [q.strip() for q in explicit if isinstance(q, str) and q.strip()]
+        if not items and isinstance(case.get("holds_if"), str) and case["holds_if"].strip() and condition_text(case):
+            items = ["Does this condition apply? " + condition_text(case)]
+        missing = (case.get("verification") or {}).get("missing_check")
+        if not items and case.get("_unresolved") and isinstance(missing, str) and missing.strip().endswith("?"):
+            items = [missing.strip()]
+        for item in items:
+            ids = questions.setdefault(" ".join(item.split()), [])
+            label = case.get("_display_id") or case.get("id") or case.get("title")
+            if label and label not in ids:
+                ids.append(label)
+    return questions
+
+
+def review_notes(case):
+    lines = []
+    if condition_text(case):
+        lines.append("  - **Holds if** " + clean(condition_text(case)))
+    for key, label in (("verification", "Source challenge"), ("final_review", "Final review")):
+        stage = case.get(key) or {}
+        if stage.get("verdict"):
+            reason = " — " + clean(stage["reason"]) if stage.get("reason") else ""
+            lines.append(f"  - **{label}** {clean(stage['verdict'])}{reason}")
+    return lines
+
+
+def report_runs(review):
+    """Deduplicate repeated imports, keeping distinct reviews of the same snapshot."""
+    seen = set()
+    for run in [review.get("perplexity_audit"), *(review.get("audit_addenda") or [])]:
+        if run is None:
+            continue
+        inventory = next((event.get("response_id") for event in run.get("api_events") or []
+                          if event.get("stage") == "inventory"), None)
+        key = run.get("ledger_sha256") or inventory
+        if key and key in seen:
+            continue
+        seen.add(key)
+        yield run
+
+
+def revision_label(run):
+    commit = run.get("source_commit") or run.get("commit")
+    if commit:
+        return "commit " + str(commit)[:12]
+    digest = run.get("source_digest")
+    return "snapshot " + str(digest)[:12] if digest else ""
+
+
+def repeated_reviews(runs):
+    """Only associate records with the same ID and title. Run labels imply no independence."""
+    groups = {}
+    for index, run in enumerate(runs, 1):
+        for family, status in (("source_supported_candidates", "source supported"),
+                               ("unresolved_hypotheses", "unresolved"),
+                               ("rejected_candidates", "rejected")):
+            for case in run.get(family) or []:
+                if case.get("id") and case.get("title"):
+                    key = (case["id"], case["title"])
+                    groups.setdefault(key, []).append((index, status, case))
+    lines = []
+    for (identifier, title), records in groups.items():
+        if len({index for index, _, _ in records}) < 2:
+            continue
+        lines.extend([f"**{clean(identifier)} · {clean(title)}**", ""])
+        revisions = {revision_label(runs[index - 1]) for index, _, _ in records}
+        if len(revisions - {""}) > 1:
+            lines.extend(["Source versions differ. Read each verdict in the context of its run.", ""])
+        for index, status, case in records:
+            revision = revision_label(runs[index - 1])
+            suffix = f" · {clean(revision)}" if revision else ""
+            lines.append(f"- Run {index} · {status}{suffix}")
+            lines.extend(review_notes(case))
+        lines.append("")
+    return lines
+
+
 def ranked(findings):
     order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
     return sorted(findings, key=lambda f: (order.get(f.get("severity"), 5), f["id"]))
@@ -64,14 +156,23 @@ def render(review, audience):
         return json.dumps(review, indent=2, ensure_ascii=False) + "\n"
     snapshot = review["snapshot"]
     findings = ranked(review["findings"])
-    audit = review.get("perplexity_audit") or {}
-    source_cases = list(audit.get("source_supported_candidates", []))
-    source_ids = {case.get("id") for case in source_cases}
-    for addendum in review.get("audit_addenda") or []:
-        for case in addendum.get("source_supported_candidates") or []:
-            if case.get("id") not in source_ids:
-                source_cases.append(case)
-                source_ids.add(case.get("id"))
+    runs = list(report_runs(review))
+    audit = runs[0] if runs else {}
+    records = [dict(case, _run=index, _unresolved=key == "unresolved_hypotheses")
+               for index, run in enumerate(runs, 1)
+               for key in ("source_supported_candidates", "unresolved_hypotheses")
+               for case in run.get(key) or []]
+    counts = Counter(case.get("id") for case in records)
+    source_cases, seen = [], set()
+    for case in records:
+        if case.get("id") and counts[case["id"]] > 1:
+            case["_display_id"] = f"{case['id']} (run {case['_run']})"
+        key = (case.get("id"), case.get("title"))
+        if not case["_unresolved"] and key not in seen:
+            source_cases.append(case)
+            seen.add(key)
+    questions = owner_questions(records)
+
     def candidate_rank(case):
         severity = str(case.get("severity") or "").split("(", 1)[0].lower()
         return next((rank for word, rank in (("critical", 0), ("high", 1),
@@ -142,7 +243,7 @@ def render(review, audience):
                 path = first + (f" (+{len(path)-1} steps)" if len(path) > 1 else "")
             next_test = (case.get("next_test") or case.get("next_validation")
                          or case.get("validation_step") or "Trace the source path and validate the condition")
-            queue.append(f"**{clean(case['id'])} · source-supported candidate, runtime unverified** — "
+            queue.append(f"**{clean(case.get('_display_id') or case['id'])} · source-supported candidate, runtime unverified** — "
                          f"{brief(case.get('title'), 170)} Entry: {brief(path, 125)} "
                          f"Next test: {brief(next_test, 230, sentence=True)}")
         for index, idea in enumerate((threat.get("agent_analysis") or {}).get("attack_ideas", [])):
@@ -224,13 +325,22 @@ def render(review, audience):
                  if "not presumed" in area.get("live_target_relation", "")]
         if areas:
             lines.append(f"{clean(', '.join(areas))} was reviewed as repository content; deployment on the target is unverified.")
+        if questions:
+            lines.append(f"Questions for owners ({len(questions)})")
+            lines.extend(f"- {brief(q)} ({clean(', '.join(ids))})" for q, ids in list(questions.items())[:3])
         lines.append("The technical report and partner JSON retain the full evidence, source traces, and omitted queue items.")
         return "\n".join(lines) + "\n"
+    if questions and audience == "executive":
+        lines.extend([f"**Questions for owners** {len(questions)} in the technical report.", ""])
+    if questions and audience == "technical":
+        lines.extend(["## Questions for owners", ""])
+        lines.extend(f"- {clean(q)} ({clean(', '.join(ids))})" for q, ids in questions.items())
+        lines.append("")
     scope = review["scope"]
     lines.extend(["## Scope and coverage", "",
                   f"{scope['source_files_checked']} files checked; {scope['files_parsed']} parsed; {scope['unreadable_files']} unreadable. "
                   f"{len(scope['imported_reports'])} scanner reports imported. Runtime testing: {review['coverage']['runtime']['state']}.", ""])
-    if audit:
+    if runs:
         coverage = audit.get("coverage") or {}
         validation = audit.get("validation") or {}
         observed = coverage.get("source_paths_read", coverage.get("source_paths_mentioned_in_sandbox", 0))
@@ -243,7 +353,7 @@ def render(review, audience):
             (f" of {coverage['areas_discovered']} discovered" if isinstance(coverage.get('areas_discovered'), int) else "; repository-wide total not enumerated") + "; " +
             f"{open_gaps} open coverage gaps. "
             f"Validation: {clean(validation.get('engine') or 'none')} / {clean(validation.get('state') or 'not run')}.", ""])
-        for extra in review.get("audit_addenda") or []:
+        for extra in runs[1:]:
             c = extra.get("coverage") or {}
             lines.extend([f"Additional Agent run: {c.get('areas_touched', 0)}/{c.get('areas_discovered', 'unknown')} areas sampled; "
                 f"{c.get('source_paths_mentioned_in_sandbox', 0)}/{extra.get('source_files', 'unknown')} paths observed. "
@@ -260,8 +370,23 @@ def render(review, audience):
                     refs = path
                 next_test = (case.get("next_test") or case.get("next_validation")
                              or case.get("validation_step") or "Trace and validate the source path")
-                lines.append(f"- **{clean(case['id'])} · {clean(case.get('severity') or 'unknown')}** — {clean(case['title'])}. "
+                lines.append(f"- **{clean(case.get('_display_id') or case['id'])} · {clean(case.get('severity') or 'unknown')}** — {clean(case['title'])}. "
                     f"Source: {brief(refs, 240)}. Next test: {clean(next_test)}")
+                if audience == "technical":
+                    lines.extend(review_notes(case))
+            lines.append("")
+    if audience == "technical":
+        history = repeated_reviews(runs)
+        if history:
+            lines.extend(["### Review history across runs", "", *history])
+        changed = [case for run in runs for case in run.get("rejected_candidates") or []
+                   if (case.get("verification") or {}).get("verdict") == "supported"
+                   and (case.get("final_review") or {}).get("verdict") == "rejected"]
+        if changed:
+            lines.extend(["### Rejected after final review", ""])
+            for case in changed:
+                lines.append(f"- **{clean(case.get('id'))}** {clean(case.get('title'))}")
+                lines.extend(review_notes(case))
             lines.append("")
     if review.get("repository_areas"):
         lines.extend(["## Repository areas", "", "| Path | Purpose | Live target relation |", "| --- | --- | --- |"])

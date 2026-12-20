@@ -42,3 +42,11 @@ The current lifecycle fields are an initial snapshot, not a mutable workflow. Cr
 | Native Perplexity chat | `--format chat` | A short top-five queue with stable IDs, a validation action, and an explicit unverified label. The complete case file remains accessible as an artifact; chat text is a projection, not a new source of truth. |
 
 Do not mix audience visibility with validation state. A management view can hide exploit detail without changing a case's status. Conversely, a polished technical report must not elevate scanner output to confirmed exploitation. The snapshot records exactly what this harness observed; Breachloom's live testing creates separate evidence.
+
+## Conditions and review history
+
+The finding dialog and technical report show **Holds if** from `holds_if` or existing `preconditions`. A prerequisite alone does not establish whether a deployment meets it.
+
+**Questions for owners** groups identical questions and keeps the associated record IDs. A source record can supply `owner_question` (text) or `owner_questions` (a list of strings). Otherwise an explicit `holds_if` prompts for confirmation, or an unresolved record can supply a question in `verification.missing_check` appears verbatim. Ordinary preconditions do not create owner tasks. The executive view shows the count and chat previews up to three questions.
+
+**Review history** shows the recorded source challenge and final review separately. Across runs, records must match on both ID and title. Run numbers follow report order. Matching ledger hashes or inventory response IDs identify repeated imports. Revision labels distinguish commits and snapshots when available. Separate runs do not establish reviewer independence. Rejections after a supported challenge retain both reasons in a separate section. Partner JSON retains the original records.

@@ -370,3 +370,8 @@ body:has(.report-reader[open]){overflow:hidden}
 .report-md table{display:block;overflow:auto}
 .reader-field .report-md p{white-space:normal}
 .cell-value .report-md :is(pre,table){margin:0;padding:0;color:inherit;background:none;white-space:normal;overflow:hidden}
+
+.owner-panel summary{font-weight:600;color:var(--ink)}
+.owner-panel li{padding:12px 4px;border-bottom:1px solid var(--line)}
+.owner-panel li:last-child{border:0}
+.owner-ref{color:var(--accent);background:var(--tint);margin-top:7px;font-size:12px;padding:4px 9px;white-space:normal;overflow-wrap:anywhere}

@@ -1,10 +1,40 @@
 import json
 import unittest
 
-from security_views import render
+from security_views import owner_questions, render, repeated_reviews, report_runs
 
 
 class SecurityViewsTest(unittest.TestCase):
+    def test_repeated_import_is_distinct_from_another_run_of_same_revision(self):
+        run = {"source_digest": "same", "ledger_sha256": "first"}
+        second = dict(run, ledger_sha256="second")
+        review = {"perplexity_audit": run, "audit_addenda": [run, second]}
+        self.assertEqual(list(report_runs(review)), [run, second])
+
+    def test_conditions_and_owner_questions_are_separate(self):
+        cases = [{"id": "A", "preconditions": "Signed in"},
+                 {"id": "B", "holds_if": "Feature enabled"},
+                 {"id": "C", "holds_if": "unknown"},
+                 {"id": "D", "verification": {"missing_check": "Resolved?"}},
+                 {"id": "E", "_unresolved": True, "verification": {"missing_check": "Which region?"}}]
+        self.assertEqual(owner_questions(cases), {
+            "Does this condition apply? Feature enabled": ["B"], "Which region?": ["E"]})
+
+    def test_history_keeps_run_outcomes_and_ignores_id_collisions(self):
+        case = {"id": "C1", "title": "Shared record"}
+        history = repeated_reviews([
+            {"source_commit": "abc", "source_supported_candidates": [case]},
+            {"source_commit": "def", "rejected_candidates": [dict(case, final_review={"verdict": "rejected", "reason": "Different scope"})]},
+            {"unresolved_hypotheses": [dict(case, title="Unrelated")]},
+        ])
+        text = "\n".join(history)
+        self.assertIn("Run 1 · source supported", text)
+        self.assertIn("Run 2 · rejected", text)
+        self.assertIn("Source versions differ", text)
+        self.assertIn("commit abc", text)
+        self.assertIn("Different scope", text)
+        self.assertNotIn("Unrelated", text)
+
     def test_chat_uses_latest_enumerated_coverage_and_runtime_count(self):
         review = {"schema_version": "security-review-v2",
             "snapshot": {"project": "sample", "generated_at": "2026-12-16T00:00:00Z"},
@@ -104,10 +134,26 @@ class SecurityViewsTest(unittest.TestCase):
             "bypass_condition": "Caller selects trusted origin", "next_check": "Retest on target",
             "references": [{"path": "private/path.py", "line": 8, "source_line": "if not trusted: validate(url)"}],
             "references_rejected": 0}]}
+        audit = review["perplexity_audit"]
+        first, second = audit["source_supported_candidates"]
+        first.update(holds_if="Shared workspace enabled", owner_question="Which workspace is active?")
+        second.update(owner_questions=["Which workspace is active?"], preconditions="N/A")
+        audit["rejected_candidates"] = [{"id": "C3", "title": "Prior interpretation",
+            "verification": {"verdict": "supported", "reason": "First opinion"},
+            "final_review": {"verdict": "rejected", "reason": "Corrected interpretation"}}]
         technical = render(review, "technical")
+        self.assertIn("**Holds if** Shared workspace enabled", technical)
+        self.assertNotIn("**Holds if** N/A", technical)
+        self.assertEqual(technical.count("Which workspace is active?"), 1)
+        self.assertIn("(C1, C2)", technical)
+        self.assertIn("Rejected after final review", technical)
+        self.assertIn("First opinion", technical)
+        self.assertIn("Corrected interpretation", technical)
         executive = render(review, "executive")
         chat = render(review, "chat")
         partner = json.loads(render(review, "partner"))
+        self.assertNotIn("Corrected interpretation", executive)
+        self.assertIn("Which workspace is active?", chat)
         self.assertIn("secret detail", technical)
         self.assertIn("Only owners read records", technical)
         self.assertIn("request.args.get", technical)

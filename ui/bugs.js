@@ -14,14 +14,69 @@ function focusRiskFinding(kind,encodedId){
 }
 
 
+// Display recorded conditions without turning every prerequisite into an owner task.
+function conditionText(item){
+ const text=[item.holds_if,item.preconditions,item.source_audit?.preconditions].find(v=>typeof v==='string'&&v.trim());
+ return text&&!/^(none|n\/a|unknown|not applicable|not specified)\.?$/i.test(text.trim())?text.trim():'';
+}
+function ownerQuestions(item){
+ const explicit=[item.owner_question,...(Array.isArray(item.owner_questions)?item.owner_questions:[])]
+  .filter(q=>typeof q==='string'&&q.trim()).map(q=>q.trim());
+ if(explicit.length)return explicit;
+ if(typeof item.holds_if==='string'&&item.holds_if.trim()&&conditionText(item))return ['Does this condition apply? '+conditionText(item)];
+ const missing=item.verification?.missing_check;
+ return item._outcome==='Unresolved'&&typeof missing==='string'&&missing.trim().endsWith('?')?[missing.trim()]:[];
+}
+function groupReviewHistory(items){
+ const groups=new Map();
+ for(const item of items){
+  if(!item.id||!item.title||!item._run_label)continue;
+  const key=JSON.stringify([item.id,item.title]);
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(item);
+ }
+ for(const group of groups.values()){
+  if(new Set(group.map(item=>item._run_label)).size<2)continue;
+  const history=group.map(({_run_label,_revision,_outcome,verification,final_review})=>({_run_label,_revision,_outcome,verification,final_review}));
+  for(const item of group)item._history=history;
+ }
+}
+function reviewHistory(item){
+ const rows=(item._history||[item]).map(entry=>{
+  const stages=[['Source challenge',entry.verification],['Final review',entry.final_review]]
+   .filter(([,check])=>check?.verdict);
+  const label=item._history?`<h4>${esc([entry._run_label,entry._revision,entry._outcome].filter(Boolean).join(' · '))}</h4>`:'';
+  return label+stages.map(([name,check])=>
+   `<p><b>${name}</b> · ${esc(check.verdict)}</p>${check.reason?markdown(check.reason):''}`).join('');
+ }).join('');
+ const revisions=new Set((item._history||[]).map(row=>row._revision).filter(Boolean));
+ const note=revisions.size>1?'<p class="sub">Source versions differ. Read each verdict in the context of its run.</p>':'';
+ return readerField('Review history',note+rows);
+}
+function ownerPanel(items){
+ const questions=new Map();
+ for(const item of items){
+  for(const question of ownerQuestions(item)){
+   const key=question.replace(/\s+/g,' ');
+   if(!questions.has(key))questions.set(key,new Set());
+   questions.get(key).add(item);
+  }
+ }
+ if(!questions.size)return '';
+ const rows=[...questions].map(([question,items])=>{
+  const links=[...items].map(item=>`<button class="owner-ref" data-owner-index="${item.index}">${esc(item._display_id||item.id||item.title)}</button>`).join(' ');
+  return `<li>${mdTitle(question)}<div>${links}</div></li>`;
+ });
+ return `<details class="panel owner-panel"><summary>Questions for owners (${rows.length})</summary><ol>${rows.join('')}</ol></details>`;
+}
 function reportItem(kind,f,state,fields,extra=''){
  const severity=riskSeverityParts(f.severity);
  const title=f.title||f.statement||f.id||'Untitled';
- const meta=[f._display_id||f.id,f.environment||f.scope].filter(Boolean).join(' · ');
- const detail=[['Risk qualification',severity.note],...fields].filter(([,value])=>value).map(([label,value])=>readerField(label,markdown(value))).join('');
+ const meta=[f._display_id||f.id,f._run_label&&!f._display_id?.includes(f._run_label)?f._run_label:'',f._revision,f.environment||f.scope].filter(Boolean).join(' · ');
+ const detail=[['Holds if',conditionText(f)],['Questions for owners',ownerQuestions(f).join('\n')],['Risk qualification',severity.note],...fields].filter(([,value])=>value).map(([label,value])=>readerField(label,markdown(value))).join('');
  const tag=`<span class="risk-sev ${esc(severity.level)}">${esc(severity.level)}</span>`;
  const status=`<span class="item-status" data-state="${esc(state)}">${esc(String(state||'Unverified').replaceAll('_',' '))}</span>`;
- return `<div class="report-item">${riskMarker(kind,f)}<button class="inspect" aria-haspopup="dialog">${tag}<span class="item-title" data-title="${esc(title)}">${mdTitle(title)}</span>${status}<span aria-hidden="true">›</span></button><template><div class="reader-meta">${tag}${status}${esc(meta)}</div>${detail}${extra}</template></div>`;
+ return `<div class="report-item" data-group="${esc(kind)}">${riskMarker(kind,f)}<button class="inspect" aria-haspopup="dialog">${tag}<span class="item-title" data-title="${esc(title)}">${mdTitle(title)}</span>${status}<span aria-hidden="true">›</span></button><template><div class="reader-meta">${tag}${status}${esc(meta)}</div>${detail}${reviewHistory(f)}${extra}</template></div>`;
 }
 function runtimeItems(review,related=false){
  const v=review.breachloom_validation;
@@ -45,8 +100,10 @@ function showSecurityBugs(){
  const unresolved=auditRows(review,'unresolved_hypotheses');
  const sourceFindings=auditRows(review,'source_supported_candidates');
  for(const candidate of findings.filter(f=>f.category==='perplexity_source_audit')){
-  if(!sourceFindings.some(f=>f.id===candidate.id))sourceFindings.push(candidate);
+  if(!sourceFindings.some(f=>f.id===candidate.id))sourceFindings.push({...candidate});
  }
+ const rejectedCases=auditRows(review,'rejected_candidates');
+ groupReviewHistory([...sourceFindings,...unresolved,...rejectedCases]);
  const scannerFindings=findings.filter(f=>f.category!=='perplexity_source_audit');
  const dismissedScanner=scannerFindings.filter(f=>f.triage?.disposition==='dismissed_after_source_review').length;
  const validated=(review.breachloom_validation?.findings||[]).filter(f=>f.status==='confirmed').length;
@@ -87,9 +144,32 @@ function showSecurityBugs(){
   });
   $('#content').insertAdjacentHTML('beforeend',panel('Source leads and runtime outcome','<p class="sub">Risk reflects the source rating. Status reflects deployment validation.</p>'+rows.join('')));
  }
+ const ownerItems=[...sourceFindings,...unresolved];
+ const counts=new Map();
+ for(const item of ownerItems)counts.set(item.id,(counts.get(item.id)||0)+1);
+ const questions=ownerPanel(ownerItems.map((item,index)=>({...item,index,
+  _display_id:counts.get(item.id)>1&&item._run_label?`${item.id} (${item._run_label})`:item.id})));
+ if(questions){
+  $('#content').insertAdjacentHTML('beforeend',questions);
+  const section=$('#content').lastElementChild;
+  section.onclick=event=>{
+   const ref=event.target.closest('.owner-ref');
+   if(!ref)return;
+   const buttons=$('#content').querySelectorAll('[data-group="source"] .inspect,[data-group="unresolved"] .inspect');
+   const target=buttons[Number(ref.dataset.ownerIndex)];
+   if(target)openReader(target);
+  };
+ }
+ const changed=rejectedCases.filter(f=>f.verification?.verdict==='supported'&&f.final_review?.verdict==='rejected');
+ if(changed.length){
+  const rows=changed.map(f=>reportItem('rejected',f,'Rejected',[]));
+  $('#content').insertAdjacentHTML('beforeend',`<details class="panel"><summary>Rejected after final review (${rows.length})</summary>${rows.join('')}</details>`);
+ }
  if(unresolved.length){
-  const rows=unresolved.map(h=>[esc((h._display_id||h.id||'')+' · '+(h.title||h.statement||'')),esc(h.followup?.assessment||h.why_unresolved||h.reason||'Evidence incomplete'),esc(h.followup?.next_test||h.next_validation||h.next_check||h.next_test||'Trace and validate the source path')]);
-  $('#content').insertAdjacentHTML('beforeend',panel('Unresolved source hypotheses',`<p class="sub">These are open questions from source review, not confirmed findings.</p>${table(['Hypothesis','Latest assessment','Next check'],rows)}`));
+  const rows=unresolved.map(h=>reportItem('unresolved',h,'Unresolved',[
+   ['Latest assessment',h.followup?.assessment||h.why_unresolved||h.reason||'Evidence incomplete'],
+   ['Next check',h.followup?.next_test||h.next_validation||h.next_check||h.next_test]]));
+  $('#content').insertAdjacentHTML('beforeend',panel('Unresolved source hypotheses',rows.join('')));
  }
  const audit=latestSourceAudit(review),c=audit?.coverage||{};
  if(audit){
