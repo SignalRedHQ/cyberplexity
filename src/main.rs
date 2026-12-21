@@ -164,18 +164,88 @@ fn include_campaign_billing(report: &mut Value) {
     }
 }
 
+/// Folder and file prefix of an interrupted campaign, from its `<prefix>-state.json` ledger.
+fn resume_paths(state: &Path) -> Result<(std::path::PathBuf, String), String> {
+    let name = state
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("--audit-resume needs a state file path")?;
+    let prefix = name
+        .strip_suffix("-state.json")
+        .ok_or("--audit-resume expects a <prefix>-state.json campaign ledger")?;
+    let dir = state
+        .canonicalize()
+        .map_err(|e| format!("Campaign state {}: {e}", state.display()))?
+        .parent()
+        .ok_or("Campaign state has no folder")?
+        .to_path_buf();
+    if !dir.join(format!("{prefix}-baseline.json")).is_file() {
+        return Err(format!(
+            "No {prefix}-baseline.json beside the campaign state"
+        ));
+    }
+    Ok((dir, prefix.to_string()))
+}
+
+/// Continue an interrupted campaign with its saved baseline and ledger, then finish the report.
+fn resume_campaign(cli: &cli::Cli) -> Result<u8, String> {
+    let state = cli
+        .audit_resume
+        .as_deref()
+        .ok_or("--audit-resume missing")?;
+    let (dir, prefix) = resume_paths(state)?;
+    let root = cli.project.canonicalize().map_err(|e| e.to_string())?;
+    let baseline: Value = serde_json::from_slice(
+        &fs::read(dir.join(format!("{prefix}-baseline.json"))).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Campaign baseline: {e}"))?;
+    if baseline["schema_version"] != 8 || !baseline["security_review"].is_object() {
+        return Err("--audit-resume requires a Cyberplexity schema 8 baseline".into());
+    }
+    let mut output = match run_source_campaign(cli, &root, &baseline) {
+        Ok(enriched) => enriched,
+        Err(error) => {
+            let mut output = baseline;
+            if let Some(rows) = output["api_errors"].as_array_mut() {
+                rows.push(json!(error));
+            }
+            output["decision"] = json!("incomplete");
+            output
+        }
+    };
+    security_review::refresh_priorities(&mut output["security_review"]);
+    if let Some(path) = cli.dashboard.as_deref() {
+        dashboard::write(path, &output)?;
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
+    );
+    Ok(match output["decision"].as_str().unwrap_or("incomplete") {
+        "review_required" => 1,
+        "incomplete" => 2,
+        _ => 0,
+    })
+}
+
 fn run_source_campaign(cli: &cli::Cli, root: &Path, baseline: &Value) -> Result<Value, String> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/audit_campaign.py");
     if !script.is_file() {
         return Err("Source audit script is unavailable".into());
     }
+    let resumed = cli.audit_resume.as_deref().map(resume_paths).transpose()?;
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%f");
     let project = root
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("project");
-    let prefix = format!("{project}-source-audit-{stamp}");
-    let out_dir = if let Some(parent) = cli
+    let fresh_prefix = format!("{project}-source-audit-{stamp}");
+    let prefix = resumed
+        .as_ref()
+        .map_or(fresh_prefix, |(_, prefix)| prefix.clone());
+    let out_dir = if let Some((dir, _)) = resumed.as_ref() {
+        dir.clone()
+    } else if let Some(parent) = cli
         .dashboard
         .as_deref()
         .and_then(Path::parent)
@@ -197,11 +267,13 @@ fn run_source_campaign(cli: &cli::Cli, root: &Path, baseline: &Value) -> Result<
     let baseline_path = out_dir.join(format!("{prefix}-baseline.json"));
     let state_path = out_dir.join(format!("{prefix}-state.json"));
     let output_path = out_dir.join(format!("{prefix}-report.json"));
-    fs::write(
-        &baseline_path,
-        serde_json::to_vec(baseline).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("Source audit baseline: {e}"))?;
+    if resumed.is_none() {
+        fs::write(
+            &baseline_path,
+            serde_json::to_vec(baseline).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("Source audit baseline: {e}"))?;
+    }
     let mut cmd = Command::new("python3");
     cmd.arg(script)
         .arg(root)
@@ -234,6 +306,12 @@ fn run_source_campaign(cli: &cli::Cli, root: &Path, baseline: &Value) -> Result<
     }
     if let Some(brief) = cli.audit_brief.as_deref() {
         cmd.arg("--audit-brief").arg(brief);
+    }
+    for prefix in &cli.audit_focus_prefix {
+        cmd.arg("--focus-prefix").arg(prefix);
+    }
+    for prefix in &cli.audit_exclude_prefix {
+        cmd.arg("--exclude-prefix").arg(prefix);
     }
     if let Some(lens) = cli.audit_initial_lens.as_deref() {
         cmd.arg("--initial-lens").arg(lens);
@@ -287,6 +365,9 @@ fn run() -> Result<u8, String> {
     let started = std::time::Instant::now();
     let mut cli = cli::Cli::parse();
     configure_project_key(&cli)?;
+    if cli.audit_resume.is_some() {
+        return resume_campaign(&cli);
+    }
     if let Some(report_path) = cli.breachloom_results_from_report.as_deref() {
         if fs::metadata(report_path).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
             return Err("Existing review exceeds 64 MB".into());

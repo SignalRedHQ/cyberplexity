@@ -328,3 +328,21 @@ fn project_key_ignores_empty_assignments_and_unrelated_settings() {
         Some("file-key")
     );
 }
+
+#[test]
+fn audit_resume_reuses_the_ledger_folder_and_prefix() {
+    let dir = std::env::temp_dir().join(format!("cyberplexity-resume-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("example-source-audit-1-state.json");
+    std::fs::write(&state, "{}").unwrap();
+    assert!(
+        super::resume_paths(&state).is_err(),
+        "baseline must exist beside the ledger"
+    );
+    std::fs::write(dir.join("example-source-audit-1-baseline.json"), "{}").unwrap();
+    let (folder, prefix) = super::resume_paths(&state).unwrap();
+    assert_eq!(folder, dir.canonicalize().unwrap());
+    assert_eq!(prefix, "example-source-audit-1");
+    assert!(super::resume_paths(&dir.join("example-source-audit-1-report.json")).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

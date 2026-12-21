@@ -76,6 +76,10 @@ def parse(argv):
     parser.add_argument("--perplexity-env-file", type=Path,
                         help="Local Perplexity key file. Takes precedence over .env and the shell.")
     parser.add_argument("--subdir", help="Review only this subfolder of a URL target")
+    parser.add_argument("--focus", action="append", default=[], metavar="PATH",
+                        help="Audit only this path prefix within the reviewed tree (repeatable), e.g. --focus packages/auth")
+    parser.add_argument("--exclude", action="append", default=[], metavar="PATH",
+                        help="Leave this path prefix out of the audit (repeatable)")
     parser.add_argument("--instructions-base64", help=argparse.SUPPRESS)
     parser.add_argument("--no-scan", action="store_true", help="Skip the dependency and code scanner step")
     parser.add_argument("--no-codeql", action="store_true", help="Skip CodeQL while keeping other scanners enabled")
@@ -103,6 +107,9 @@ def parse(argv):
         args.codeql_eligible = False
     args.project = args.project or project_name(args.target)
     args.name = args.name or f"{args.mode}-{time.strftime('%Y%m%d-%H%M%S')}"
+    # Area focus/exclude ride through to the binary, which forwards them to the campaign.
+    extra += [f"--audit-focus-prefix={p}" for p in args.focus if p.strip()]
+    extra += [f"--audit-exclude-prefix={p}" for p in args.exclude if p.strip()]
     return args, extra
 
 

@@ -25,6 +25,15 @@ def serve(handler):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_focus_and_exclude_become_binary_passthrough_flags(self):
+        args, extra = review.parse(["https://example.com/a/b", "--focus", "src/auth",
+                                    "--focus", "src/pay", "--exclude", "tests", "--audit-max-waves=2"])
+        self.assertEqual((args.focus, args.exclude), (["src/auth", "src/pay"], ["tests"]))
+        self.assertEqual(extra, ["--audit-max-waves=2", "--audit-focus-prefix=src/auth",
+                                 "--audit-focus-prefix=src/pay", "--audit-exclude-prefix=tests"])
+        plain, plain_extra = review.parse(["https://example.com/a/b"])
+        self.assertEqual((plain.focus, plain.exclude, plain_extra), ([], [], []))
+
     def test_unknown_options_go_to_the_binary_unchanged(self):
         args, extra = review.parse(["https://example.com/acme/widget.git", "--audit-max-waves=2", "--section=crypto"])
         self.assertEqual((args.where, args.mode, args.project), ("local", "full", "widget"))
