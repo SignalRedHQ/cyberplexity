@@ -9,7 +9,7 @@ function comparisonPanel(q){
  const counts=[...stats].map(([label,n])=>badge(n+' '+label.toLowerCase(),['New','Changed','Not rechecked','Policy changed','Possible move'].includes(label))).join(' ');
  const prior=c.generated_at?'Compared with '+new Date(c.generated_at).toLocaleString():'Compared with the previous report';
  const warning=c.license_policy_changed?'<p class="note warn">The license allowlist changed. Review affected declarations again.</p>':'';
- const absent=c.absent.length?`<details id="priorItems"><summary>Previous items outside this queue (${c.absent.length})</summary>
+ const absent=c.absent.length?`<details id="priorItems">${disclosure('Previous items outside this queue',c.absent.length,'history')}
   <p class="sub">A missing item can reflect a change in scope or settings. Check the original evidence before closing it.</p>
   ${table(['Previous evidence','Last status','Change'],c.absent.map(i=>[
     esc(qualityLocation(i.location))+'<small>'+esc(i.tool)+' · '+esc(i.rule)+'</small>'+esc(i.message),
@@ -114,7 +114,7 @@ function showQuality(){
       stats.set(key,(stats.get(key)||0)+1);
    }
    const policy=q.allowed.length?'Exact declarations on the allowlist · '+q.allowed.join(' · '):'No allowlist supplied. Declarations are recorded without approval.';
-   $('#content').insertAdjacentHTML('beforeend',panel('Bill of materials',`<div id="licenseSummary" class="row"><p>${esc([...stats].map(([k,v])=>v+' '+k).join(' · '))}</p><button id="downloadBill">Export CycloneDX ↓</button></div><p class="sub">${esc(policy)}</p><details><summary>Show ${packages.length} components</summary>${table(['Component','Declaration','Status'],packages.map(p=>[esc(p.name)+'<small>'+esc(get(p,'ecosystem'))+' · '+esc(p.version||get(p,'requirement')||'Unresolved')+'</small>',esc(licenses(p)),esc(get(p,'license-status'))]))}</details>`));
+   $('#content').insertAdjacentHTML('beforeend',panel('Bill of materials',`<div id="licenseSummary" class="row"><p>${esc([...stats].map(([k,v])=>v+' '+k).join(' · '))}</p><button id="downloadBill">Export CycloneDX ↓</button></div><p class="sub">${esc(policy)}</p><details>${disclosure('Components',packages.length,'inventory')}${table(['Component','Declaration','Status'],packages.map(p=>[esc(p.name)+'<small>'+esc(get(p,'ecosystem'))+' · '+esc(p.version||get(p,'requirement')||'Unresolved')+'</small>',esc(licenses(p)),esc(get(p,'license-status'))]))}</details>`));
    $('#downloadBill').onclick=()=>downloadJson(q.sbom,'bom.cdx.json');
  }
  document.querySelectorAll('[data-bucket]').forEach(link=>link.onclick=event=>{

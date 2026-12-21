@@ -76,8 +76,9 @@ def parse(argv):
     parser.add_argument("--subdir", help="Review only this subfolder of a URL target")
     parser.add_argument("--instructions-base64", help=argparse.SUPPRESS)
     parser.add_argument("--no-scan", action="store_true", help="Skip the dependency and code scanner step")
+    parser.add_argument("--no-codeql", action="store_true", help="Skip CodeQL while keeping other scanners enabled")
     parser.add_argument("--codeql-eligible", action="store_true",
-                        help="Confirm that CodeQL's terms allow scanning this source")
+                        help="Confirm CodeQL use rights for other source; public GitHub open-source repos are checked by default")
     parser.add_argument("--no-threat-analysis", action="store_true")
     parser.add_argument("--timeout", default="4h", help="Cloud only: stop the session after this long")
     parser.add_argument("--in-cloud", action="store_true", help=argparse.SUPPRESS)
@@ -242,7 +243,8 @@ def run_here(args, extra):
             say("[review] Semgrep is not installed: threat analysis is skipped and recorded as a gap")
     ensure_project(args.project, repository)
     data = {"project": args.project, "mode": args.mode, "name": args.name, "instructions": brief_text(args),
-            "scan": not args.no_scan, "codeql_eligible": args.codeql_eligible,
+            "scan": not args.no_scan, "codeql_enabled": not args.no_codeql,
+            "codeql_eligible": args.codeql_eligible,
             "clean_copy": args.clean_copy or bool(args.commit and is_folder(args.target))}
     if args.commit:
         data["commit"] = args.commit
@@ -385,7 +387,8 @@ def run_cloud(args, extra):
     brief = brief_text(args)
     if brief.strip():
         inner += ["--instructions-base64", base64.b64encode(brief.encode()).decode()]
-    inner += [flag for flag, on in (("--no-scan", args.no_scan), ("--codeql-eligible", args.codeql_eligible),
+    inner += [flag for flag, on in (("--no-scan", args.no_scan), ("--no-codeql", args.no_codeql),
+                                    ("--codeql-eligible", args.codeql_eligible),
                                     ("--no-threat-analysis", args.no_threat_analysis)) if on]
     origin = os.environ.get("BREACHLOOM_API_URL")
     if origin and "--audit-validation=breachloom" in extra and not any(

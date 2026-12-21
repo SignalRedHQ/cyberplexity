@@ -12,6 +12,8 @@ import zipfile
 from pathlib import Path
 from urllib import error, parse, request
 
+from deep_audit import project_file_key
+
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ("cyberplexity-plan", "cyberplexity-evidence", "cyberplexity-report")
 
@@ -66,9 +68,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--update", action="store_true", help="Revise changed skills in place")
     args = parser.parse_args()
-    key = os.environ.get("PERPLEXITY_API_KEY")
+    key = project_file_key(ROOT / ".env") or os.environ.get("PERPLEXITY_API_KEY")
     if not key:
-        sys.exit("Export PERPLEXITY_API_KEY first.")
+        sys.exit("Set PERPLEXITY_API_KEY in .env or the shell.")
     path = ROOT / ".cyberplexity-skills.json"
     skills = json.loads(path.read_text()) if path.exists() else {}
     for name in NAMES:

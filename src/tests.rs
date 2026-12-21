@@ -314,3 +314,17 @@ fn full_source_audit_budget_and_validation_flags_parse() {
             .is_err()
     );
 }
+
+#[test]
+fn project_key_ignores_empty_assignments_and_unrelated_settings() {
+    assert_eq!(
+        project_file_key("PERPLEXITY_API_KEY=''\nOTHER=ignored"),
+        None
+    );
+    assert_eq!(
+        project_file_key(
+            "PERPLEXITY_API_KEY=old\nexport PERPLEXITY_API_KEY = 'file-key'\nPERPLEXITY_API_KEY=\n"
+        ),
+        Some("file-key")
+    );
+}

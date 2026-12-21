@@ -1,0 +1,320 @@
+"""Deterministic inputs for dependency reachability and historical-fix review.
+
+An advisory match is a lead, and an import is only evidence of use. Neither
+establishes that the vulnerable function is reachable from an attacker.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 in some cloud images
+    import tomli as tomllib
+from urllib import error, request
+
+OSV = "https://api.osv.dev/v1/querybatch"
+ECOSYSTEMS = {"Cargo.lock": "crates.io", "Cargo.toml": "crates.io",
+    "package-lock.json": "npm", "package.json": "npm", "go.mod": "Go",
+    "pyproject.toml": "PyPI", "requirements.txt": "PyPI"}
+EXACT = re.compile(r"^v?\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$")
+SECURITY = re.compile(r"security|vulnerab|CVE-[0-9]|GHSA-|RUSTSEC-|auth(orization)? bypass|"
+    r"out.of.bounds|overflow|injection|information disclosure|path traversal", re.I)
+DEFINITION = re.compile(r"\b(?:fn|func|def|function|class|struct|impl)\s+([A-Za-z_][A-Za-z_0-9]*)")
+UNPARSED_LOCKS = {"pnpm-lock.yaml", "yarn.lock", "uv.lock", "poetry.lock", "Pipfile.lock",
+    "Gemfile.lock", "composer.lock", "gradle.lockfile", "packages.lock.json"}
+SKIP_DIRS = {".git", "node_modules", "target", "vendor", ".venv", "dist", "build", ".cache"}
+
+
+def unparsed_lockfiles(root, limit=100):
+    """Name lockfiles the exact-version OSV inventory cannot currently enumerate."""
+    root = Path(root)
+    paths = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
+        for name in files:
+            if name in UNPARSED_LOCKS:
+                paths.append(str((Path(folder) / name).relative_to(root)))
+                if len(paths) >= limit:
+                    return paths, True
+    return paths, False
+
+
+def dependencies(report):
+    """Inventory every exact version; do not mistake a semver constraint for a resolved version."""
+    found, unresolved = {}, []
+    manifests = (report.get("inventory") or {}).get("manifests") or []
+    declared = set()
+    for manifest in manifests:
+        path = str(manifest.get("manifest") or "")
+        eco = ECOSYSTEMS.get(Path(path).name, "PyPI" if path.endswith("/requirements.txt") else None)
+        for component in manifest.get("components") or []:
+            kind = str(component.get("kind") or "")
+            if eco and component.get("name") and kind not in ("locked", "require"):
+                declared.add((eco, str(component["name"]).lower()))
+    for manifest in manifests:
+        path = str(manifest.get("manifest") or "")
+        name = Path(path).name
+        ecosystem = ECOSYSTEMS.get(name, "PyPI" if path.endswith("/requirements.txt") else None)
+        if not ecosystem:
+            continue
+        for component in manifest.get("components") or []:
+            package = str(component.get("name") or "")
+            raw = str(component.get("version") or "")
+            kind = str(component.get("kind") or "")
+            exact = bool(EXACT.fullmatch(raw)) and (kind in ("locked", "require")
+                or (name == "package.json" and kind in ("dependencies", "devDependencies")))
+            # A requirements line parsed as ==1.2 is exact, unlike >=1.2.
+            if ecosystem == "PyPI" and kind == "requirement":
+                exact = raw.startswith("==") and bool(EXACT.fullmatch(raw[2:]))
+            if not package or not exact:
+                unresolved.append({"package": package, "manifest": path, "constraint": raw[:80]})
+                continue
+            version = raw.lstrip("=").removeprefix("v")
+            key = (ecosystem, package.lower(), version)
+            row = found.setdefault(key, {"ecosystem": ecosystem, "package": package,
+                "version": version, "manifests": [], "kinds": []})
+            if path not in row["manifests"]:
+                row["manifests"].append(path)
+            if kind not in row["kinds"]:
+                row["kinds"].append(kind)
+    # A resolved lock record supersedes a declaration of the same package in that checkout.
+    rows = list(found.values())
+    for row in rows:
+        row["declared_direct"] = (row["ecosystem"], row["package"].lower()) in declared
+        row["transitive_candidate"] = (not row["declared_direct"] and "locked" in row["kinds"])
+    rows.sort(key=lambda row: (row["ecosystem"], row["package"].lower(), row["version"]))
+    return rows, unresolved
+
+
+def registry_packages(root, rows):
+    """Exclude local/workspace lock entries that share a name with a public registry package."""
+    root = Path(root).resolve()
+    cargo, npm = {}, {}
+    for row in rows:
+        for relative in row["manifests"]:
+            file = (root / relative).resolve()
+            if not file.is_relative_to(root) or not file.is_file():
+                continue
+            try:
+                if file.name == "Cargo.lock" and file not in cargo:
+                    packages = tomllib.loads(file.read_text(encoding="utf-8")).get("package") or []
+                    cargo[file] = {(str(item.get("name") or "").lower(), str(item.get("version") or "")):
+                        "crates.io" in str(item.get("source") or "") for item in packages}
+                elif file.name == "package-lock.json" and file not in npm:
+                    packages = json.loads(file.read_text(encoding="utf-8")).get("packages") or {}
+                    npm[file] = {(path.rsplit("node_modules/", 1)[-1].lower(), str(item.get("version") or "")):
+                        str(item.get("resolved") or "").startswith(("https://registry.npmjs.org/",
+                            "https://registry.yarnpkg.com/")) for path, item in packages.items() if path}
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+    eligible, excluded = [], []
+    for row in rows:
+        proofs = []
+        for relative in row["manifests"]:
+            file = (root / relative).resolve()
+            key = (row["package"].lower(), row["version"])
+            if file in cargo:
+                proofs.append(cargo[file].get(key))
+            elif file in npm:
+                proofs.append(npm[file].get(key))
+        if proofs and all(proof is False for proof in proofs):
+            excluded.append(dict(row, reason="local or non-public-registry lock entry"))
+        else:
+            eligible.append(row)
+    return eligible, excluded
+
+
+def query_osv(rows, deadline=None, batch_size=200, opener=request.urlopen):
+    """Query all exact packages, including response pagination; return honest partial coverage."""
+    matched, checked, errors = [], 0, []
+    queue = [(row, None) for row in rows]
+    while queue:
+        if deadline and datetime.now(timezone.utc).timestamp() >= deadline:
+            errors.append("OSV review stopped at the time budget")
+            break
+        batch, queue = queue[:batch_size], queue[batch_size:]
+        payload = {"queries": [dict(package={"ecosystem": row["ecosystem"], "name": row["package"]},
+            version=row["version"], **({"page_token": token} if token else {})) for row, token in batch]}
+        req = request.Request(OSV, data=json.dumps(payload).encode(), method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": "Cyberplexity/1.0"})
+        try:
+            with opener(req, timeout=45) as response:
+                results = json.load(response).get("results")
+            if not isinstance(results, list) or len(results) != len(batch) or not all(isinstance(item, dict) for item in results):
+                raise ValueError("OSV returned a result count different from the submitted batch")
+        except (OSError, ValueError, error.HTTPError) as exc:
+            errors.append(f"OSV batch failed after {checked} completed packages: {type(exc).__name__}")
+            break
+        for (row, token), result in zip(batch, results):
+            ids = sorted({str(v.get("id")) for v in result.get("vulns") or [] if isinstance(v, dict) and v.get("id")})
+            if ids:
+                matched.append(dict(row, advisory_ids=ids))
+            if result.get("next_page_token"):
+                queue.append((row, result["next_page_token"]))
+            else:
+                checked += 1
+    combined = {}
+    for row in matched:
+        key = row["ecosystem"], row["package"].lower(), row["version"]
+        previous = combined.setdefault(key, dict(row, advisory_ids=[]))
+        previous["advisory_ids"] = sorted(set(previous["advisory_ids"]) | set(row["advisory_ids"]))
+    return {"state": "complete" if not errors else "partial", "exact_versions": len(rows),
+        "checked_versions": checked, "advisory_matches": list(combined.values()), "errors": errors,
+        "source": "OSV package-and-version query; advisory IDs are unverified source leads"}
+
+
+def advisory_details(matches, limit=120, opener=request.urlopen):
+    """Fetch bounded advisory conditions for Agent tracing; report every omitted or failed ID."""
+    ids = list(dict.fromkeys(identifier for row in matches for identifier in row.get("advisory_ids") or []))
+    wanted = ids if limit == 0 else ids[:limit]
+    records, failed = {}, []
+    def fetch(identifier):
+        req = request.Request("https://api.osv.dev/v1/vulns/" + identifier,
+            headers={"Accept": "application/json", "User-Agent": "Cyberplexity/1.0"})
+        with opener(req, timeout=10) as response:
+            row = json.load(response)
+        if not isinstance(row, dict) or row.get("id") != identifier:
+            raise ValueError("OSV advisory ID mismatch")
+        return {"id": identifier, "summary": str(row.get("summary") or "")[:500],
+            "details": str(row.get("details") or "")[:900],
+            "references": [ref.get("url") for ref in row.get("references") or []
+                if isinstance(ref, dict) and str(ref.get("url") or "").startswith("https://")][:6]}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pending = {pool.submit(fetch, identifier): identifier for identifier in wanted}
+        for future in as_completed(pending):
+            identifier = pending[future]
+            try:
+                records[identifier] = future.result()
+            except (OSError, ValueError, error.HTTPError):
+                failed.append(identifier)
+    return {"records": records, "total_ids": len(ids), "fetched_ids": len(records),
+        "omitted_ids": ids[len(wanted):], "failed_ids": sorted(failed)}
+
+
+def import_sites(root, paths, package, ecosystem, limit=12):
+    """Find actual source imports; an absent import is not proof of unreachable code."""
+    module = package.lower().replace("-", "_").replace(".", "_")
+    if ecosystem == "Go":
+        pattern = re.compile(r'["\']' + re.escape(package) + r'(?:/[^"\']*)?["\']')
+    elif ecosystem == "npm":
+        pattern = re.compile(r'\b(?:from\s*|require\s*\(|import\s*\(|import\s*)["\']'
+            + re.escape(package) + r'(?:/[^"\']*)?["\']')
+    elif ecosystem == "crates.io":
+        pattern = re.compile(r'\b(?:use|extern\s+crate)\s+' + re.escape(module) + r'\b|\b'
+            + re.escape(module) + r'::')
+    else:
+        pattern = re.compile(r'^\s*(?:from|import)\s+' + re.escape(module) + r'(?:\b|\.)', re.M)
+    hits = []
+    for path in paths:
+        try:
+            body = (Path(root) / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        match = pattern.search(body)
+        if match:
+            hits.append({"path": path, "line": body.count("\n", 0, match.start()) + 1})
+            if len(hits) >= limit:
+                break
+    return hits
+
+
+def lock_parents(root, manifests):
+    """Reverse package edges from supported lockfiles; names may be ambiguous across versions."""
+    root = Path(root).resolve()
+    parents = {}
+    for manifest in manifests:
+        relative = str(manifest.get("manifest") or "")
+        file = (root / relative).resolve()
+        try:
+            if not file.is_relative_to(root) or not file.is_file() or file.stat().st_size > 32_000_000:
+                continue
+            if file.name == "Cargo.lock":
+                packages = tomllib.loads(file.read_text(encoding="utf-8")).get("package") or []
+                for package in packages:
+                    parent = str(package.get("name") or "")
+                    for dependency in package.get("dependencies") or []:
+                        child = str(dependency).split(" ", 1)[0]
+                        if parent and child:
+                            parents.setdefault(("crates.io", child.lower()), set()).add(parent)
+            elif file.name == "package-lock.json":
+                packages = json.loads(file.read_text(encoding="utf-8")).get("packages") or {}
+                for path, package in packages.items():
+                    parent = path.rsplit("node_modules/", 1)[-1] if path else "<root>"
+                    for child in [*(package.get("dependencies") or {}), *(package.get("optionalDependencies") or {})]:
+                        parents.setdefault(("npm", child.lower()), set()).add(parent)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return parents
+
+
+def transitive_source_sites(root, paths, lead, parents, max_depth=3):
+    """Find application imports of packages above a vulnerable package in a lock graph."""
+    start = lead["package"].lower()
+    frontier, seen = [(start, [lead["package"]])], {start}
+    found = []
+    for _depth in range(max_depth):
+        next_frontier = []
+        for child, chain in frontier:
+            for parent in sorted(parents.get((lead["ecosystem"], child), [])):
+                if parent == "<root>" or parent.lower() in seen:
+                    continue
+                seen.add(parent.lower())
+                sites = import_sites(root, paths, parent, lead["ecosystem"], limit=4)
+                for site in sites:
+                    found.append({"path": site["path"], "first_line": site["line"],
+                        "dependency_chain": [parent, *chain],
+                        "evidence": "lockfile dependency edge plus application import; runtime call path unchecked"})
+                next_frontier.append((parent.lower(), [parent, *chain]))
+        frontier = next_frontier
+        if not frontier or len(found) >= 12:
+            break
+    return found[:12]
+
+
+def historical_fixes(root, paths, limit=30, extra_commits=()):
+    """Find security-labelled ancestor commits and preserve the diff for adjacent-path review."""
+    root, present = Path(root), set(paths)
+    def git(*args, timeout=30):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+            timeout=timeout, stdin=subprocess.DEVNULL)
+    try:
+        top = git("rev-parse", "--show-toplevel").stdout.strip()
+        if not top or Path(top).resolve() != root.resolve():
+            return {"state": "unavailable", "reason": "No checkout history at the reviewed root", "fixes": []}
+        shallow = git("rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+        log = git("log", "HEAD", "--all-match", "--regexp-ignore-case", "--extended-regexp",
+            "--grep=" + SECURITY.pattern, "--format=%H%x09%s", f"--max-count={limit + 1}", timeout=60)
+        if log.returncode:
+            return {"state": "unavailable", "reason": "Git history could not be read", "fixes": []}
+        entries = log.stdout.splitlines()
+        known = {entry.split("\t", 1)[0] for entry in entries}
+        for sha in extra_commits:
+            if not re.fullmatch(r"[0-9a-f]{40}", sha) or sha in known:
+                continue
+            title = git("show", "-s", "--format=%s", sha).stdout.strip()
+            if title:
+                entries.insert(0, sha + "\t" + title)
+                known.add(sha)
+        fixes = []
+        for entry in entries[:limit]:
+            sha, _, title = entry.partition("\t")
+            changed = git("diff-tree", "--no-commit-id", "--name-only", "-r", sha).stdout.splitlines()
+            current = [path for path in changed if path in present]
+            if not current:
+                continue
+            patch = git("show", "--format=", "--no-ext-diff", "--unified=4", sha, "--", *current,
+                timeout=30).stdout[:16000]
+            names = sorted(set(DEFINITION.findall(patch)))[:10]
+            fixes.append({"commit": sha, "title": title[:200], "changed_paths": current[:30],
+                "diff_excerpt": patch, "symbols": names, "review_state": "needs_parallel_path_review"})
+        return {"state": "partial" if shallow or len(entries) > limit else "complete",
+            "matching_commits": len(entries), "truncated": len(entries) > limit, "shallow_history": shallow,
+            "fixes": fixes, "method": "security-related commit messages in reviewed Git history"}
+    except (OSError, subprocess.TimeoutExpired):
+        return {"state": "unavailable", "reason": "Git history read failed or timed out", "fixes": []}

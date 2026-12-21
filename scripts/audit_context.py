@@ -42,6 +42,8 @@ import threading
 import time
 from urllib import error, parse, request
 
+import supply_chain_review
+
 try:  # optional: the pure Python path is fast enough for a few thousand chunks
     import numpy
 except ImportError:  # pragma: no cover
@@ -107,6 +109,9 @@ RULES = ("You are performing a real source security audit, not a generic vulnera
     "Return a candidate only when its proposed violating condition is visible in code, with exact line quotes from files you read. "
     "A route, scanner hit, semantic match, analogous public issue or missing search result alone is not evidence of a vulnerability. "
     "Do not claim runtime exploitability. If you cannot establish a path, record it in gaps. "
+    "For dependency leads, trace application input through direct or transitive callers and guards to the advisory's affected operation; a package import is only a lead. "
+    "For historical fixes, compare the repaired invariant with parallel paths in current source before proposing an incomplete fix. "
+    "Choose next_test for the suspected failure and language: for example Miri for Rust undefined behavior, a sanitizer for native memory errors, a race detector for concurrency, or a focused property or application test. Do not say a tool ran unless its receipt is supplied. "
     "When the code path itself has no check and the only doubt is a control that would live outside the code you can read "
     "(a database constraint, a proxy rule, deployment configuration), record the candidate and name that control under preconditions. "
     "The wave's lens says where to look first, not what may be reported: a concrete flaw in code you have read is a "
@@ -213,7 +218,7 @@ class Toolkit:
         self.setup = threading.RLock()  # one-time, campaign-wide derivations
         self.chunks, self.vectors, self.queries, self.searches, self.plans = [], None, {}, {}, {}
         self.doc_chunks, self.doc_vectors, self.security_model, self.known = [], None, "", []
-        self.dependencies, self.known_ids = None, set()
+        self.dependencies, self.supply_chain_state, self.known_ids = None, None, set()
         self.forge, self.tracker, self.opposing = None, {}, {}
         self.forge_pace, self.forge_last = threading.Lock(), 0.0
         self.cache_key = "cyberplexity-audit-" + hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
@@ -858,68 +863,142 @@ class Toolkit:
         return result
 
     def dependency_leads(self):
-        """Once per campaign: which pinned dependencies have public advisories, and where they are used.
+        """Every exact-version advisory match, with local use evidence and explicit reachability unknowns."""
+        return self.supply_chain_review()["dependency_review"]["advisory_matches"]
 
-        Search finds advisories for a few dependencies at a time, Context reads the pages, Decisions
-        judges whether the pinned version is affected, and Embeddings finds the code that uses it.
-        """
+    def supply_chain_review(self):
+        """Mandatory preparation for a source campaign, cached per checkout and advisory month."""
         with self.setup:
-            if self.dependencies is None:
-                if not {"search", "decisions"} <= self.features:
-                    self.dependencies = []
-                else:
-                    # Advisories change: the saved answer is reused within a calendar month, then refreshed.
-                    parts = [(self.report.get("inventory") or {}).get("manifests") or [], len(self.chunks), date.today().strftime("%Y-%m")]
-                    saved = self.recall("dependency_leads", parts)
-                    if isinstance(saved, list):
-                        self.dependencies = saved
-                    else:
-                        self.dependencies, complete = self._dependency_leads()
-                        if complete:
-                            self.keep("dependency_leads", parts, self.dependencies)
-            return self.dependencies
-
-    def _dependency_leads(self):
-        pinned, seen = [], set()
-        for manifest in (self.report.get("inventory") or {}).get("manifests") or []:
-            for component in manifest.get("components") or []:
-                name, version = str(component.get("name") or ""), str(component.get("version") or "").lstrip("=<>~^! v")
-                if name and version[:1].isdigit() and name.lower() not in seen:
-                    seen.add(name.lower())
-                    pinned.append({"package": name, "version": version, "manifest": manifest.get("manifest")})
-        leads = []
-        for start in range(0, min(len(pinned), 18), 3):
-            group = pinned[start:start + 3]
+            if self.supply_chain_state is not None:
+                return self.supply_chain_state
+            inventory = (self.report.get("inventory") or {}).get("manifests") or []
+            rows, unresolved = supply_chain_review.dependencies(self.report)
+            rows, excluded = supply_chain_review.registry_packages(self.root, rows)
+            parts = [rows, date.today().isoformat()]
+            checked = self.recall("osv_all_exact", parts)
+            if not isinstance(checked, dict):
+                checked = supply_chain_review.query_osv(rows,
+                    deadline=time.time() + max(0, self.deadline - time.monotonic()) if self.deadline else None)
+                if checked["state"] == "complete":
+                    self.keep("osv_all_exact", parts, checked)
+            checked["manifest_count"] = len(inventory)
+            checked["excluded_nonregistry"] = excluded[:100]
+            checked["excluded_nonregistry_count"] = len(excluded)
+            unparsed, truncated = supply_chain_review.unparsed_lockfiles(self.root)
+            checked["unparsed_lockfiles"] = unparsed
+            checked["unparsed_lockfiles_truncated"] = truncated
+            if not rows:
+                checked["state"] = "no_exact_versions" if inventory else "no_supported_manifests"
+            checked["unresolved_declarations"] = unresolved[:200]
+            checked["unresolved_count"] = len(unresolved)
+            parents = supply_chain_review.lock_parents(self.root, inventory)
+            for lead in checked["advisory_matches"]:
+                lead["lead_id"] = f"{lead['ecosystem']}:{lead['package']}@{lead['version']}"
+                hits = supply_chain_review.import_sites(self.root, self.paths,
+                    lead["package"], lead["ecosystem"], limit=101)
+                direct_complete = len(hits) <= 100
+                hits = hits[:100]
+                indirect = [] if hits else supply_chain_review.transitive_source_sites(self.root, self.paths,
+                    lead, parents)
+                lead["possibly_used_at"] = [{"path": hit["path"], "first_line": hit["line"],
+                    "evidence": "direct source import; runtime path unchecked"} for hit in hits] + indirect
+                lead["reachability"] = ("direct_source_import_runtime_path_unchecked" if hits else
+                    "transitive_source_import_runtime_path_unchecked" if indirect else "not_established")
+                lead["use_sites_complete"] = bool(hits and direct_complete)
+                lead["priority"] = "trace_direct_caller" if hits else "trace_transitive_callers" if indirect else "locate_use"
+            use_order = sorted(checked["advisory_matches"], key=lambda lead:
+                (0 if lead["reachability"].startswith("direct_") else
+                    1 if lead["reachability"].startswith("transitive_") else 2,
+                    -len(lead["advisory_ids"]), lead["package"].lower()))
             try:
-                found = self.research([f"{d['package']} {d['version']} security vulnerability advisory" for d in group],
-                    [], results=18, pages=6)
-                passages = [{"url": page["url"], "passage": page["passage"][:1200]} for page in found.get("read_pages") or []]
-                if not passages:
-                    continue
-                result = self.post("v1/decisions", {"model": DECIDER, "state": json.dumps({"public_passages": passages,
-                    "dependencies": {f"d{i}": f"{d['package']} version {d['version']}" for i, d in enumerate(group)}}, ensure_ascii=False),
-                    "questions": {f"d{i}": {"type": "noul", "instructions": f"Do the public passages describe a security vulnerability that affects dependency d{i} at exactly this version, meaning the version falls inside the stated affected range? Answer no when the range excludes it, is not stated, or the passage is about another package."}
-                        for i in range(len(group))}}, "decisions:dependencies",
-                    lambda usage: (usage.get("input_tokens") or usage.get("total_tokens") or 0) * DECIDER_USD_PER_TOKEN)
-            except RuntimeError as exc:
-                self.errors.append(f"Dependency advisory check stopped: {exc}")
-                return leads, False
-            for i, dependency in enumerate(group):
-                affected = ((result.get("answers") or {}).get(f"d{i}") or {}).get("noul")
-                if not isinstance(affected, (int, float)) or affected < 0.6:
-                    continue
-                mentions = [p for p in passages if dependency["package"].lower() in p["passage"].lower()] or passages
-                used = self.importers(dependency["package"])
-                if not used:
+                detail_limit = max(0, min(1000, int(os.environ.get("CYBERPLEXITY_ADVISORY_DETAIL_LIMIT", "120"))))
+            except ValueError:
+                detail_limit = 120
+            detail_parts = [[lead["advisory_ids"] for lead in use_order], detail_limit, date.today().isoformat()]
+            details = self.recall("osv_details", detail_parts)
+            if not isinstance(details, dict):
+                details = supply_chain_review.advisory_details(use_order, limit=detail_limit)
+                if not details["failed_ids"]:
+                    self.keep("osv_details", detail_parts, details)
+            checked["advisory_detail_coverage"] = {key: details[key] for key in
+                ("total_ids", "fetched_ids", "omitted_ids", "failed_ids")}
+            checked["advisory_records"] = details["records"]
+            for lead in checked["advisory_matches"]:
+                available = [details["records"][identifier] for identifier in lead["advisory_ids"]
+                    if identifier in details["records"]]
+                lead["advisory_details"] = available[:4]
+                lead["advisory_details_omitted"] = len(lead["advisory_ids"]) - len(lead["advisory_details"])
+            if "decisions" in self.features and checked["advisory_matches"]:
+                leads = checked["advisory_matches"]
+                for start in range(0, len(leads), 80):
+                    group = leads[start:start + 80]
+                    cards = {f"d{i}": {"package": lead["package"], "ecosystem": lead["ecosystem"],
+                        "version": lead["version"], "advisory_count": len(lead["advisory_ids"]),
+                        "advisory_summaries": [item["summary"] for item in lead.get("advisory_details", [])[:3]],
+                        "source_imports": [hit["path"] for hit in lead["possibly_used_at"]],
+                        "dependency_chains": [hit.get("dependency_chain") for hit in lead["possibly_used_at"]
+                            if hit.get("dependency_chain")][:4],
+                        "manifest_kinds": lead.get("kinds", []),
+                        "transitive_candidate": lead.get("transitive_candidate", False)} for i, lead in enumerate(group)}
+                    questions = {key: {"type": "score", "instructions":
+                        "Prioritize investigation of this dependency advisory lead from the recorded source-use evidence. "
+                        "An import does not establish an attacker-reachable vulnerable function. Do not infer a clean result "
+                        "when no import was found; a transitive dependency may still execute.",
+                        "criteria": ["No source use located; investigate transitive callers or runtime inclusion",
+                            "Only test, build or development use is visible",
+                            "Production source imports the package but no external path is established",
+                            "Production use appears near an external input or sensitive state and needs a control-flow trace",
+                            "A concrete caller and guard review should be scheduled immediately"]}
+                        for key in cards}
                     try:
-                        used = self.similar(f"code that imports or calls the {dependency['package']} library", limit=4,
-                            stage="embeddings:dependencies")
-                    except (RuntimeError, ValueError):
-                        pass
-                leads.append(dict(dependency, affected_probability=round(affected, 3),
-                    advisory={"url": mentions[0]["url"], "excerpt": mentions[0]["passage"][:500]},
-                    possibly_used_at=[{"path": hit["path"], "first_line": hit["first_line"]} for hit in used]))
-        return leads, True
+                        result = self.post("v1/decisions", {"model": DECIDER,
+                            "state": json.dumps({"leads": cards}, ensure_ascii=False), "questions": questions},
+                            "decisions:dependency_priority",
+                            lambda usage: (usage.get("input_tokens") or usage.get("total_tokens") or 0) * DECIDER_USD_PER_TOKEN)
+                        for i, lead in enumerate(group):
+                            score = ((result.get("answers") or {}).get(f"d{i}") or {}).get("score")
+                            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                                lead["priority_score"] = round(score, 3)
+                    except RuntimeError as exc:
+                        self.errors.append(f"Dependency priority scoring unavailable: {exc}")
+                        break
+                leads.sort(key=lambda lead: (-lead.get("priority_score", -1),
+                    -bool(lead["possibly_used_at"]), lead["package"].lower()))
+            try:
+                head = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"],
+                    capture_output=True, text=True, timeout=10).stdout.strip()
+            except (OSError, subprocess.TimeoutExpired):
+                head = ""
+            public_sources, extra_commits = [], []
+            repository = self.forge_repository() if "search" in self.features else None
+            if repository:
+                try:
+                    found = self.research([f"{repository} CVE security fix commit",
+                        f"{repository} vulnerability advisory patch commit"], ["github.com"], results=10, pages=4)
+                    public_sources = [{"url": row["url"], "title": row.get("title"),
+                        "passage": row.get("passage", row.get("excerpt", ""))[:500]}
+                        for row in (found.get("read_pages") or found.get("results") or [])[:8]]
+                    pattern = re.compile(r"https://github\.com/" + re.escape(repository)
+                        + r"/commit/([0-9a-f]{40})", re.I)
+                    extra_commits = sorted({sha.lower() for row in public_sources
+                        for sha in pattern.findall(row["url"] + " " + row["passage"])})
+                except RuntimeError as exc:
+                    self.errors.append(f"Historical advisory search unavailable: {exc}")
+            try:
+                fix_limit = max(1, min(500, int(os.environ.get("CYBERPLEXITY_HISTORICAL_FIX_LIMIT", "30"))))
+            except ValueError:
+                fix_limit = 30
+            history_parts = [head, self.paths, extra_commits, fix_limit]
+            history = self.recall("historical_fixes", history_parts)
+            if not isinstance(history, dict):
+                history = supply_chain_review.historical_fixes(self.root, self.paths,
+                    limit=fix_limit, extra_commits=extra_commits)
+                if history["state"] == "complete":
+                    self.keep("historical_fixes", history_parts, history)
+            history["public_advisory_leads"] = public_sources
+            self.supply_chain_state = {"dependency_review": checked, "historical_fix_review": history}
+            self.dependencies = checked["advisory_matches"]
+            return self.supply_chain_state
 
     def importers(self, package, limit=6):
         """Files that import a package, by its likely module names. Exhaustive and local."""
@@ -985,7 +1064,18 @@ class Toolkit:
                 url = ""
             match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
             if match:
-                self.forge = match.group(1)
+                candidate = match.group(1)
+                # A GitHub remote can be private. Query without credentials; only a public
+                # repository may put its identity and candidate details into web Search.
+                try:
+                    req = request.Request("https://api.github.com/repos/" + candidate,
+                        headers={"Accept": "application/vnd.github+json", "User-Agent": "cyberplexity-audit"})
+                    with request.urlopen(req, timeout=10) as response:
+                        metadata = json.load(response)
+                    if metadata.get("private") is False and str(metadata.get("full_name") or "").lower() == candidate.lower():
+                        self.forge = candidate
+                except (OSError, ValueError):
+                    pass
         return self.forge or None
 
     def code_names(self, case, limit=3):
@@ -1217,6 +1307,8 @@ class Toolkit:
                 self.disable("embeddings", exc)
         patterns = self.plan_semgrep(lens, languages)
         advisories = [site["path"] for lead in self.dependency_leads() for site in lead["possibly_used_at"]]
+        fixes = [path for fix in self.supply_chain_review()["historical_fix_review"].get("fixes", [])
+            for path in fix["changed_paths"]]
         leads = self.scanner_leads("") if "research" in self.features else []
         cards = []
         for area in catalog:
@@ -1229,11 +1321,13 @@ class Toolkit:
                 semantic_hits=len(scores), pattern_leads=len(mine),
                 pattern_purposes=sorted({match["purpose"] for match in mine})[:4],
                 dependency_leads=sum(belongs(path) for path in advisories),
+                historical_fix_leads=sum(belongs(path) for path in fixes),
                 scanner_leads=sum(belongs(lead["file"]) for lead in leads if lead.get("file"))))
         for card in cards:
             card["priority_score"] = round(card["priority_score"] + 120 * card["semantic_score"]
                 + 6 * min(card["pattern_leads"], 8) + 12 * min(card["scanner_leads"], 5)
-                + 15 * min(card["dependency_leads"], 3), 1)
+                + 15 * min(card["dependency_leads"], 3)
+                + 12 * min(card["historical_fix_leads"], 3), 1)
         ordered = sorted(cards, key=lambda card: -card["priority_score"])[:480]
         for start in range(0, len(ordered) if "decisions" in self.features and len(cards) > 1 else 0, 80):
             shortlist = ordered[start:start + 80]
@@ -1242,6 +1336,7 @@ class Toolkit:
                 "file_count": card["file_count"], "semantic_match": card["semantic_score"],
                 "pattern_matches": card["pattern_purposes"], "pattern_match_count": card["pattern_leads"],
                 "uses_dependency_with_public_advisory": card["dependency_leads"] > 0,
+                "touches_prior_security_fix": card["historical_fix_leads"] > 0,
                 "scanner_findings": card["scanner_leads"]} for index, card in enumerate(shortlist)}}
             questions = {f"a{index}": {"type": "score",
                 "instructions": f"How likely is it that source area a{index} contains a real security flaw under this review lens?",
@@ -1279,6 +1374,12 @@ class Toolkit:
         mine = (lambda path: path in own) if own else (lambda path: inside(path, prefix))
         context["dependency_advisories"] = [lead for lead in self.dependency_leads()
             if any(mine(site["path"]) for site in lead["possibly_used_at"])]
+        context["historical_fixes"] = [dict(commit=fix["commit"], title=fix["title"],
+            lead_id=fix["commit"],
+            changed_paths=fix["changed_paths"], symbols=fix["symbols"],
+            diff_excerpt=fix["diff_excerpt"][:5500], review_state="compare_fix_against_parallel_current_paths")
+            for fix in self.supply_chain_review()["historical_fix_review"].get("fixes", [])
+            if any(mine(path) for path in fix["changed_paths"])][:3]
         if "semgrep" in self.features:
             context["pattern_matches"] = [match for match in self.plans.get(lens, []) if mine(match["path"])][:10]
         if "research" in self.features:

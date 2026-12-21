@@ -59,20 +59,22 @@ def api(key, path, payload=None, raw=False):
 def prompt(repo, commit, max_lockfiles_per_manager=6, max_codeql_languages=2,
         codeql_eligible=False, codeql_install="auto", cargo_audit_install="auto",
         codeql_step_timeout_seconds=1800, max_codeql_scopes_per_language=2,
-        codeql_scope_mode="auto", codeql_scope_offset=0):
+        codeql_scope_mode="auto", codeql_scope_offset=0, codeql_disabled=False):
     environment = ["CYBERPLEXITY_CARGO_AUDIT_AUTO_INSTALL=" +
         ("1" if cargo_audit_install == "auto" else "0"),
         "CYBERPLEXITY_SHARE_DIR=/home/user/workspace/cyberplexity-artifacts",
         "CYBERPLEXITY_CODEQL_STEP_TIMEOUT_SECONDS=" + str(codeql_step_timeout_seconds),
         "CYBERPLEXITY_CODEQL_SCOPE_MODE=" + codeql_scope_mode,
-        "CYBERPLEXITY_CODEQL_SCOPE_OFFSET=" + str(codeql_scope_offset)]
+        "CYBERPLEXITY_CODEQL_SCOPE_OFFSET=" + str(codeql_scope_offset),
+        "CYBERPLEXITY_CODEQL_AUTO_INSTALL=" + ("1" if codeql_install == "auto" else "0")]
     if codeql_eligible:
-        environment.extend(("CYBERPLEXITY_CODEQL_ELIGIBLE=1",
-            "CYBERPLEXITY_CODEQL_AUTO_INSTALL=" +
-            ("1" if codeql_install == "auto" else "0")))
+        environment.append("CYBERPLEXITY_CODEQL_ELIGIBLE=1")
+    if codeql_disabled:
+        environment.append("CYBERPLEXITY_CODEQL_DISABLED=1")
     codeql_setup = ("Prefix every run_static.py command with `" + " ".join(environment) + "`. "
-        + ("The caller established CodeQL eligibility for this repository. " if codeql_eligible
-            else "Do not set CYBERPLEXITY_CODEQL_ELIGIBLE or install CodeQL; record eligibility as unverified. "))
+        + ("The caller established CodeQL eligibility for this repository. " if codeql_eligible else "")
+        + ("The user explicitly disabled CodeQL for this run. " if codeql_disabled else
+            "Run CodeQL by default. The runner verifies public GitHub open-source status and records eligibility gaps. Do not omit the CodeQL stage. "))
     return ("Load the cyberplexity-remote-test skill and run its run_static.py in Perplexity Sandbox "
         f"against GitHub repository {repo} at exact commit {commit}. Use the skill's source.zip "
         f"and write to /tmp/cyberplexity-static. Pass {max_lockfiles_per_manager}, "
@@ -261,6 +263,7 @@ def run(args):
     lockfile_limit = getattr(args, "max_lockfiles_per_manager", 6)
     codeql_limit = getattr(args, "max_codeql_languages", 2)
     codeql_eligible = bool(getattr(args, "codeql_eligible", False))
+    codeql_disabled = bool(getattr(args, "no_codeql", False))
     codeql_install = getattr(args, "codeql_install", "auto")
     cargo_audit_install = getattr(args, "cargo_audit_install", "auto")
     codeql_step_timeout_seconds = getattr(args, "codeql_step_timeout_seconds", 1800)
@@ -292,8 +295,9 @@ def run(args):
                 or state.get("codeql_scope_mode", "auto") != codeql_scope_mode
                 or state.get("codeql_scope_offset", 0) != codeql_scope_offset):
             raise ValueError("Existing remote static state used a different CodeQL scope budget or mode")
-        if (state.get("codeql_eligible", False), state.get("codeql_install", "auto")) != (
-                codeql_eligible, codeql_install):
+        if (state.get("codeql_eligible", False), state.get("codeql_install", "auto"),
+                state.get("codeql_disabled", False)) != (
+                codeql_eligible, codeql_install, codeql_disabled):
             raise ValueError("Existing remote static state used different CodeQL eligibility or install settings")
         if state.get("cargo_audit_install", "auto") != cargo_audit_install:
             raise ValueError("Existing remote static state used a different cargo-audit install setting")
@@ -316,9 +320,9 @@ def run(args):
         payload = {"model": args.model, "input": prompt(args.github_repo, args.github_ref,
             lockfile_limit, codeql_limit, codeql_eligible, codeql_install, cargo_audit_install,
             codeql_step_timeout_seconds, codeql_scopes_limit, codeql_scope_mode,
-            codeql_scope_offset),
+            codeql_scope_offset, codeql_disabled),
             "tools": tools, "skills": [{"type": "custom", "id": args.source_skill_id}],
-            "max_steps": 60 if codeql_eligible else 24, "max_output_tokens": 6000,
+            "max_steps": 24 if codeql_disabled else 60, "max_output_tokens": 6000,
             "reasoning": {"effort": "medium"}, "background": True}
         response = api(key, "", payload)
         response_id = response.get("id")
@@ -333,6 +337,7 @@ def run(args):
             "codeql_scope_mode": codeql_scope_mode,
             "codeql_scope_offset": codeql_scope_offset,
             "codeql_eligible": codeql_eligible, "codeql_install": codeql_install,
+            "codeql_disabled": codeql_disabled,
             "codeql_step_timeout_seconds": codeql_step_timeout_seconds,
             "cargo_audit_install": cargo_audit_install}
         audit_campaign.atomic_json(args.state, state)
@@ -372,8 +377,16 @@ def run(args):
             raise ValueError("Static receipt did not execute the requested CodeQL step timeout")
         if codeql_eligible and receipt.get("codeql_eligible") is not True:
             raise ValueError("Static receipt did not establish requested CodeQL eligibility")
-        if codeql_eligible and receipt.get("codeql_auto_install") != (codeql_install == "auto"):
+        if not codeql_disabled and receipt.get("codeql_auto_install") != (codeql_install == "auto"):
             raise ValueError("Static receipt did not execute requested CodeQL install mode")
+        codeql_rows = receipt.get("codeql")
+        if not isinstance(codeql_rows, list):
+            codeql_rows = [row for row in receipt.get("scanner_scopes", []) if row.get("tool") == "codeql"]
+        if not codeql_rows:
+            raise ValueError("Static receipt omitted the CodeQL stage")
+        if codeql_disabled and any(row.get("state") != "disabled_by_user" for row in codeql_rows
+                if row.get("state") not in ("skipped_budget", "no_supported_language")):
+            raise ValueError("Static receipt did not honor the CodeQL opt-out")
         if "cargo_audit_install" in state and receipt.get("cargo_audit_auto_install") != (
                 cargo_audit_install == "auto"):
             raise ValueError("Static receipt did not execute requested cargo-audit install mode")
@@ -435,7 +448,8 @@ the bundled harness to this API Project, or reuse the one published earlier""")
     parser.add_argument("--codeql-step-timeout-seconds", type=int, default=1800,
         help="Time limit for each CodeQL database or analysis command in remote Sandbox")
     parser.add_argument("--codeql-eligible", action="store_true",
-        help="Confirm CodeQL use rights for this repository and enable CodeQL in the remote runner")
+        help="Confirm CodeQL use rights for other source; public GitHub open-source repos are checked by default")
+    parser.add_argument("--no-codeql", action="store_true", help="Skip CodeQL while running other scanners")
     parser.add_argument("--codeql-install", choices=("auto", "never"), default="auto",
         help="Install verified per-language CodeQL bundles inside Agent Sandbox when eligible")
     parser.add_argument("--cargo-audit-install", choices=("auto", "never"), default="auto",

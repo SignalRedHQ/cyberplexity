@@ -21,6 +21,57 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_codeql_defaults_to_verified_public_github_and_can_be_disabled(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "remote", "add", "origin",
+                "https://github.com/example/public-repo.git"], check=True)
+            public = io.BytesIO(b'{"full_name":"example/public-repo","private":false,"license":{"spdx_id":"MIT"}}')
+            private = io.BytesIO(b'{"full_name":"example/public-repo","private":true,"license":{"spdx_id":"MIT"}}')
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(runner.request, "urlopen", return_value=public):
+                self.assertEqual(runner.codeql_eligibility(root)["state"], "public_github_open_source")
+            subprocess.run(["git", "-C", str(root), "remote", "set-url", "origin",
+                "ssh://git@github.com/example/public-repo.git"], check=True)
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(runner.request, "urlopen", return_value=io.BytesIO(
+                        b'{"full_name":"example/public-repo","private":false,"license":{"spdx_id":"MIT"}}')):
+                self.assertEqual(runner.codeql_eligibility(root)["state"], "public_github_open_source")
+            (root / "source.ts").write_text("export const safe = true;\n")
+            subprocess.run(["git", "-C", str(root), "add", "source.ts"], check=True)
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=Test",
+                "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "fixture"], check=True)
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(runner.request, "urlopen", return_value=io.BytesIO(
+                        b'{"full_name":"example/public-repo","private":false,"license":{"spdx_id":"MIT"}}')), \
+                    mock.patch.object(runner.shutil, "which", return_value=None):
+                output = root / "scan-output"
+                self.assertEqual(runner.codeql_reports(root, output)[0]["state"], "missing_tool")
+                self.assertTrue(output.is_dir())
+            copy = root.parent / (root.name + "-copy")
+            subprocess.run(["git", "clone", "--quiet", "--no-hardlinks", str(root), str(copy)],
+                check=True)
+            self.addCleanup(lambda: __import__("shutil").rmtree(copy, ignore_errors=True))
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(runner.request, "urlopen", return_value=io.BytesIO(
+                        b'{"full_name":"example/public-repo","private":false,"license":{"spdx_id":"MIT"}}')):
+                self.assertEqual(runner.codeql_eligibility(copy)["state"], "public_github_open_source")
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(runner.request, "urlopen", return_value=private):
+                self.assertFalse(runner.codeql_eligibility(root)["eligible"])
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(runner.request, "urlopen", return_value=io.BytesIO(
+                        b'{"full_name":"example/public-repo","private":false,"license":null}')):
+                self.assertEqual(runner.codeql_eligibility(root)["state"],
+                    "license_eligibility_unverified")
+            with mock.patch.dict(os.environ, {"CYBERPLEXITY_CODEQL_ELIGIBLE": "1"}, clear=True):
+                self.assertEqual(runner.codeql_eligibility(root)["state"], "operator_confirmed")
+            with mock.patch.dict(os.environ, {"CYBERPLEXITY_CODEQL_ELIGIBLE": "1",
+                    "CYBERPLEXITY_CODEQL_DISABLED": "1"}, clear=True):
+                self.assertEqual(runner.codeql_eligibility(root)["state"], "disabled_by_user")
+                self.assertEqual(runner.codeql_reports(root, root)[0]["state"], "disabled_by_user")
+
     def test_local_checkout_is_copied_and_pinned_without_github(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

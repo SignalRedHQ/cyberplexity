@@ -154,7 +154,14 @@ class SecurityViewsTest(unittest.TestCase):
         audit["rejected_candidates"] = [{"id": "C3", "title": "Prior interpretation",
             "verification": {"verdict": "supported", "reason": "First opinion"},
             "final_review": {"verdict": "rejected", "reason": "Corrected interpretation"}}]
+        review["coverage"]["dependency_review"] = {"checked_versions": 91, "exact_versions": 96,
+            "advisory_matched_versions": 4, "advisory_leads_with_source_check": 1,
+            "advisory_leads_without_source_check": 3, "unparsed_lockfiles": 1}
+        review["coverage"]["historical_fix_review"] = {"fixes_in_current_source": 2,
+            "fixes_source_reviewed": 1, "state": "partial"}
         technical = render(review, "technical")
+        self.assertIn("Dependency versions checked: 91/96", technical)
+        self.assertIn("Earlier security-fix diffs in current source: 2", technical)
         self.assertIn("**Holds if** Shared workspace enabled", technical)
         self.assertNotIn("**Holds if** N/A", technical)
         self.assertEqual(technical.count("Which workspace is active?"), 1)

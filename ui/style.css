@@ -91,9 +91,6 @@ table{width:100%;border-collapse:collapse;text-align:left;table-layout:auto;font
 .table-scroll th.col-title,.table-scroll td.col-title{width:36%;min-width:160px}
 .panel>p+.table-scroll{margin-top:18px}
 .panel>p+table{margin-top:18px}
-.whenOpen{display:none}
-details[open]>summary .whenClosed{display:none}
-details[open]>summary .whenOpen{display:inline}
 th,td{padding:13px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
 td{overflow-wrap:anywhere}
 th{padding-top:0;color:var(--muted);font-size:12px;font-weight:500}
@@ -375,3 +372,46 @@ body:has(.report-reader[open]){overflow:hidden}
 .owner-panel li{padding:12px 4px;border-bottom:1px solid var(--line)}
 .owner-panel li:last-child{border:0}
 .owner-ref{color:var(--accent);background:var(--tint);margin-top:7px;font-size:12px;padding:4px 9px;white-space:normal;overflow-wrap:anywhere}
+
+/* Native disclosures keep their keyboard and screen reader behavior. */
+:is(#content,.reader-body) details:not(.cell-value details)>summary{
+ display:flex;align-items:center;gap:10px;list-style:none;cursor:pointer;
+ min-height:40px;padding:9px 12px;border-radius:10px;background:var(--side);
+ color:var(--ink);font-size:13px;font-weight:550;line-height:1.45;overflow-wrap:anywhere;
+ transition:background .15s,color .15s
+}
+:is(#content,.reader-body) details:not(.cell-value details)>summary::-webkit-details-marker{display:none}
+:is(#content,.reader-body) details:not(.cell-value details)>summary::after{
+ content:"";flex:0 0 7px;height:7px;margin:0 6px 3px auto;
+ border:solid var(--accent);border-width:0 1.7px 1.7px 0;transform:rotate(45deg);
+ transition:transform .18s ease
+}
+:is(#content,.reader-body) details[open]:not(.cell-value details)>summary{margin-bottom:12px}
+:is(#content,.reader-body) details[open]:not(.cell-value details)>summary::after{transform:translateY(4px) rotate(225deg)}
+:is(#content,.reader-body) details:not(.cell-value details)>summary:is(:hover,:focus-visible){background:var(--tint);color:var(--accent)}
+summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#content details.panel{padding:0;overflow:visible}
+#content details.panel[open]{padding:0 20px 12px}
+#content details.panel[open]>summary.disclosure{margin:0 -20px;background:var(--side);border-radius:15px 15px 0 0}
+#content details.panel>summary.disclosure{background:transparent;padding:16px 20px;border:0;border-radius:15px;font-size:16px;letter-spacing:-.25px}
+#content details.panel>summary.disclosure:hover{background:var(--tint)}
+#content .panel details:has(>summary.disclosure){margin-top:14px}
+#content details>summary.disclosure{
+ border:1px solid var(--line);padding:11px 15px;font-size:14px;gap:12px;
+ background:color-mix(in srgb,var(--side) 60%,var(--paper))
+}
+#content details>summary.disclosure::after{margin-left:5px}
+.disclosure-title{flex:1;min-width:0}
+.disclosure-icon,.disclosure-count{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--accent)}
+.panel>summary .disclosure-icon{background:var(--tint);border-radius:10px;width:34px;height:34px}
+.disclosure-count{min-width:27px;padding:3px 9px;border-radius:20px;font-size:12px;letter-spacing:0;font-weight:650;font-variant-numeric:tabular-nums;background:var(--tint)}
+details[open]>summary .disclosure-count{background:var(--accent);color:var(--paper)}
+@media(max-width:560px){
+ #content details.panel>summary.disclosure,#content details>summary.disclosure{padding:12px;gap:9px;font-size:14px}
+ #content details.panel[open]{padding-inline:12px}
+ #content details.panel[open]>summary.disclosure{margin-inline:-12px}
+}
+@media(prefers-reduced-motion:reduce){
+ :is(#content,.reader-body) details:not(.cell-value details)>summary,
+ :is(#content,.reader-body) details:not(.cell-value details)>summary::after{transition:none}
+}

@@ -35,6 +35,9 @@ function formatReportText(container){
 }
 const plainScannerMessage=v=>String(v??'').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1');
 const symbols={
+archive:'M3 4h18v4H3z M5 8v12h14V8 M9 12h6',
+signal:'M2 12h5l3-8 4 16 3-8h5',
+history:'M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2',
 quality:'M3 6l2 2 3-4 M11 6h10 M3 13l2 2 3-4 M11 13h10 M3 20l2 2 3-4 M11 20h10',
 bugs:'M12 3 2 21h20L12 3z M12 9v5 M12 17v1',
 run:"M3 3h18v14H9l-6 4z M7 8h10 M7 12h7",cost:"M3 3v18h18 M8 17v-4 M13 17V6 M18 17v-7",
@@ -50,6 +53,9 @@ file:'M5 2h9l5 5v15H5z M14 2v6h5 M9 13h6M9 17h4',
 flag:'M5 22V4q4-3 8 0t7 0v10q-4 3-8 0t-7 0'
 };
 const icon=k=>`<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${symbols[k]}"/></svg>`;
+function disclosure(label,count,symbol){
+ return `<summary class="disclosure"><span class="disclosure-icon">${icon(symbol)}</span><span class="disclosure-title">${esc(label)}</span><span class="disclosure-count">${fmt(count)}</span></summary>`;
+}
 const isAws=Boolean(d.report_kind==='aws'&&d.aws_audit);
 const hasSecurityReview=Boolean(d.security_review?.threat_model||d.security_review?.findings?.length||d.security_review?.perplexity_audit);
 const hasWorkflow=Boolean(isAws||d.trace?.length||d.security_review?.perplexity_audit?.api_events?.length);
@@ -238,6 +244,13 @@ function securityGraphs(review,selectedAudit){
   blank('No runtime verdicts are attached to this review. Source candidates remain unverified.');
  return `<div class="grid security-charts">${panel('Source area sampling',areaChart,'security')}${panel('Runtime verdicts',verdictChart,'bugs')}</div>`;
 }
+function supplyChainOverview(review){
+ const dep=review.coverage?.dependency_review,history=review.coverage?.historical_fix_review;
+ if(!dep&&!history)return '';
+ const dependency=dep?panel('Dependency paths',`<p><strong>${fmt(dep.checked_versions||0)}/${fmt(dep.exact_versions||0)}</strong> exact versions checked · ${fmt(dep.advisory_matched_versions||0)} advisory matched versions.</p><p>${fmt(dep.advisory_leads_with_source_check||0)} leads received a source check; ${fmt(dep.advisory_leads_without_source_check||0)} still need one. ${fmt(dep.advisory_leads_with_all_recorded_use_sites_read||0)} had every recorded direct-use site read.</p><p class="sub">${fmt(dep.unparsed_lockfiles||0)} lockfiles need a separate inventory. Import and source checks do not prove vulnerable control flow.</p>`,'security'):'';
+ const fixes=history?panel('Earlier security fixes',`<p><strong>${fmt(history.fixes_in_current_source||0)}</strong> relevant diffs found · ${fmt(history.fixes_source_reviewed||0)} received a source check.</p><p class="sub">History: ${esc(readableState(history.state||'unknown'))}${history.truncated?' · commit list truncated':''}. Compare parallel paths before treating an old patch as complete.</p>`,'security'):'';
+ return `<div class="grid security-charts">${dependency}${fixes}</div>`;
+}
 function diagnosticsPanel(){
  const errors=d.api_errors||[];
  if(!errors.length)return '';
@@ -269,7 +282,7 @@ reader.setAttribute('aria-labelledby','reader-title');
 document.body.append(reader);
 function openReader(button){
  const row=button.closest('tr, .report-item');
- const section=row.closest('.panel')?.querySelector('h2')?.textContent||'Report details';
+ const section=row.closest('.panel')?.querySelector('h2,.disclosure-title')?.textContent||'Report details';
  const template=row.querySelector('template');
  let body,title;
  if(template){
@@ -380,7 +393,7 @@ function securityOverview(){
  const checked=review.scope.source_files_checked||0;
  const threatCounts=review.threat_model?`${fmt(tm.entry_points?.length||0)} route indicators · ${fmt(tm.inputs?.length||0)} input indicators · ${fmt(tm.sinks?.length||0)} sink indicators · ${fmt(tm.data_flows?.length||0)} bundled threat-query paths`:'Threat mapping not run';
  const coverage=panel('Evidence and limits',`<p>${fmt(checked)} source ${checked===1?'file':'files'} checked · ${fmt(review.scope.files_parsed)} parsed · ${fmt(review.scope.unreadable_files)} incomplete analyses.</p>${campaignLine}${addendaLine}<p>${threatCounts} · ${fmt(scannerPaths)} imported scanner paths.</p><p class="sub">Scanner paths are unverified leads. ${fmt(tm.engine?.error_count||0)} Semgrep parse errors. Runtime validation: ${esc(review.coverage?.runtime?.state?.replaceAll('_',' ')||'pending')}.</p>`,'security');
- return perplexityOverview()+riskOverview(review)+cards+securityPriorities(review)+securityGraphs(review,selectedAudit)+campaignStatusCard()+summary+unresolvedPanel+hypotheses+coverage;
+ return perplexityOverview()+riskOverview(review)+cards+securityPriorities(review)+securityGraphs(review,selectedAudit)+supplyChainOverview(review)+campaignStatusCard()+summary+unresolvedPanel+hypotheses+coverage;
 }
 function specialistSection(id){
  const section=(d.special_sections||[]).find(item=>item.id===id);
@@ -529,7 +542,7 @@ function route(){
    const ordered=[...scopes].sort((a,b)=>(a.state==='completed'||a.state==='nonzero_exit'?0:1)-(b.state==='completed'||b.state==='nonzero_exit'?0:1));
    const rows=ordered.map(s=>[esc(s.tool||'scanner'),esc(scannerScope(s.scope)||s.lockfile||s.language||'Run scope not supplied'),badge(scannerScopeLabel(s),s.state!=='completed'||s.json_valid!==true),esc(scannerScopeDetail(s))]);
    const importText=run.imported_unique_signals==null?'Execution receipts are separate from earlier imported signals.':`${fmt(run.raw_codeql_signals)} CodeQL signals in this run; ${fmt(run.imported_unique_signals)} new signals imported and ${fmt(run.overlapping_existing_signals)} overlapping signals kept once.`;
-   const rest=rows.length>8?`<details><summary>Show ${fmt(rows.length-8)} more scanner scopes</summary>${table(['Tool','Scope','Execution','Detail'],rows.slice(8))}</details>`:'';
+   const rest=rows.length>8?`<details>${disclosure('Additional scanner scopes',rows.length-8,'signal')}${table(['Tool','Scope','Execution','Detail'],rows.slice(8))}</details>`:'';
    const heading=index===scannerRuns.length-1?'Latest pinned scanner run':'Earlier pinned scanner run';
    $('#content').insertAdjacentHTML('beforeend',panel(heading,`<p>${fmt(valid)}/${fmt(scopes.length)} scopes produced valid reports. ${esc(importText)}</p>${table(['Tool','Scope','Execution','Detail'],rows.slice(0,8))}${rest}`));
   }
@@ -594,7 +607,7 @@ function route(){
   }
   if(review.breachloom_validation){
    const v=review.breachloom_validation;
-   const limits=v.audit_limitations?.length?`<details><summary>${v.audit_limitations.length} audit limitations</summary><ul>${v.audit_limitations.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></details>`:'';
+   const limits=v.audit_limitations?.length?`<details>${disclosure('Audit limitations',v.audit_limitations.length,'flag')}<ul>${v.audit_limitations.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></details>`:'';
    const note=`<p>Breachloom audit ${esc(v.audit_id)} · ${esc(v.audit_status)}${v.audit_outcome?' · '+esc(v.audit_outcome.replaceAll('_',' ')):''} · ${esc(v.findings.length)} imported findings${v.partial?' · partial export':''}. Statuses are reported by Breachloom; source IDs are linked through exact finding attributes or the verified import receipt.</p>${limits}`;
    $('#content').insertAdjacentHTML('beforeend',panel('Breachloom validation',note+runtimeItems(review)));
    if(v.related_project_findings?.length){

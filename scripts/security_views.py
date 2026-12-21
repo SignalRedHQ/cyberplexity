@@ -385,6 +385,38 @@ def render(review, audience):
             lines.extend([f"Additional Agent run: {c.get('areas_touched', 0)}/{c.get('areas_discovered', 'unknown')} areas sampled; "
                 f"{c.get('source_paths_mentioned_in_sandbox', 0)}/{extra.get('source_files', 'unknown')} paths observed. "
                 "Its coverage is tracked separately.", ""])
+        dep = (review.get("coverage") or {}).get("dependency_review") or {}
+        old = (review.get("coverage") or {}).get("historical_fix_review") or {}
+        if dep or old:
+            lines.extend(["### Dependencies and earlier fixes", "",
+                f"Dependency versions checked: {dep.get('checked_versions', 0)}/{dep.get('exact_versions', 0)}; "
+                f"advisory-matched versions: {dep.get('advisory_matched_versions', 0)}; "
+                f"source checks: {dep.get('advisory_leads_with_source_check', 0)}; "
+                f"without source checks: {dep.get('advisory_leads_without_source_check', 0)}. "
+                f"Unparsed lockfiles: {dep.get('unparsed_lockfiles', 0)}. "
+                "An import or source check does not prove that an affected operation is reachable.", "",
+                f"Earlier security-fix diffs in current source: {old.get('fixes_in_current_source', 0)}; "
+                f"source checked: {old.get('fixes_source_reviewed', 0)}; "
+                f"history state: {clean(old.get('state') or 'unknown')}.", ""])
+            if audience == "technical":
+                supply = audit.get("supply_chain_review") or {}
+                leads = (supply.get("dependency_review") or {}).get("advisory_matches") or []
+                if leads:
+                    lines.extend(["Top dependency checks", ""])
+                    for lead in leads[:8]:
+                        sites = ", ".join(site.get("path", "") for site in (lead.get("possibly_used_at") or [])[:2])
+                        lines.append(f"- **{clean(lead.get('package'))} {clean(lead.get('version'))}** · "
+                            f"{len(lead.get('advisory_ids') or [])} advisory IDs · "
+                            f"{clean(lead.get('reachability') or 'untraced')} · "
+                            f"source: {clean(sites or 'no caller found')}. Next: trace the advisory condition through current callers and guards.")
+                    lines.append("")
+                fixes = (supply.get("historical_fix_review") or {}).get("fixes") or []
+                if fixes:
+                    lines.extend(["Earlier fixes to compare", ""])
+                    for fix in fixes[:8]:
+                        lines.append(f"- **{clean(str(fix.get('commit') or '')[:12])}** {clean(fix.get('title'))} · "
+                            f"{clean(', '.join(fix.get('changed_paths') or []))}. Next: compare parallel current paths.")
+                    lines.append("")
         if source_cases:
             lines.extend(["### Source-supported candidates", "",
                 "These survived a separate source challenge and still require runtime validation.", ""])

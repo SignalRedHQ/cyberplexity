@@ -53,7 +53,8 @@
 <label><span>Where it runs</span><select id="run-where"><option value="local">This computer</option><option value="cloud">Perplexity Cloud</option></select><small id="run-where-help"></small></label>
 <label><span>Mode</span><select id="run-mode"></select><small id="run-mode-help"></small></label>
 <label class="check"><input type="checkbox" id="run-scan" checked><span>Run dependency and code scanners first</span><small id="run-scanner-tools"></small><small>Anything skipped is recorded in the report as a gap, never as a clean scan.</small></label>
-<label class="check" id="run-codeql-row"><input type="checkbox" id="run-codeql"><span>I have CodeQL use rights for this repository</span><small>The CodeQL licence does not cover every codebase. Left unticked, CodeQL is skipped and recorded.</small></label>
+<label class="check" id="run-codeql-row"><input type="checkbox" id="run-codeql" checked><span>Run CodeQL</span><small>On by default for public GitHub open-source repositories. Clear this to skip CodeQL while keeping other scanners.</small></label>
+<label class="check" id="run-codeql-private-row"><input type="checkbox" id="run-codeql-private"><span>This repository has separate CodeQL use rights</span><small>Check for licensed source that the public open-source check cannot verify.</small></label>
 <label><span>Additional instructions (optional)</span><textarea id="run-instructions" rows="4" maxlength="8000" placeholder="Focus areas, scope limits, invariants to check, what to ignore…"></textarea><small>Sent to Perplexity as the audit brief: it steers planning, specialist selection, threat analysis and every source-audit wave. Not used in Offline mode.</small></label>
 <div id="run-basic" class="run-grid"></div>
 <label><span>Report name</span><input id="run-name" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="Automatic: mode and start time"></label>

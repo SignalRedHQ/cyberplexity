@@ -104,12 +104,13 @@ class RunTest(unittest.TestCase):
         (root / ".env").write_text("PERPLEXITY_API_KEY=file-key\n")
         with patch.object(view_runs, "ROOT", root):
             with patch.dict(os.environ, {"PERPLEXITY_API_KEY": "shell-key"}):
-                self.assertEqual(view_runs.key_source(), {"source": "environment", "overrides_env_file": True})
-            with patch.dict(os.environ, {"PERPLEXITY_API_KEY": "file-key"}):
-                self.assertFalse(view_runs.key_source()["overrides_env_file"])
+                self.assertEqual(view_runs.key_source(), {"source": "env_file"})
+                (root / ".env").write_text("PERPLEXITY_API_KEY=\n")
+                self.assertEqual(view_runs.key_source(), {"source": "environment"})
+                (root / ".env").write_text('export PERPLEXITY_API_KEY = "file-key"\n')
             with patch.dict(os.environ):
                 os.environ.pop("PERPLEXITY_API_KEY", None)
-                self.assertEqual(view_runs.key_source(), {"source": "env_file", "overrides_env_file": False})
+                self.assertEqual(view_runs.key_source(), {"source": "env_file"})
                 (root / ".env").unlink()
                 self.assertIsNone(view_runs.key_source()["source"])
         self.assertNotIn("key", json.dumps(view_runs.scanner_tools()).replace("SNYK_TOKEN", ""))
@@ -195,6 +196,18 @@ class RunTest(unittest.TestCase):
                          [("npm audit", "completed")])
         self.assertNotIn("completed", [row["state"] for row in scopes if row["tool"] != "npm audit"])
         self.assertIn("[scanners] npm audit package-lock.json: completed", (folder / "scanned.stderr.txt").read_text())
+
+    def test_codeql_opt_out_keeps_the_other_scanners(self):
+        self.fake('echo \'{"schema_version": 8, "security_review": {}}\'\n')
+        (self.source / "source.ts").write_text("export const safe = true;\n")
+        with patch.dict(os.environ, {"CYBERPLEXITY_CODEQL_ELIGIBLE": "1"}):
+            self.launch(name="without_codeql", scan=True, codeql_enabled=False)
+            run = view_runs.RUNS["example/without_codeql.json"]
+            self.assertTrue(wait_for(lambda: run.ended, 30))
+        scopes = json.loads((self.reports / "example/without_codeql.json").read_text())[
+            "security_review"]["scanner_execution"]["scanner_scopes"]
+        self.assertEqual([row["state"] for row in scopes if row["tool"] == "codeql"],
+            ["disabled_by_user"])
 
     def test_restore_closes_records_of_lost_runs(self):
         record = {"project": "example", "name": "old", "mode": "full", "pid": 2 ** 22 - 3,

@@ -80,18 +80,26 @@ fn attach_public_economy(economy: &mut Value, path: Option<&Path>) -> Result<(),
     Ok(())
 }
 
-fn configure_project_key(cli: &cli::Cli) -> Result<(), String> {
-    let inherited = std::env::var("PERPLEXITY_API_KEY")
-        .ok()
-        .filter(|key| !key.is_empty());
-    let default = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
-    let selected = cli
-        .perplexity_env_file
+fn project_env_path(cli: &cli::Cli) -> std::path::PathBuf {
+    cli.perplexity_env_file
         .clone()
-        .or_else(|| (cli.skills.is_some() || inherited.is_none()).then_some(default));
-    let Some(path) = selected else {
-        return Ok(());
-    };
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".env"))
+}
+
+fn project_file_key(content: &str) -> Option<&str> {
+    content.lines().rev().find_map(|line| {
+        let line = line.trim().strip_prefix("export ").unwrap_or(line.trim());
+        let (name, value) = line.split_once('=')?;
+        let key = value.trim().trim_matches(['"', '\'']);
+        (name.trim() == "PERPLEXITY_API_KEY"
+            && !key.is_empty()
+            && key.bytes().all(|b| b.is_ascii_graphic()))
+        .then_some(key)
+    })
+}
+
+fn configure_project_key(cli: &cli::Cli) -> Result<(), String> {
+    let path = project_env_path(cli);
     if !path.is_file() {
         if cli.perplexity_env_file.is_some() {
             return Err("Perplexity env file does not exist".into());
@@ -102,13 +110,8 @@ fn configure_project_key(cli: &cli::Cli) -> Result<(), String> {
         return Err("Perplexity env file exceeds 64 KB".into());
     }
     let content = fs::read_to_string(&path).map_err(|e| format!("Perplexity env file: {e}"))?;
-    let key = content.lines().find_map(|line| {
-        let line = line.trim().strip_prefix("export ").unwrap_or(line.trim());
-        line.strip_prefix("PERPLEXITY_API_KEY=")
-            .map(|value| value.trim().trim_matches(['\"', '\'']).to_owned())
-    });
-    match key {
-        Some(key) if !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()) => {
+    match project_file_key(&content) {
+        Some(key) => {
             std::env::set_var("PERPLEXITY_API_KEY", key);
             Ok(())
         }
@@ -198,6 +201,8 @@ fn run_source_campaign(cli: &cli::Cli, root: &Path, baseline: &Value) -> Result<
     let mut cmd = Command::new("python3");
     cmd.arg(script)
         .arg(root)
+        .arg("--env-file")
+        .arg(project_env_path(cli))
         .arg("--report")
         .arg(&baseline_path)
         .arg("--state")

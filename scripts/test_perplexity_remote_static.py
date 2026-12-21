@@ -63,6 +63,9 @@ class RemoteStaticTests(unittest.TestCase):
         self.assertIn("CYBERPLEXITY_CODEQL_STEP_TIMEOUT_SECONDS=1800", value)
         self.assertIn("CYBERPLEXITY_CODEQL_SCOPE_MODE=auto", value)
         self.assertIn("CYBERPLEXITY_CODEQL_SCOPE_OFFSET=0", value)
+        self.assertIn("CYBERPLEXITY_CODEQL_AUTO_INSTALL=1", value)
+        self.assertIn("Run CodeQL by default", value)
+        self.assertNotIn("Do not set CYBERPLEXITY_CODEQL_ELIGIBLE or install CodeQL", value)
         self.assertIn("do not rerun or repair those scopes", value)
         self.assertIn("about every four minutes", value)
 
@@ -77,6 +80,9 @@ class RemoteStaticTests(unittest.TestCase):
         next_wave = perplexity_remote_static.prompt("owner/repo", "b" * 40,
             codeql_scope_offset=2)
         self.assertIn("CYBERPLEXITY_CODEQL_SCOPE_OFFSET=2", next_wave)
+        opted_out = perplexity_remote_static.prompt("owner/repo", "b" * 40,
+            codeql_disabled=True)
+        self.assertIn("CYBERPLEXITY_CODEQL_DISABLED=1", opted_out)
 
     def test_summary_from_sandbox_parsed_marker_is_labeled(self):
         response = {"output": [{"type": "sandbox_results",
@@ -193,7 +199,8 @@ class RemoteStaticTests(unittest.TestCase):
                 "report_schema": 8, "max_lockfiles_per_manager": 1,
                 "max_codeql_languages": 1, "max_codeql_scopes_per_language": 2,
                 "codeql_scope_mode": "auto", "codeql_step_timeout_seconds": 1800,
-                "cargo_audit_auto_install": True}
+                "cargo_audit_auto_install": True, "codeql_auto_install": True,
+                "codeql": [{"tool": "codeql", "state": "no_supported_language"}]}
             response = {"status": "incomplete", "output": [{"type": "sandbox_results",
                 "code": "python3 run_static.py source.zip owner/repo SHA /tmp/out",
                 "results": [{"exit_code": 0, "status": "completed",
@@ -223,7 +230,7 @@ class RemoteStaticTests(unittest.TestCase):
                 state = perplexity_remote_static.run(args)
             self.assertEqual(state["status"], "verified")
             self.assertEqual(args.baseline.read_bytes(), report)
-            self.assertEqual(submitted[0]["max_steps"], 24)
+            self.assertEqual(submitted[0]["max_steps"], 60)
 
 
 if __name__ == "__main__":

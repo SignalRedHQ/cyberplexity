@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tarfile
 import time
-from urllib import request
+from urllib import error, request
 from urllib.parse import quote, unquote, urlsplit
 
 from verify_source import verify
@@ -26,6 +26,13 @@ SKIP_DIRECTORIES = {".git", "node_modules", "vendor", "dist", "build", "target",
 CODEQL_RELEASE_API = "https://api.github.com/repos/github/codeql-action/releases/latest"
 MAX_CODEQL_ASSET_BYTES = 400 * 1024 * 1024
 JAVASCRIPT_EXTENSIONS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
+CODEQL_OPEN_SOURCE_LICENSES = {
+    "0BSD", "AGPL-3.0-only", "AGPL-3.0-or-later", "Apache-2.0", "Artistic-2.0",
+    "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "CDDL-1.0", "CDDL-1.1",
+    "EPL-1.0", "EPL-2.0", "EUPL-1.2", "GPL-2.0-only", "GPL-2.0-or-later",
+    "GPL-3.0-only", "GPL-3.0-or-later", "ISC", "LGPL-2.1-only", "LGPL-2.1-or-later",
+    "LGPL-3.0-only", "LGPL-3.0-or-later", "MIT", "MPL-2.0", "Unlicense", "Zlib",
+}
 
 
 def stage(name):
@@ -508,13 +515,62 @@ def normalize_sarif_paths(data, target, source_root):
     return counts
 
 
+def codeql_eligibility(target):
+    """Enable CodeQL for public GitHub source by default; require an explicit private grant."""
+    if os.environ.get("CYBERPLEXITY_CODEQL_DISABLED") == "1":
+        return {"eligible": False, "state": "disabled_by_user",
+            "reason": "CodeQL was disabled for this review"}
+    if os.environ.get("CYBERPLEXITY_CODEQL_ELIGIBLE") == "1":
+        return {"eligible": True, "state": "operator_confirmed"}
+    origin = ""
+    current = Path(target)
+    visited = set()
+    # A clean local copy has a filesystem origin. Follow it back to the
+    # original checkout so a public GitHub remote still enables the default.
+    for _ in range(3):
+        if current in visited:
+            break
+        visited.add(current)
+        try:
+            origin = subprocess.check_output(["git", "-C", str(current), "remote", "get-url", "origin"],
+                text=True, stderr=subprocess.DEVNULL, timeout=10).strip()
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            break
+        if not origin.startswith("/"):
+            break
+        current = Path(origin)
+    match = re.fullmatch(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?", origin)
+    if match:
+        name = match.group(1)
+        try:
+            req = request.Request("https://api.github.com/repos/" + quote(name, safe="/"),
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "cyberplexity-audit"})
+            with request.urlopen(req, timeout=15) as response:
+                record = json.load(response)
+            if not isinstance(record, dict):
+                record = {}
+            license_info = record.get("license")
+            license_id = license_info.get("spdx_id") if isinstance(license_info, dict) else None
+            if (record.get("private") is False
+                    and str(record.get("full_name", "")).lower() == name.lower()
+                    and license_id in CODEQL_OPEN_SOURCE_LICENSES):
+                return {"eligible": True, "state": "public_github_open_source",
+                    "repository": name, "license": license_id}
+        except (OSError, ValueError, error.URLError):
+            pass
+    return {"eligible": False, "state": "license_eligibility_unverified",
+        "reason": "Open-source GitHub status or license could not be verified; for other licensed source use --codeql-eligible or CYBERPLEXITY_CODEQL_ELIGIBLE=1"}
+
+
 def codeql_reports(target, out, max_languages=2, auto_install=False,
-                   max_scopes_per_language=2, scope_mode="auto", scope_offset=0):
+                   max_scopes_per_language=2, scope_mode="auto", scope_offset=0,
+                   eligibility=None):
     """Run supported CodeQL languages with installed or verified remote bundles."""
     if max_languages < 0 or max_scopes_per_language < 0 or scope_offset < 0:
         raise ValueError("CodeQL budgets must be nonnegative")
     if scope_mode not in ("auto", "repository", "packages"):
         raise ValueError("CodeQL scope mode must be auto, repository, or packages")
+    out.mkdir(parents=True, exist_ok=True)
     languages = codeql_languages(target)
     if not languages:
         return [{"tool": "codeql", "state": "no_supported_language"}]
@@ -522,12 +578,15 @@ def codeql_reports(target, out, max_languages=2, auto_install=False,
     skipped = [{"tool": "codeql", "language": language,
         "state": "skipped_budget", "reason": "max_codeql_languages"}
         for language in languages[len(selected):]]
-    # The CLI license is not a general permission to analyze arbitrary source.
-    # A caller must establish eligibility (or hold the relevant paid license).
-    if os.environ.get("CYBERPLEXITY_CODEQL_ELIGIBLE") != "1":
+    eligibility = eligibility if eligibility is not None else codeql_eligibility(target)
+    if not eligibility["eligible"] and eligibility["state"] == "disabled_by_user":
+        return [{"tool": "codeql", "language": language,
+            "state": "disabled_by_user", "reason": "CodeQL was disabled for this review"}
+            for language in selected] + skipped
+    if not eligibility["eligible"]:
         return [{"tool": "codeql", "language": language,
             "state": "license_eligibility_unverified",
-            "reason": "Set CYBERPLEXITY_CODEQL_ELIGIBLE=1 only after checking CodeQL use rights for this repository"}
+            "reason": eligibility["reason"]}
             for language in selected] + skipped
     installed = shutil.which("codeql")
     if not installed and not auto_install:
@@ -818,15 +877,17 @@ def main(source_zip, repo, commit, output, max_lockfiles_per_manager=6,
     sca.extend(cargo_audit_reports(target, output, max_lockfiles_per_manager,
         cargo_audit_auto_install))
     stage("codeql")
-    codeql_eligible = os.environ.get("CYBERPLEXITY_CODEQL_ELIGIBLE") == "1"
-    codeql_auto_install = os.environ.get("CYBERPLEXITY_CODEQL_AUTO_INSTALL") == "1"
+    codeql_eligibility_result = codeql_eligibility(target)
+    codeql_eligible = codeql_eligibility_result["eligible"]
+    codeql_auto_install = os.environ.get("CYBERPLEXITY_CODEQL_AUTO_INSTALL", "1") == "1"
     codeql_scope_mode = os.environ.get("CYBERPLEXITY_CODEQL_SCOPE_MODE", "auto")
     codeql_scope_offset_text = os.environ.get("CYBERPLEXITY_CODEQL_SCOPE_OFFSET", "0")
     if not codeql_scope_offset_text.isdigit():
         raise ValueError("CYBERPLEXITY_CODEQL_SCOPE_OFFSET must be nonnegative")
     codeql_scope_offset = int(codeql_scope_offset_text)
     codeql = codeql_reports(target, output, max_codeql_languages, codeql_auto_install,
-        max_codeql_scopes_per_language, codeql_scope_mode, codeql_scope_offset)
+        max_codeql_scopes_per_language, codeql_scope_mode, codeql_scope_offset,
+        codeql_eligibility_result)
     stage("snyk")
     snyk = snyk_reports(target, output)
     args = [str(source / "target/release/cyberplexity"), str(target), "--threat-analysis",
@@ -900,6 +961,7 @@ def main(source_zip, repo, commit, output, max_lockfiles_per_manager=6,
             if os.environ.get("CYBERPLEXITY_CODEQL_STEP_TIMEOUT_SECONDS", "1800").isdigit() else None),
         "cargo_audit_auto_install": cargo_audit_auto_install,
         "codeql_eligible": codeql_eligible,
+        "codeql_eligibility": codeql_eligibility_result,
         "codeql_auto_install": codeql_auto_install}
 
 

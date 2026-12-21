@@ -32,10 +32,12 @@ Do not contact a live target or Breachloom. Do not print credentials.
    use `0` to audit every discovered lockfile. For a checkout already in the
    Computer workspace, replace `OWNER/REPO` with `local:/absolute/path/to/git-checkout`.
    The runner copies it, pins the same commit, and runs the same stages.
-   When the operator has established
-   CodeQL license eligibility for the repository, set
-   `CYBERPLEXITY_CODEQL_ELIGIBLE=1` to analyze up to two supported languages
-   with security-extended queries. Go uses CodeQL autobuild; JavaScript/TypeScript,
+   Run CodeQL by default. The runner verifies a public GitHub repository and
+   recognized open-source license through GitHub's API, then analyzes up to two
+   supported languages with security-extended queries. For other licensed source, set
+   `CYBERPLEXITY_CODEQL_ELIGIBLE=1`; if the user opts out, set
+   `CYBERPLEXITY_CODEQL_DISABLED=1`. An unverifiable private repository remains
+   an explicit eligibility gap. Go uses CodeQL autobuild; JavaScript/TypeScript,
    Python, Ruby, Rust, C/C++, C# and Java use no-build mode;
    use `0` to analyze all detected supported languages. The runner uses one
    worker and a 4096 MB CodeQL cap by default; adjust

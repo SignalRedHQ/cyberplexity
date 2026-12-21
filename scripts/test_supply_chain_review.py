@@ -1,0 +1,130 @@
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import supply_chain_review as review
+
+
+class SupplyChainReviewTests(unittest.TestCase):
+    def test_inventory_keeps_every_exact_version_and_reports_constraints(self):
+        report = {"inventory": {"manifests": [
+            {"manifest": "Cargo.lock", "components": [
+                {"name": "alpha", "version": "1.0.0", "kind": "locked"},
+                {"name": "alpha", "version": "2.0.0", "kind": "locked"}]},
+            {"manifest": "requirements.txt", "components": [
+                {"name": "bravo", "version": "==3.0", "kind": "requirement"},
+                {"name": "charlie", "version": ">=4", "kind": "requirement"}]},
+            {"manifest": "package.json", "components": [
+                {"name": "delta", "version": "5.1.0", "kind": "dependencies"},
+                {"name": "echo", "version": "^6.0", "kind": "dependencies"}]}]}}
+        rows, unresolved = review.dependencies(report)
+        self.assertEqual({(row["package"], row["version"]) for row in rows},
+            {("alpha", "1.0.0"), ("alpha", "2.0.0"), ("delta", "5.1.0"), ("bravo", "3.0")})
+        self.assertEqual({row["package"] for row in unresolved}, {"charlie", "echo"})
+        self.assertTrue(next(row for row in rows if row["package"] == "alpha")["transitive_candidate"])
+        self.assertTrue(next(row for row in rows if row["package"] == "delta")["declared_direct"])
+
+    def test_osv_checks_all_versions_and_follows_per_package_pagination(self):
+        sent = []
+        def opener(req, timeout):
+            payload = json.loads(req.data)
+            sent.append(payload)
+            if len(sent) == 1:
+                results = [{"vulns": [{"id": "A"}], "next_page_token": "next"},
+                    {"vulns": [{"id": "B"}]}]
+            else:
+                results = [{"vulns": [{"id": "C"}]}]
+            return io.BytesIO(json.dumps({"results": results}).encode())
+        rows = [{"ecosystem": "PyPI", "package": name, "version": "1.0", "manifests": ["requirements.txt"]}
+            for name in ("alpha", "bravo")]
+        result = review.query_osv(rows, opener=opener)
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["checked_versions"], 2)
+        self.assertEqual(result["advisory_matches"][0]["advisory_ids"], ["A", "C"])
+        self.assertEqual(sent[1]["queries"][0]["page_token"], "next")
+
+    def test_osv_failure_is_partial_not_clean(self):
+        rows = [{"ecosystem": "npm", "package": "alpha", "version": "1"}]
+        def unavailable(_req, timeout):
+            raise OSError("network down")
+        result = review.query_osv(rows, opener=unavailable)
+        self.assertEqual((result["state"], result["checked_versions"]), ("partial", 0))
+        self.assertTrue(result["errors"])
+
+    def test_advisory_details_keep_conditions_and_report_detail_budget(self):
+        def opener(req, timeout):
+            identifier = req.full_url.rsplit("/", 1)[-1]
+            return io.BytesIO(json.dumps({"id": identifier, "summary": "Affected parser method",
+                "details": "Only when option X is enabled", "references": [{"url": "https://example.org/a"}]}).encode())
+        matches = [{"advisory_ids": ["A", "B"]}, {"advisory_ids": ["B", "C"]}]
+        detail = review.advisory_details(matches, limit=2, opener=opener)
+        self.assertEqual(detail["total_ids"], 3)
+        self.assertEqual(detail["fetched_ids"], 2)
+        self.assertEqual(detail["omitted_ids"], ["C"])
+        self.assertIn("option X", detail["records"]["A"]["details"])
+
+    def test_source_import_is_usage_not_proven_reachability(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "app.py").write_text("from alpha import parse\nparse(data)\n")
+            self.assertEqual(review.import_sites(root, ["app.py"], "alpha", "PyPI"),
+                [{"path": "app.py", "line": 1}])
+            self.assertEqual(review.import_sites(root, ["app.py"], "Alpha", "PyPI"),
+                [{"path": "app.py", "line": 1}])
+            self.assertEqual(review.import_sites(root, ["app.py"], "bravo", "PyPI"), [])
+
+    def test_transitive_lock_edge_locates_application_caller(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "Cargo.lock").write_text('version = 3\n[[package]]\nname = "web"\nversion = "1.0.0"\n'
+                'dependencies = ["parser 2.0.0"]\n[[package]]\nname = "parser"\nversion = "2.0.0"\n')
+            (root / "main.rs").write_text("use web::Server;\n")
+            parents = review.lock_parents(root, [{"manifest": "Cargo.lock"}])
+            sites = review.transitive_source_sites(root, ["main.rs"],
+                {"package": "parser", "ecosystem": "crates.io"}, parents)
+            self.assertEqual(sites[0]["dependency_chain"], ["web", "parser"])
+            self.assertEqual(sites[0]["path"], "main.rs")
+
+    def test_unparsed_lockfiles_are_visible_as_gaps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n")
+            (root / "node_modules").mkdir()
+            (root / "node_modules/yarn.lock").write_text("ignored\n")
+            self.assertEqual(review.unparsed_lockfiles(root), (["pnpm-lock.yaml"], False))
+
+    def test_workspace_lock_entry_is_not_sent_as_registry_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "Cargo.lock").write_text('version = 3\n[[package]]\nname = "private-app"\nversion = "1.0.0"\n'
+                '[[package]]\nname = "serde"\nversion = "1.0.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
+            rows = [{"ecosystem": "crates.io", "package": name, "version": "1.0.0",
+                "manifests": ["Cargo.lock"]} for name in ("private-app", "serde")]
+            eligible, excluded = review.registry_packages(root, rows)
+            self.assertEqual([row["package"] for row in eligible], ["serde"])
+            self.assertEqual([row["package"] for row in excluded], ["private-app"])
+
+    def test_security_fix_diff_is_collected_from_real_git_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            def git(*args):
+                subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+            git("init", "-q")
+            (root / "parser.py").write_text("def parse(data):\n    return data\n")
+            git("add", "parser.py")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial")
+            (root / "parser.py").write_text("def parse(data):\n    if not data: raise ValueError()\n    return data\n")
+            git("add", "parser.py")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "security: reject empty data")
+            result = review.historical_fixes(root, ["parser.py"])
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual(len(result["fixes"]), 1)
+            self.assertIn("+    if not data", result["fixes"][0]["diff_excerpt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -60,13 +60,20 @@ CANDIDATE = {"type": "object", "properties": {
     "counterevidence": {"type": "string"}, "next_test": {"type": "string"},
     "references": {"type": "array", "items": REF}},
     "required": ["title", "severity", "invariant", "attacker", "preconditions", "entry_to_effect", "violating_condition", "impact", "counterevidence", "next_test", "references"], "additionalProperties": False}
+LEAD_REVIEW = {"type": "object", "properties": {
+    "lead_id": {"type": "string"},
+    "conclusion": {"type": "string", "enum": ["caller_path_supported", "guard_blocks_path", "not_used_in_scope", "unknown"]},
+    "reason": {"type": "string"}, "next_check": {"type": "string"},
+    "references": {"type": "array", "items": REF}},
+    "required": ["lead_id", "conclusion", "reason", "next_check", "references"], "additionalProperties": False}
 AREA_SCHEMA = {"type": "object", "properties": {
     "purpose": {"type": "string"}, "actors": {"type": "array", "items": {"type": "string"}},
     "assets": {"type": "array", "items": {"type": "string"}}, "invariants": {"type": "array", "items": {"type": "string"}},
     "entry_points": {"type": "array", "items": {"type": "string"}}, "inputs": {"type": "array", "items": {"type": "string"}},
     "state_changes": {"type": "array", "items": {"type": "string"}}, "guards": {"type": "array", "items": {"type": "string"}},
-    "candidates": {"type": "array", "items": CANDIDATE}, "gaps": {"type": "array", "items": {"type": "string"}}},
-    "required": ["purpose", "actors", "assets", "invariants", "entry_points", "inputs", "state_changes", "guards", "candidates", "gaps"], "additionalProperties": False}
+    "candidates": {"type": "array", "items": CANDIDATE}, "gaps": {"type": "array", "items": {"type": "string"}},
+    "lead_reviews": {"type": "array", "items": LEAD_REVIEW}},
+    "required": ["purpose", "actors", "assets", "invariants", "entry_points", "inputs", "state_changes", "guards", "candidates", "gaps", "lead_reviews"], "additionalProperties": False}
 # The last value is the opposite of the middle two: the code breaks something the documentation promises.
 DESIGN_INTENT = ("not_documented", "documented_as_intended", "outside_documented_security_model",
     "violates_documented_guarantee")
@@ -86,13 +93,23 @@ def trimmed(value, limit=500):
     return " ".join(str(value or "").split())[:limit]
 
 
-def load_env(path: Path | None):
+def project_file_key(path: Path | None):
+    """Read only the last usable Perplexity key. Never evaluate shell syntax."""
     if not path or not path.is_file():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        match = re.fullmatch(r"\s*(?:export\s+)?(PERPLEXITY_API_KEY)\s*=\s*(.*?)\s*", line)
+        return None
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        match = re.fullmatch(r"\s*(?:export\s+)?PERPLEXITY_API_KEY\s*=\s*(.*?)\s*", line)
         if match:
-            os.environ[match[1]] = match[2].strip("\"'")
+            key = match[1].strip("\"'")
+            if re.fullmatch(r"[!-~]+", key):
+                return key
+    return None
+
+
+def load_env(path: Path | None):
+    key = project_file_key(path)
+    if key:
+        os.environ["PERPLEXITY_API_KEY"] = key
 
 
 def agent_text(response):
@@ -679,6 +696,7 @@ def touched_leads(context, refs):
         for row in rows if isinstance(rows, list) else []:
             if isinstance(row, dict):
                 found |= {row.get("path"), row.get("file")} | {site.get("path") for site in row.get("possibly_used_at") or []}
+                found.update(row.get("changed_paths") or [])
         return found
     return sorted(kind for kind, rows in context.items() if cited & paths(rows))
 
@@ -811,7 +829,8 @@ def audit(args):
                 f"Area: {prefix}; sample files: {json.dumps(area['sample_paths'])}\n"
                 f"Previously read paths: {json.dumps(sorted(previously_read)[:60])}; prior open gaps: {json.dumps([gap for row in previous[-2:] for gap in row.get('gaps', [])][:12])}\n"
                 f"Existing static leads (possibly incomplete): {json.dumps(summarize_evidence(report, prefix))}\n"
-                f"Context leads from Embeddings, Semgrep, scanners and public research (unverified): {json.dumps(context, ensure_ascii=False)}\n"
+                f"Context leads from Embeddings, Semgrep, scanners, dependency advisories and prior security-fix diffs (unverified): {json.dumps(context, ensure_ascii=False)}\n"
+                "For each supplied dependency advisory or historical fix, return a lead_reviews entry keyed by its lead_id. Trace caller, guard and attacker input before concluding a dependency path is reachable; an import alone is not enough. Compare a historical fix's restored invariant against parallel current paths. Use unknown and a specific gap if you cannot finish. Quote source lines you actually read and name the next focused check, choosing a language-appropriate verifier such as Miri for Rust undefined behavior. A lead review is not a confirmed vulnerability.\n"
                 + (f"Relevant code, already read and quotable: {json.dumps(seeded, ensure_ascii=False)}\n" if seeded else ""))
             for row in known_cases:
                 toolkit.remember(row)
@@ -899,6 +918,31 @@ def audit(args):
                             seen.add(key)
                 return values[:limit]
             open_gaps = combined("gaps", 24)
+            expected_leads = {row.get("lead_id") for key in ("dependency_advisories", "historical_fixes")
+                for row in context.get(key, []) if isinstance(row, dict) and row.get("lead_id")}
+            lead_reviews, reviewed_leads = [], set()
+            for raw in combined("lead_reviews", 40):
+                if not isinstance(raw, dict) or raw.get("lead_id") not in expected_leads:
+                    continue
+                lead_id = raw["lead_id"]
+                if lead_id in reviewed_leads:
+                    continue
+                reviewed_leads.add(lead_id)
+                refs = grounded_refs(raw, inspector)
+                conclusion = raw.get("conclusion", "unknown")
+                sufficient = len(refs) >= (2 if conclusion == "caller_path_supported" else 1)
+                status = "source_reviewed" if sufficient and conclusion != "unknown" else "unresolved"
+                lead_reviews.append({"lead_id": lead_id, "conclusion": conclusion if status == "source_reviewed" else "unknown",
+                    "state": status, "reason": trimmed(raw.get("reason"), 500),
+                    "next_check": trimmed(raw.get("next_check"), 400), "references": refs})
+                if status != "source_reviewed":
+                    open_gaps.append(f"Lead {lead_id}: source path or guard remains unverified")
+            for lead_id in sorted(expected_leads - reviewed_leads):
+                lead_reviews.append({"lead_id": lead_id, "conclusion": "unknown", "state": "not_reviewed",
+                    "reason": "No source-backed review returned in this area",
+                    "next_check": "Trace the advisory or prior fix through current source", "references": []})
+                open_gaps.append(f"Lead {lead_id}: not reviewed in this area")
+            open_gaps = open_gaps[:24]
             read_target_met = files_read() >= target
             area_state = ("sampled_with_gaps" if open_gaps or not read_target_met
                 else "read_target_met_no_recorded_gaps")
@@ -910,7 +954,8 @@ def audit(args):
                 "assets": combined("assets"), "invariants": combined("invariants"),
                 "entry_points": combined("entry_points"), "inputs": combined("inputs"),
                 "state_changes": combined("state_changes"), "guards": combined("guards"),
-                "gaps": open_gaps, "tool_summary": inspector.summary(), "candidate_ids": []}
+                "gaps": open_gaps, "lead_reviews": lead_reviews,
+                "tool_summary": inspector.summary(), "candidate_ids": []}
             if toolkit:
                 area_record.update(model=model, route=route, candidates_by_pass=per_pass,
                     context_leads={key: len(value) for key, value in context.items()})

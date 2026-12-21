@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 import audit_context
 import deep_audit
+import supply_chain_review
 
 WORDS = ("owner", "sql", "upload", "token", "refund")
 
@@ -167,17 +169,27 @@ class ToolkitTest(unittest.TestCase):
 
     def test_dependency_leads_and_locate_fallback(self):
         report = {"inventory": {"manifests": [{"manifest": "requirements.txt", "components": [
-            {"name": "alpha", "version": "==1.2.0"}, {"name": "beta", "version": ">=2"}, {"name": "gamma", "version": "main"}]}]}}
+            {"name": "alpha", "version": "==1.2.0", "kind": "requirement"},
+            {"name": "beta", "version": ">=2", "kind": "requirement"},
+            {"name": "gamma", "version": "main", "kind": "requirement"}]}]}}
+        (self.root / "app/orders/views.py").write_text("from alpha import parse\n" +
+            (self.root / "app/orders/views.py").read_text())
         kit = self.toolkit({"embeddings", "search", "decisions"}, report,
-            {"decisions:dependencies": {"d0": {"noul": 0.9}, "d1": {"noul": 0.1}},
-             "decisions:locate": {"where": {"type": "locate", "spans": []}}})
-        leads = kit.dependency_leads()
+            {"decisions:locate": {"where": {"type": "locate", "spans": []}}})
+        with patch.object(supply_chain_review, "query_osv", return_value={"state": "complete", "exact_versions": 1,
+                "checked_versions": 1, "advisory_matches": [{"ecosystem": "PyPI", "package": "alpha",
+                    "version": "1.2.0", "manifests": ["requirements.txt"], "advisory_ids": ["GHSA-test"]}], "errors": []}), \
+                patch.object(supply_chain_review, "advisory_details", return_value={"records": {
+                    "GHSA-test": {"id": "GHSA-test", "summary": "Parse weakness", "details": "", "references": []}},
+                    "total_ids": 1, "fetched_ids": 1, "omitted_ids": [], "failed_ids": []}):
+            leads = kit.dependency_leads()
         self.assertEqual([(lead["package"], lead["version"]) for lead in leads], [("alpha", "1.2.0")])
-        self.assertEqual(leads[0]["advisory"]["url"], "https://advisories.example/a")
+        self.assertEqual(leads[0]["advisory_ids"], ["GHSA-test"])
         self.assertTrue(leads[0]["possibly_used_at"])
-        searches = len([call for call in kit.calls if call[0] == "search"])
+        self.assertEqual(leads[0]["reachability"], "direct_source_import_runtime_path_unchecked")
+        self.assertTrue(leads[0]["use_sites_complete"])
+        self.assertIn("decisions:dependency_priority", [stage for _, stage, _ in kit.calls])
         kit.dependency_leads()
-        self.assertEqual(len([call for call in kit.calls if call[0] == "search"]), searches)
         used = leads[0]["possibly_used_at"][0]["path"]
         context = kit.area_context({"prefix": str(Path(used).parent), "sample_paths": [used]}, "lens")
         self.assertEqual(context["dependency_advisories"][0]["package"], "alpha")
@@ -186,6 +198,17 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(found["matches"][0]["path"], "app/common/authz.py")
         self.assertIn("1: def require_owner", found["matches"][0]["code"])
         self.assertIn("error", inspector.call("locate_in_file", {"path": "../secret", "what": "anything"}))
+
+    def test_prior_fix_diff_is_sent_to_its_source_area(self):
+        history = {"state": "complete", "matching_commits": 1, "fixes": [{
+            "commit": "a" * 40, "title": "security: add owner guard",
+            "changed_paths": ["app/orders/views.py"], "symbols": ["get_order"],
+            "diff_excerpt": "+    require_owner(order, user)", "review_state": "needs_parallel_path_review"}]}
+        with patch.object(supply_chain_review, "historical_fixes", return_value=history):
+            kit = self.toolkit(set())
+            context = kit.area_context({"prefix": "app/orders", "sample_paths": ["app/orders/views.py"]}, "auth")
+        self.assertEqual(context["historical_fixes"][0]["lead_id"], "a" * 40)
+        self.assertIn("require_owner", context["historical_fixes"][0]["diff_excerpt"])
 
     def test_adjacent_windows_and_own_files(self):
         (self.root / "app/orders/long.py").write_text("\n".join(f"owner_check_{n} = load(owner, {n})" for n in range(1, 131)) + "\n")
@@ -381,8 +404,15 @@ class ToolkitTest(unittest.TestCase):
                                    (here, "https://git.example.org/acme/widget.git", None),
                                    (parent, "git@github.com:acme/host-repo.git", None)):  # a folder inside another repository
             kit.forge = None
-            with patch.object(audit_context.subprocess, "run", side_effect=git(top, url)):
+            public = io.BytesIO(json.dumps({"private": False, "full_name": "acme/widget"}).encode())
+            with patch.object(audit_context.subprocess, "run", side_effect=git(top, url)), \
+                    patch.object(audit_context.request, "urlopen", return_value=public):
                 self.assertEqual(kit.forge_repository(), expected)
+        kit.forge = None
+        private = io.BytesIO(json.dumps({"private": True, "full_name": "acme/widget"}).encode())
+        with patch.object(audit_context.subprocess, "run", side_effect=git(here, "https://github.com/acme/widget")), \
+                patch.object(audit_context.request, "urlopen", return_value=private):
+            self.assertIsNone(kit.forge_repository())
 
     def test_attack_chains_use_only_recorded_candidates(self):
         kit = self.toolkit({"routing"})

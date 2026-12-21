@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 
+from deep_audit import project_file_key
 from view_progress import Watch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,15 +150,12 @@ OPTIONS = [
 
 def key_source():
     """Where the binary will take its Perplexity key from; never the key itself."""
-    shell = os.environ.get("PERPLEXITY_API_KEY") or ""
     try:
-        found = re.search(r"^(?:export )?PERPLEXITY_API_KEY=[\"']?([^\s\"']+)",
-                          (ROOT / ".env").read_text(errors="replace"), re.M)
-    except OSError:
-        found = None
-    saved = found[1] if found else ""
-    return {"source": "environment" if shell else "env_file" if saved else None,
-            "overrides_env_file": bool(shell and saved and shell != saved)}
+        if project_file_key(ROOT / ".env"):
+            return {"source": "env_file"}
+    except (OSError, UnicodeError):
+        pass
+    return {"source": "environment" if os.environ.get("PERPLEXITY_API_KEY") else None}
 
 
 def has_key():
@@ -183,8 +181,8 @@ def scanner_tools():
             "for Solidity, Cairo and on-chain Rust; rules fetched on first use"
             if which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep") else "Semgrep not found"),
         row("CodeQL", which("codeql") or linux,
-            "needs your confirmation" if which("codeql")
-            else "downloaded on first use; needs your confirmation" if linux else "CodeQL CLI not found"),
+            "runs by default on eligible source" if which("codeql")
+            else "downloaded on first use for eligible source" if linux else "CodeQL CLI not found"),
     ]
 
 
@@ -510,7 +508,7 @@ def launch(data, reports, projects, report_file, extra=()):
 
     EXTRA holds binary flags given verbatim on a command line; the binary validates them itself.
     """
-    allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible",
+    allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible", "codeql_enabled",
                "clean_copy", "commit", "subdir", "where"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("Unexpected run request.")
@@ -557,6 +555,7 @@ def launch(data, reports, projects, report_file, extra=()):
             if instructions.strip():
                 command += ["--instructions", instructions]
             command += [flag for flag, on in (("--no-scan", data.get("scan", True) is False),
+                                              ("--no-codeql", data.get("codeql_enabled", True) is False),
                                               ("--codeql-eligible", data.get("codeql_eligible") is True),
                                               ("--clean-copy", data.get("clean_copy") is True)) if on]
             for path in (output, output.with_suffix(".stderr.txt")):
@@ -610,9 +609,10 @@ def launch(data, reports, projects, report_file, extra=()):
         scans = folder / f"{name}.scans"
         scan = data.get("scan", True) is not False
         env = dict(os.environ)
-        env.pop("CYBERPLEXITY_CODEQL_ELIGIBLE", None)
         if data.get("codeql_eligible") is True:
             env["CYBERPLEXITY_CODEQL_ELIGIBLE"] = "1"
+        if data.get("codeql_enabled", True) is False:
+            env["CYBERPLEXITY_CODEQL_DISABLED"] = "1"
         plan = {"command": command, "after": after, "reports": reports, "scans": scans, "scan_env": env,
                 "scan": [sys.executable, str(ROOT / "scripts/view_scan.py"), str(source), str(scans)] if scan else None}
         record = {"project": project["name"], "name": name, "mode": mode, "pid": 0,

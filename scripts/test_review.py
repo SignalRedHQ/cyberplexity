@@ -32,6 +32,12 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
             review.parse(["https://example.com/acme/widget", "stray"])
 
+    def test_codeql_is_enabled_by_default_with_explicit_opt_out(self):
+        default, _ = review.parse(["https://github.com/acme/widget"])
+        self.assertFalse(default.no_codeql)
+        disabled, _ = review.parse(["https://github.com/acme/widget", "--no-codeql"])
+        self.assertTrue(disabled.no_codeql)
+
     def test_remote_urls_become_credential_free_https(self):
         self.assertEqual(review.https_remote("git@example.com:acme/widget.git\n"), "https://example.com/acme/widget")
         self.assertEqual(review.https_remote("https://example.com/acme/widget.git"), "https://example.com/acme/widget")

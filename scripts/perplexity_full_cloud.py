@@ -38,6 +38,7 @@ def run(args):
         codeql_scope_mode=getattr(args, "codeql_scope_mode", "auto"),
         codeql_scope_offset=getattr(args, "codeql_scope_offset", 0),
         codeql_eligible=getattr(args, "codeql_eligible", False),
+        no_codeql=getattr(args, "no_codeql", False),
         codeql_install=getattr(args, "codeql_install", "auto"),
         codeql_step_timeout_seconds=getattr(args, "codeql_step_timeout_seconds", 1800),
         cargo_audit_install=getattr(args, "cargo_audit_install", "auto"))
@@ -110,7 +111,8 @@ the bundled harness to this API Project, or reuse the one published earlier""")
     parser.add_argument("--codeql-step-timeout-seconds", type=int, default=1800,
         help="Time limit for each CodeQL database or analysis command in remote Sandbox")
     parser.add_argument("--codeql-eligible", action="store_true",
-        help="Confirm CodeQL use rights for this repository; scan with verified per-language bundles")
+        help="Confirm CodeQL use rights for other source; public GitHub open-source repos are checked by default")
+    parser.add_argument("--no-codeql", action="store_true", help="Skip CodeQL while running other scanners")
     parser.add_argument("--codeql-install", choices=("auto", "never"), default="auto",
         help="Install CodeQL inside Agent Sandbox when eligible and missing")
     parser.add_argument("--cargo-audit-install", choices=("auto", "never"), default="auto",

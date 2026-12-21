@@ -18,6 +18,11 @@ if ! command -v semgrep >/dev/null; then
     || { command -v pipx >/dev/null && pipx install semgrep >/dev/null 2>&1; } \
     || echo "[setup] Semgrep could not be installed; the report will record that gap"
 fi
+if ! python3 -c 'import tomllib' >/dev/null 2>&1; then
+  python3 -m pip install --user --quiet tomli >/dev/null 2>&1 \
+    || python3 -m pip install --user --quiet --break-system-packages tomli >/dev/null 2>&1 \
+    || finish 72
+fi
 echo "[setup] building the harness"
 cargo build --release --locked 2>&1 | tail -n 3
 [ -x target/release/cyberplexity ] || finish 71

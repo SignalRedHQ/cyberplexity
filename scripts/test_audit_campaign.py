@@ -155,14 +155,26 @@ class CampaignTests(unittest.TestCase):
                 "risk_summary": {}, "executive_summary": "Baseline."}}
         state = {"status": "wave_complete_continue_available", "wave": 1, "source_digest": "abc",
             "source_files": 2, "area_catalog": [{"prefix": "src"}], "areas": [{"prefix": "src",
-                "state": "sampled_with_gaps", "tool_summary": {"read_paths": ["src/a.go"]}}],
+                "state": "sampled_with_gaps", "tool_summary": {"read_paths": ["src/a.go"]},
+                "lead_reviews": [{"lead_id": "Go:alpha@1.0", "state": "source_reviewed"}]}],
             "source_supported_candidates": [], "unresolved_hypotheses": [],
             "rejected_candidates": [], "validation": {"state": "not_run"},
+            "supply_chain_review": {"dependency_review": {"state": "complete", "manifest_count": 1,
+                "exact_versions": 3, "checked_versions": 3, "unresolved_count": 1,
+                "advisory_matches": [{"lead_id": "Go:alpha@1.0", "package": "alpha",
+                    "advisory_ids": ["GHSA-test"], "use_sites_complete": True,
+                    "possibly_used_at": [{"path": "src/a.go"}, {"path": "src/b.go"}]}]},
+                "historical_fix_review": {"state": "partial", "matching_commits": 2,
+                    "truncated": False, "fixes": [{"commit": "abc", "changed_paths": ["src/a.go"]}]}},
             "api_events": [], "errors": []}
         out = audit_campaign.render_report(base, state)["security_review"]
         self.assertEqual(out["coverage"]["perplexity_source_audit"]["source_paths_read"], 1)
         self.assertEqual(out["coverage"]["perplexity_source_audit"]["areas_reaching_read_target"], 0)
         self.assertEqual(out["coverage"]["runtime"], {"state": "not_performed"})
+        self.assertEqual(out["coverage"]["dependency_review"]["checked_versions"], 3)
+        self.assertEqual(out["coverage"]["dependency_review"]["advisory_leads_with_source_check"], 1)
+        self.assertEqual(out["coverage"]["dependency_review"]["advisory_leads_with_all_recorded_use_sites_read"], 0)
+        self.assertEqual(out["coverage"]["historical_fix_review"]["state"], "partial")
 
     def test_failed_area_does_not_count_as_sampled_coverage(self):
         base = {"schema_version": 8, "security_review": {"findings": [], "risk_summary": {},
@@ -185,6 +197,37 @@ class CampaignTests(unittest.TestCase):
             first = audit_campaign.source_digest(root, ["one.go"])
             (root / "one.go").write_text("package two\n")
             self.assertNotEqual(first, audit_campaign.source_digest(root, ["one.go"]))
+
+    def test_full_campaign_preparation_records_dependency_and_fix_stages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "app.py").write_text("from alpha import parse\n")
+            baseline = root / "baseline.json"
+            baseline.write_text(json.dumps({"schema_version": 8,
+                "inventory": {"manifests": [{"manifest": "requirements.txt", "components": [
+                    {"name": "alpha", "version": "==1.0", "kind": "requirement"}]}]},
+                "security_review": {"findings": [], "coverage": {}, "risk_summary": {},
+                    "executive_summary": "Baseline."}}))
+            args = SimpleNamespace(project=root, report=baseline, state=root / "state.json",
+                output=root / "output.json", audit_brief=None, env_file=None, model="test",
+                focus_prefix=[], max_minutes=0, max_requests=0, perplexity_tools="none",
+                review_only=True, skip_final_review=True)
+            osv = {"state": "complete", "exact_versions": 1, "checked_versions": 1,
+                "advisory_matches": [{"ecosystem": "PyPI", "package": "alpha", "version": "1.0",
+                    "advisory_ids": ["GHSA-test"]}], "errors": []}
+            with patch.object(audit_campaign.supply_chain_review, "query_osv", return_value=osv), \
+                    patch.object(audit_campaign.supply_chain_review, "advisory_details", return_value={
+                        "records": {}, "total_ids": 1, "fetched_ids": 0,
+                        "omitted_ids": [], "failed_ids": ["GHSA-test"]}), \
+                    patch.object(audit_campaign.supply_chain_review, "historical_fixes",
+                        return_value={"state": "complete", "fixes": [], "matching_commits": 0}):
+                state = audit_campaign.run(args)
+            self.assertEqual(state["supply_chain_review"]["dependency_review"]["checked_versions"], 1)
+            self.assertEqual(state["supply_chain_review"]["dependency_review"]["advisory_matches"][0]
+                ["reachability"], "direct_source_import_runtime_path_unchecked")
+            saved = json.loads(args.output.read_text())
+            self.assertEqual(saved["security_review"]["perplexity_audit"]["supply_chain_review"]
+                ["historical_fix_review"]["state"], "complete")
 
     def test_merged_area_keeps_one_family_per_candidate_and_unanswered_areas_stay_unseen(self):
         state = {"wave": 2, "status": "in_progress", "areas": [], "api_events": [], "errors": [],

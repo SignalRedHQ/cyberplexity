@@ -84,8 +84,9 @@ function runView(catalog,params){
   if(!schema.binary)add('stop','The harness binary is missing. Run cargo build --release in the Cyberplexity folder, then reopen this dialog.');
   if(mode.value!=='offline'){
    const key=schema.key_source||{};
-   if(!key.source)add('stop','No PERPLEXITY_API_KEY was found in the environment or in .env. Set one, or choose a Perplexity .env file under Advanced options → Perplexity research.');
-   else if(key.overrides_env_file)add('warn','Perplexity key: taken from the environment the viewer was started in. It differs from the key in .env and overrides it. To use the .env key, set Perplexity .env file under Advanced options → Perplexity research.');
+   if(get('run-where').value==='cloud')add('ok','Cloud reviews use the Perplexity credential vault.');
+   else if(value('perplexity-env-file')?.trim())add('ok','Using the selected Perplexity environment file.');
+   else if(!key.source)add('stop','Set PERPLEXITY_API_KEY in .env or the shell, or select a file under Advanced options → Perplexity research.');
    else add('ok','Perplexity key: '+(key.source==='environment'?'from the environment the viewer was started in.':'from .env in the Cyberplexity folder.'));
   }
   if(!schema.semgrep)add('warn','Semgrep was not found on PATH, so Threat analysis starts unticked. A run with it ticked fails until Semgrep is installed.');
@@ -121,12 +122,15 @@ function runView(catalog,params){
    :source.git?'Commit '+source.commit+(extra.length?' · '+extra.map(([word,n])=>n+' '+word).join(', ')+(extra.reduce((sum,[,n])=>sum+n,0)===1?' entry':' entries')+(clean?' left out of this run':' will be read too'):' · working folder matches the commit'):'';
   get('run-source-state').className=extra.length&&!clean?'warn':'';
   get('run-codeql').disabled=!get('run-scan').checked;
+  get('run-codeql-private').disabled=!get('run-scan').checked||!get('run-codeql').checked;
+  get('run-codeql-private-row').hidden=!get('run-scan').checked||!get('run-codeql').checked;
   if(!schema)return;
   const tools=schema.scanners||[];
-  const codeql=tools.find(tool=>tool.name==='CodeQL');
-  get('run-codeql-row').hidden=!!codeql&&!codeql.ready;
+  get('run-codeql-row').hidden=false;
   const list=(rows)=>rows.map(tool=>tool.name+(tool.note?' ('+tool.note+')':'')).join(', ');
-  const ready=tools.filter(tool=>tool.ready),missing=tools.filter(tool=>!tool.ready);
+  const cloud=get('run-where').value==='cloud';
+  const shown=tools.map(tool=>cloud&&tool.name==='CodeQL'?{name:'CodeQL',ready:true,note:'installed in cloud for eligible source'}:tool);
+  const ready=shown.filter(tool=>tool.ready),missing=shown.filter(tool=>!tool.ready);
   get('run-scanner-tools').textContent=(ready.length?'Available here: '+list(ready)+'. ':'No scanner tools were found on this computer. ')+(missing.length?'Will be skipped: '+list(missing)+'.':'');
   get('run-mode-help').textContent=MODES[mode.value]?MODES[mode.value][1]+' '+MODES[mode.value][2]:'';
   const checked=Object.fromEntries(fields.filter(f=>f.o.kind==='bool'||f.o.kind==='output').map(f=>[f.o.flag,f.input.checked]));
@@ -188,7 +192,9 @@ function runView(catalog,params){
    if(value!==undefined)options[f.o.flag]=value;
   }
   const body={project:project.value,mode:mode.value,options,update_checkout:get('run-update').checked,
-   where:get('run-where').value,scan:get('run-scan').checked,codeql_eligible:get('run-scan').checked&&get('run-codeql').checked&&!get('run-codeql-row').hidden};
+   where:get('run-where').value,scan:get('run-scan').checked,
+   codeql_enabled:get('run-scan').checked&&get('run-codeql').checked,
+   codeql_eligible:get('run-scan').checked&&get('run-codeql').checked&&get('run-codeql-private').checked};
   if(!get('run-clean').hidden&&get('run-clean-copy').checked)body.clean_copy=true;
   if(get('run-name').value.trim())body.name=get('run-name').value.trim();
   if(get('run-instructions').value.trim())body.instructions=get('run-instructions').value;
