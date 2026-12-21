@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from security_views import owner_questions, render, repeated_reviews, report_runs
+from security_views import owner_questions, public_exposure, render, repeated_reviews, report_runs
 
 
 class SecurityViewsTest(unittest.TestCase):
@@ -19,6 +19,19 @@ class SecurityViewsTest(unittest.TestCase):
                  {"id": "E", "_unresolved": True, "verification": {"missing_check": "Which region?"}}]
         self.assertEqual(owner_questions(cases), {
             "Does this condition apply? Feature enabled": ["B"], "Which region?": ["E"]})
+
+    def test_public_exposure_shows_score_and_source_links(self):
+        case = {"id": "C1", "triage": {"public_checked": True, "publicly_known": 0.9958,
+            "public_sources": [{"title": "[Security]: Cached admin keys bypass block", "url": "https://github.com/x/y/issues/35535"}],
+            "tracker_items": [{"kind": "pull request", "number": 52888, "title": "validate grants",
+                               "url": "https://github.com/x/y/pull/52888"}]}}
+        notes = "\n".join(public_exposure(case))
+        self.assertIn("**Public exposure** 100% likely already reported", notes)
+        self.assertIn("(https://github.com/x/y/issues/35535)", notes)
+        self.assertIn("pull request #52888: validate grants", notes)
+        # No lookup, or no signal: nothing is emitted.
+        self.assertEqual(public_exposure({"id": "C2"}), [])
+        self.assertEqual(public_exposure({"id": "C3", "triage": {"public_checked": False, "publicly_known": 0.9}}), [])
 
     def test_history_keeps_run_outcomes_and_ignores_id_collisions(self):
         case = {"id": "C1", "title": "Shared record"}

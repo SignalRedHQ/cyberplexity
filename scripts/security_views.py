@@ -56,6 +56,32 @@ def owner_questions(cases):
     return questions
 
 
+def source_link(item):
+    url = str((item or {}).get("url") or "").strip()
+    title = clean(item.get("title") or url)
+    return f"[{title}]({url})" if url.startswith(("http://", "https://")) else title
+
+
+def public_exposure(case):
+    """One line on whether the challenge-stage lookup already found this candidate in public, with links."""
+    triage = case.get("triage") or {}
+    if not triage.get("public_checked"):
+        return []
+    sources = triage.get("public_sources") if isinstance(triage.get("public_sources"), list) else []
+    tracker = triage.get("tracker_items") if isinstance(triage.get("tracker_items"), list) else []
+    known = triage.get("publicly_known")
+    if not isinstance(known, (int, float)) and not sources and not tracker:
+        return []
+    lead = f"{round(known * 100)}% likely already reported" if isinstance(known, (int, float)) else "public lookup ran"
+    lines = [f"  - **Public exposure** {lead}"]
+    for item in sources[:3]:
+        lines.append("    - web: " + source_link(item))
+    for item in tracker[:3]:
+        label = f"{item.get('kind', 'item')} #{item.get('number')}: {clean(item.get('title') or '')}"
+        lines.append("    - tracker: " + source_link({"url": item.get("url"), "title": label}))
+    return lines
+
+
 def review_notes(case):
     lines = []
     if condition_text(case):
@@ -65,6 +91,7 @@ def review_notes(case):
         if stage.get("verdict"):
             reason = " — " + clean(stage["reason"]) if stage.get("reason") else ""
             lines.append(f"  - **{label}** {clean(stage['verdict'])}{reason}")
+    lines.extend(public_exposure(case))
     return lines
 
 

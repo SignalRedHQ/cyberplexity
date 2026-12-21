@@ -67,13 +67,36 @@ function ownerPanel(items){
   const links=[...items].map(item=>`<button class="owner-ref" data-owner-index="${item.index}">${esc(item._display_id||item.id||item.title)}</button>`).join(' ');
   return `<li>${mdTitle(question)}<div>${links}</div></li>`;
  });
- return `<details class="panel owner-panel"><summary>Questions for owners (${rows.length})</summary><ol>${rows.join('')}</ol></details>`;
+ return `<details class="panel owner-panel">${disclosure('Questions for owners',rows.length,'run')}<ol>${rows.join('')}</ol></details>`;
+}
+function publicExposure(f){
+ // The challenge-stage lookup (triage) records whether this candidate already appears on the public
+ // web or in the project's own tracker. Surface the score and the sources so a reader can judge novelty.
+ const t=f.triage;
+ if(!t||!t.public_checked)return '';
+ const sources=Array.isArray(t.public_sources)?t.public_sources:[];
+ const tracker=Array.isArray(t.tracker_items)?t.tracker_items:[];
+ const known=typeof t.publicly_known==='number'?t.publicly_known:null;
+ if(known===null&&!sources.length&&!tracker.length)return '';
+ const pct=known===null?'':`${Math.round(known*100)}%`;
+ const lead=known===null?'A public and tracker lookup ran for this candidate.':
+  known>=0.5?`<b>${pct} likely already reported.</b> The lookup found matching public material — treat as probably known and verify before reporting.`:
+  `<b>${pct} likely already reported.</b> No strong public match — a better novelty signal, still worth confirming.`;
+ const list=rows=>rows.length?`<ul>${rows.join('')}</ul>`:'';
+ const web=list(sources.map(s=>`<li>${referenceLink(s.url,s.title||s.url||'source')}</li>`));
+ const trk=list(tracker.map(i=>{
+  const label=`${i.kind||'item'} #${i.number}: ${i.title||''}`+(i.state?` (${i.state})`:'');
+  return `<li>${referenceLink(i.url,label)}</li>`;
+ }));
+ return readerField('Public exposure',`<p>${lead}</p>`
+  +(web?`<p class="sub">Web sources</p>${web}`:'')
+  +(trk?`<p class="sub">Project tracker</p>${trk}`:''));
 }
 function reportItem(kind,f,state,fields,extra=''){
  const severity=riskSeverityParts(f.severity);
  const title=f.title||f.statement||f.id||'Untitled';
  const meta=[f._display_id||f.id,f._run_label&&!f._display_id?.includes(f._run_label)?f._run_label:'',f._revision,f.environment||f.scope].filter(Boolean).join(' · ');
- const detail=[['Holds if',conditionText(f)],['Questions for owners',ownerQuestions(f).join('\n')],['Risk qualification',severity.note],...fields].filter(([,value])=>value).map(([label,value])=>readerField(label,markdown(value))).join('');
+ const detail=[['Holds if',conditionText(f)],['Questions for owners',ownerQuestions(f).join('\n')],['Risk qualification',severity.note],...fields].filter(([,value])=>value).map(([label,value])=>readerField(label,markdown(value))).join('')+publicExposure(f);
  const tag=`<span class="risk-sev ${esc(severity.level)}">${esc(severity.level)}</span>`;
  const status=`<span class="item-status" data-state="${esc(state)}">${esc(String(state||'Unverified').replaceAll('_',' '))}</span>`;
  return `<div class="report-item" data-group="${esc(kind)}">${riskMarker(kind,f)}<button class="inspect" aria-haspopup="dialog">${tag}<span class="item-title" data-title="${esc(title)}">${mdTitle(title)}</span>${status}<span aria-hidden="true">›</span></button><template><div class="reader-meta">${tag}${status}${esc(meta)}</div>${detail}${reviewHistory(f)}${extra}</template></div>`;
@@ -163,7 +186,7 @@ function showSecurityBugs(){
  const changed=rejectedCases.filter(f=>f.verification?.verdict==='supported'&&f.final_review?.verdict==='rejected');
  if(changed.length){
   const rows=changed.map(f=>reportItem('rejected',f,'Rejected',[]));
-  $('#content').insertAdjacentHTML('beforeend',`<details class="panel"><summary>Rejected after final review (${rows.length})</summary>${rows.join('')}</details>`);
+  $('#content').insertAdjacentHTML('beforeend',`<details class="panel">${disclosure('Rejected after final review',rows.length,'archive')}${rows.join('')}</details>`);
  }
  if(unresolved.length){
   const rows=unresolved.map(h=>reportItem('unresolved',h,'Unresolved',[
@@ -183,7 +206,7 @@ function showSecurityBugs(){
   const untouched=c.untouched_areas?.length??(discovered===null?null:Math.max(0,discovered-touched));
   const resolved=(audit.resolved_coverage_gaps||[]).length;
   const others=allGaps.filter(item=>!gaps.includes(item));
-  const remainingGaps=others.length?`<details><summary>Show ${fmt(others.length)} more coverage checks</summary>${table(['Area','Open check'],others.map(item=>[esc(item.area),esc(item.gap)]))}</details>`:'';
+  const remainingGaps=others.length?`<details>${disclosure('Additional coverage checks',others.length,'quality')}${table(['Area','Open check'],others.map(item=>[esc(item.area),esc(item.gap)]))}</details>`:'';
   $('#content').insertAdjacentHTML('beforeend',panel('Latest coverage and next work',`<p><strong>${discovered===null?fmt(touched)+' areas sampled; repository-wide count not enumerated':fmt(touched)+'/'+fmt(discovered)+' areas sampled'}</strong> · ${esc(attemptedAreasText(c))} · ${esc(auditPathText(audit))} · ${fmt(allGaps.length)} open coverage gaps${resolved?' · '+fmt(resolved)+' resolved by later evidence':''} · ${untouched===null?'not-sampled area count unknown':fmt(untouched)+' areas not sampled'}.</p><p>Next: validate source candidates, then revisit recorded gaps and areas not sampled. Runtime validation: ${esc(readableState(c.runtime_validation))}.</p>${gaps.length?table(['Area','Open check'],rows):''}${remainingGaps}`));
  }
  for(const extra of [review.perplexity_audit,...(review.audit_addenda||[])].filter(row=>row&&row!==audit)){
@@ -240,7 +263,7 @@ function showSecurityBugs(){
    const paths=(dep.paths||[]).slice(0,2).join(' · ');
    return [esc(dep.package||f.location?.package||'unknown package')+'<small>'+esc(versions?versions+' installed':'Installed version not in audit output; check lockfile')+' · '+esc(affected)+' affected · '+esc(patchText)+'</small>'+ (paths?'<small>'+esc(paths)+'</small>':''),title,badge(f.reported_severity,true)+'<small>'+esc(f.status)+' · '+esc((f.reachability||'unknown').replaceAll('_',' '))+(dep.dev_only?' · dev dependency':'')+'</small>'];
   });
-  const preview=rows.slice(0,5),remaining=rows.length>preview.length?`<details><summary>Show ${fmt(rows.length-preview.length)} more dependency advisories</summary>${table(['Package and version','Advisory','State'],rows.slice(preview.length))}</details>`:'';
+  const preview=rows.slice(0,5),remaining=rows.length>preview.length?`<details>${disclosure('Additional dependency advisories',rows.length-preview.length,'inventory')}${table(['Package and version','Advisory','State'],rows.slice(preview.length))}</details>`:'';
   $('#content').insertAdjacentHTML('beforeend',panel('Dependency advisories',`<p class="sub">${sca.length} imported advisory signals. Installed versions need reachability and impact review; these are not confirmed exploitable paths.</p>${table(['Package and version','Advisory','State'],preview)}${remaining}`));
  }
  const other=scannerFindings.filter(f=>f.category!=='sca');
@@ -261,7 +284,7 @@ function showSecurityBugs(){
     badge(dismissed?'Source dismissed':f.status,!dismissed)+'<small>'+esc(f.reported_severity||f.severity||'unknown')+' reported · '+(dismissed?'reviewed source, raw signal retained':'unverified')+'</small>'];
   };
   const rows=pending.map(rowFor);
-  const preview=rows.slice(0,5),remaining=rows.length>preview.length?`<details><summary><span class="whenClosed">Show ${fmt(rows.length-preview.length)} more scanner signals</span><span class="whenOpen">Hide additional scanner signals</span></summary>${table(['Location','Signal','State'],rows.slice(preview.length))}</details>`:'';
+  const preview=rows.slice(0,5),remaining=rows.length>preview.length?`<details>${disclosure('Additional scanner signals',rows.length-preview.length,'signal')}${table(['Location','Signal','State'],rows.slice(preview.length))}</details>`:'';
   $('#content').insertAdjacentHTML('beforeend',panel('Other scanner signals',`<p class="sub">Non-dependency scanners: ${esc(summary)} raw signals · ${dismissed.length} source-dismissed · ${pending.length} pending triage. The overall total also includes dependency advisories. Source reachability and runtime impact require evidence.</p>${pending.length?table(['Location','Signal','State'],preview)+remaining:blank('No pending scanner signals in this group.')}`));
   if(dismissed.length)$('#content').insertAdjacentHTML('beforeend',panel('Source-dismissed scanner signals',`<p class="sub">Raw scanner results retained for review. These were dismissed using source evidence at the pinned commit.</p>${table(['Location','Signal','State'],dismissed.map(rowFor))}`));
  }
