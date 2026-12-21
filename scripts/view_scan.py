@@ -36,14 +36,23 @@ def say(text):
 def cargo_audit(target, out):
     """Use an installed cargo-audit, or build one once into the ignored tool cache."""
     cargo = shutil.which("cargo")
+    failure = None
     if run_static.lockfile_roots(target, "Cargo.lock") and cargo and not shutil.which("cargo-audit"):
         if not (TOOLS / "bin/cargo-audit").is_file():
             say("building cargo-audit into .cache/tools (first Rust project only; takes a few minutes)")
             TOOLS.mkdir(parents=True, exist_ok=True)
             build = run_static.run([cargo, "install", "cargo-audit", "--locked", "--root", str(TOOLS)], out, 900)
-            say("cargo-audit build: " + build["state"])
+            if build["state"] != "completed":
+                failure = run_static.cargo_build_failure(build)
+            say(failure or "cargo-audit build: completed")
         os.environ["PATH"] = str(TOOLS / "bin") + os.pathsep + os.environ.get("PATH", "")
-    return run_static.cargo_audit_reports(target, out)
+    rows = run_static.cargo_audit_reports(target, out)
+    if failure:
+        for row in rows:
+            if row["state"] == "missing_tool":
+                row.update(state="installation_failed", reason=failure,
+                           install={"state": build["state"], "exit_code": build.get("exit_code")})
+    return rows
 
 
 def contract_rule_sets(target):

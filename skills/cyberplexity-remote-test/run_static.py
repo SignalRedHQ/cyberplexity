@@ -726,6 +726,31 @@ def snyk_reports(target, out):
     return [receipt]
 
 
+def cargo_build_failure(build):
+    """Summarize a build failure without publishing registry URLs, tokens or local paths."""
+    code = build.get("exit_code")
+    status = build.get("state") or "unknown"
+    if status == "timed_out":
+        status = "timed out"
+    elif isinstance(code, int):
+        status = f"exit {code}" if code >= 0 else f"signal {-code}"
+    message = f"cargo-audit installation failed ({status})"
+    output = (build.get("stderr_tail") or "") + "\n" + (build.get("stdout_tail") or "")
+    for pattern, reason in (
+            (r"no space left on device|disk quota exceeded", "insufficient disk space"),
+            (r"permission denied|read-only file system", "filesystem access denied"),
+            (r"requires rustc? [0-9]|rustc [\d.]+ is not supported|edition[0-9]+.*required",
+             "incompatible Rust toolchain"),
+            (r"certificate verify failed|ssl certificate|invalid peer certificate", "certificate error"),
+            (r"could not resolve host|failed to lookup address", "DNS lookup failed"),
+            (r"failed to download|failed to fetch|download of .* failed", "download failed"),
+            (r"linking with .* failed|linker .* not found", "linker error"),
+            (r"could not compile|error\[E\d+\]", "compilation failed")):
+        if re.search(pattern, output, re.I):
+            return f"{message} — {reason}"
+    return message
+
+
 def scanner_execution(sca, codeql, snyk):
     scopes = [{key: row.get(key) for key in
         ("tool", "lockfile", "language", "build_mode", "step_timeout_seconds", "scope", "source_files_assigned", "state", "exit_code",
@@ -736,6 +761,11 @@ def scanner_execution(sca, codeql, snyk):
         install = row.get("install") or {}
         if install:
             scope["install_state"] = install.get("state")
+            if (row.get("tool") == "cargo audit" and row["state"] == "installation_failed"
+                    and install.get("state") != "completed"):
+                scope["install_exit_code"] = install.get("exit_code")
+                if "stderr_tail" in install or "stdout_tail" in install:
+                    scope["reason"] = cargo_build_failure(install)
         if row.get("tool") == "codeql":
             if row.get("sarif_path_normalization"):
                 scope["sarif_path_normalization"] = row["sarif_path_normalization"]
@@ -764,7 +794,7 @@ def scanner_execution(sca, codeql, snyk):
         "attempted_scopes": sum(row["state"] not in ("skipped_budget", "skipped_offset", "missing_tool",
             "missing_credentials", "missing_prerequisites", "no_supported_language",
             "no_supported_no_build_language", "unscanned_sources",
-            "license_eligibility_unverified") for row in scopes),
+            "license_eligibility_unverified", "installation_failed", "disabled_by_user") for row in scopes),
         "completed_scopes": completed,
         "state": "not_run" if not scopes else "completed" if completed == len(scopes) else "partial"}
 

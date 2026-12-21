@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the smart-contract Semgrep stage of the scanner step."""
+"""Tests for local scanner reporting."""
+import io
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,36 @@ json.dump({"results": [
      "extra": {"message": "medium", "severity": "MEDIUM"}}],
     "errors": [], "config": config}, open(out, "w"))
 """
+
+
+class BuildReportingTests(unittest.TestCase):
+    def test_build_failure_is_distinct_from_a_scan_and_keeps_private_output_local(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
+            root = Path(directory)
+            (root / "Cargo.lock").touch()
+            build = {"state": "nonzero_exit", "exit_code": 101,
+                     "stderr_tail": "error: failed to download https://internal.example/private\n"
+                                    "Caused by: No space left on device (os error 28)"}
+            log = io.StringIO()
+            with patch.object(view_scan, "TOOLS", root / "cache"), patch("sys.stderr", log), \
+                    patch.object(view_scan.shutil, "which", side_effect=lambda name: "cargo" if name == "cargo" else None), \
+                    patch.object(view_scan.run_static, "run", return_value=build):
+                rows = view_scan.cargo_audit(root, root)
+            receipt = view_scan.run_static.scanner_execution(rows, [], [])
+            self.assertEqual((receipt["attempted_scopes"], receipt["completed_scopes"]), (0, 0))
+            scope, = receipt["scanner_scopes"]
+            self.assertEqual(scope["state"], "installation_failed")
+            self.assertEqual(scope["install_exit_code"], 101)
+            self.assertIsNone(scope["exit_code"])
+            for text in (log.getvalue(), scope["reason"]):
+                self.assertIn("exit 101", text)
+                self.assertIn("insufficient disk space", text)
+            self.assertNotIn("internal.example", log.getvalue() + json.dumps(rows) + json.dumps(receipt))
+
+    def test_timeout_is_not_reported_as_a_compiler_error(self):
+        reason = view_scan.run_static.cargo_build_failure({"state": "timed_out", "exit_code": -9})
+        self.assertIn("timed out", reason)
+        self.assertNotIn("signal", reason)
 
 
 class ContractScanTests(unittest.TestCase):
