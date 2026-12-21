@@ -7,6 +7,7 @@ service is involved; Perplexity calls are made by the binary itself.
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 from pathlib import Path
@@ -50,6 +51,9 @@ OPTIONS = [
     _o("threat-analysis", "bool", "Threat analysis", "", basic=True, default=True,
        help="Run the bundled Semgrep threat queries; Agent and Full modes add threat modeling."),
     _n("audit-max-minutes", "Source-audit minutes", "", 0, BIG, 60, "0 means no time limit.", modes=FULL, basic=True),
+    _o("audit-max-usd", "usd", "Perplexity spend limit (USD)", "", modes=("full", "agent", "online", "decider"), basic=True,
+       default=20, min=0, max=BIG, step=0.01,
+       help="Stops new requests at the known cost, including prior spend on resume. In-flight and unpriced calls can add charges. Zero blocks requests."),
     _n("audit-max-waves", "Source-audit waves", "", 0, BIG, 6,
        "0 continues until another budget or no progress.", modes=FULL, basic=True),
     _o("audit-validation", "choice", "Validation after each wave", "",
@@ -268,6 +272,10 @@ def convert(spec, raw, base, report_file):
         if not isinstance(raw, bool):
             raise bad
         return [] if not raw else [flag] if kind == "bool" else [f"{flag}={base}{spec['suffix']}"]
+    if kind == "usd":
+        if type(raw) not in (int, float) or not spec["min"] <= raw <= spec["max"] or not math.isfinite(raw):
+            raise ValueError(f"{label}: enter a nonnegative amount up to {spec['max']}.")
+        return [] if raw == spec["default"] else [f"{flag}={raw}"]
     if kind == "int":
         if isinstance(raw, bool) or not isinstance(raw, int) or not spec["min"] <= raw <= spec["max"]:
             raise ValueError(f"{label}: enter a whole number from {spec['min']} to {spec['max']}.")

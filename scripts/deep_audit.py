@@ -155,8 +155,9 @@ def parse_answer(response):
 
 
 class Agent:
-    def __init__(self, key, model, deadline, max_requests=0):
+    def __init__(self, key, model, deadline, max_requests=0, spend_limit=None):
         self.key, self.model, self.deadline = key, model, deadline
+        self.spend_limit = spend_limit
         self.max_requests = max_requests
         self.events = []
 
@@ -167,15 +168,20 @@ class Agent:
             raise BudgetStop("API request budget reached")
         data = json.dumps(payload, ensure_ascii=False).encode()
         for attempt in range(3):
+            if self.spend_limit is not None and self.spend_limit.reached:
+                raise BudgetStop("Spend limit reached")
             started = time.monotonic()
             req = request.Request(API, data=data, headers={"Authorization": "Bearer " + self.key,
                 "Content-Type": "application/json"}, method="POST")
             try:
                 with request.urlopen(req, timeout=min(120, max(5, self.deadline-time.monotonic()))) as resp:
                     result = json.load(resp)
-                    self.events.append({"stage": stage, "status": resp.status,
+                    event = {"stage": stage, "status": resp.status,
                         "elapsed_ms": int((time.monotonic()-started)*1000), "usage": result.get("usage", {}),
-                        "model": result.get("model", self.model)})
+                        "model": result.get("model", self.model)}
+                    if self.spend_limit is not None:
+                        self.spend_limit.record(event)
+                    self.events.append(event)
                     return result
             except error.HTTPError as exc:
                 self.events.append({"stage": stage, "status": exc.code,
@@ -745,7 +751,7 @@ def audit(args):
     if not areas:
         raise ValueError("No supported source areas were found")
     agent = Agent(key, args.model, time.monotonic()+args.max_minutes*60,
-        getattr(args, "max_requests", 0))
+        getattr(args, "max_requests", 0), getattr(args, "spend_limit", None))
     toolkit = getattr(args, "toolkit", None)
     if toolkit is None and getattr(args, "perplexity_tools", "none") != "none":
         import audit_context

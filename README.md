@@ -107,6 +107,7 @@ The script starts a Computer session in Perplexity Cloud, which clones this harn
 | `--mode full` | `full` (default) uses every Perplexity tool and runs the source audit. `agent`, `online` and `decider` use fewer; `offline` makes no Perplexity calls and needs no key. |
 | `--audit-max-waves=6` | Source-audit waves; each wave takes one security lens. `0` continues until another budget ends it. |
 | `--audit-max-minutes=60` | Time budget for the source audit. A run that reaches a budget pauses with partial coverage and says so. |
+| `--audit-max-usd=20` | Stop new Perplexity API requests at $20 of known spend. A resumed campaign counts its baseline and previously recorded charges. Use `0` to block API requests. |
 | `--audit-areas-per-wave=12` | Source areas audited in a wave. |
 | `--audit-validation=auto` | What may check a candidate after each wave. `auto` and `local` can run the reviewed project's own tests where the review runs; `none` never executes project code; `breachloom` hands off to [Breachloom](#optional-live-validation). |
 | `--instructions "..."` | Additional instructions, sent to Perplexity as the audit brief. |
@@ -114,7 +115,9 @@ The script starts a Computer session in Perplexity Cloud, which clones this harn
 | `--no-scan`, `--no-codeql`, `--codeql-eligible` | Skip all scanner subprocesses, skip only CodeQL, or confirm CodeQL use rights for other licensed source. Public GitHub repositories with a recognized open-source license are checked automatically and CodeQL runs by default. A Full campaign still inventories dependencies and old fixes. |
 | `--project NAME`, `--name NAME` | Where the report goes: `reports/<project>/<name>.json`. |
 
-Every other harness option passes through unchanged, written as `--flag=value`; `target/release/cyberplexity --help` lists them. Options that name a file on your computer (imported scanner reports, a saved plan) apply to local runs.
+The viewer exposes **Perplexity spend limit (USD)** next to the time and wave limits. The cutoff uses reported prices and available estimates. In-flight requests and calls without a price can put the final bill over the limit. Computer session credits and third-party charges are separate. A spend pause appears as `paused_spend_budget` in the report.
+
+Every other harness option passes through unchanged, written as `--flag=value`. Run `target/release/cyberplexity --help` for the full list. Options that name a file on your computer (imported scanner reports, a saved plan) apply to local runs.
 
 - A local folder is read as it is, including untracked and ignored files. Use `--clean-copy` if the working copy holds notes or secrets.
 - The scanner step runs npm, pnpm and cargo audits, Semgrep's smart-contract rules where there is on-chain code, Snyk with `SNYK_TOKEN`, and CodeQL by default on verified public GitHub open-source code. For other source with [CodeQL use rights](https://docs.github.com/en/code-security/concepts/code-scanning/codeql/codeql-cli), use `--codeql-eligible`. CodeQL confirmation applies to one review. Use `--no-codeql` to disable CodeQL for that review or set `CYBERPLEXITY_CODEQL_DISABLED=1` in the launcher environment to disable it across reviews. Anything it cannot run is recorded as a gap, never as a clean scan.

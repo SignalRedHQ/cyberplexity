@@ -1,6 +1,14 @@
 use clap::Parser;
 use std::path::PathBuf;
 
+fn usd_limit(value: &str) -> Result<f64, String> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .ok_or_else(|| "Expected a nonnegative USD amount".to_owned())
+}
+
 #[derive(Parser)]
 #[command(version, about="Review a project and print JSON. Full mode can run bounded project tests during source-audit validation.",group=clap::ArgGroup::new("run_mode").args(["online","agent","full","decider"]))]
 pub struct Cli {
@@ -100,6 +108,9 @@ pub struct Cli {
     /// Minutes available to the iterative source audit (0 means no time limit)
     #[arg(long, requires = "full", default_value_t = 60)]
     pub audit_max_minutes: u32,
+    /// Stop new Perplexity requests at this known cost in USD. Zero blocks requests.
+    #[arg(long, default_value_t = 20.0, value_parser = usd_limit)]
+    pub audit_max_usd: f64,
     /// Resume from a local <prefix>-state.json ledger and its sibling baseline.
     /// The launcher may still run preprocessing before invoking this binary.
     #[arg(long, value_name = "STATE.json", requires = "full", conflicts_with_all = [

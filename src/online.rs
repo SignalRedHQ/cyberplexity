@@ -21,6 +21,8 @@ pub struct Session {
     pub errors: Vec<String>,
     pub calls: u8,
     pub events: Vec<Value>,
+    spend_limit: f64,
+    spent: f64,
     search_batches: u8,
     client: ureq::Agent,
     pub skills: Vec<Value>,
@@ -45,7 +47,7 @@ pub fn api_base() -> String {
     }
 }
 impl Session {
-    pub fn new(mode: &'static str, search_batches: u8) -> Self {
+    pub fn new(mode: &'static str, search_batches: u8, spend_limit: f64) -> Self {
         let key = env::var("PERPLEXITY_API_KEY")
             .ok()
             .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_graphic()));
@@ -62,6 +64,8 @@ impl Session {
             errors,
             calls: 0,
             events: vec![],
+            spend_limit,
+            spent: 0.0,
             search_batches,
             client: ureq::AgentBuilder::new()
                 .timeout(Duration::from_secs(50))
@@ -69,19 +73,34 @@ impl Session {
                 .build(),
         }
     }
+    pub fn spend_limit_reached(&self) -> bool {
+        self.spent >= self.spend_limit || self.spend_limit - self.spent <= self.spent * 1e-12
+    }
+
+    fn record_charge(&mut self, mut event: Value) {
+        let bill = crate::trace::summarize(std::slice::from_mut(&mut event));
+        self.spent += bill["known_usd"].as_f64().unwrap_or_default().max(0.0);
+        self.events.push(event);
+    }
+
     fn post(&mut self, path: &str, body: Value) -> Value {
         let Some(_) = &self.key else {
             return Value::Null;
         };
         for attempt in 0..4 {
+            if self.spend_limit_reached() {
+                return Value::Null;
+            }
             let errors_before = self.errors.len();
             self.retry_after_seconds = None;
             self.calls += 1;
             let start = std::time::Instant::now();
             let data = self.transmit(path, &body);
             let elapsed = start.elapsed().as_millis() as u64;
-            self.events
-                .push(crate::trace::event(path, &body, &data.1, data.0, elapsed));
+            self.record_charge(crate::trace::event(path, &body, &data.1, data.0, elapsed));
+            if self.spend_limit_reached() {
+                return data.1;
+            }
             // The Agent endpoint has returned intermittent HTTP 400 for a byte
             // identical request that succeeds immediately on replay. Retry it
             // once, along with a dropped I/O connection, before treating the
@@ -288,7 +307,7 @@ impl Session {
     }
 
     pub fn active(&self) -> bool {
-        matches!(self.mode, "agent" | "full") && self.key.is_some()
+        matches!(self.mode, "agent" | "full") && self.key.is_some() && !self.spend_limit_reached()
     }
     pub fn select_special_sections(
         &mut self,
@@ -1144,6 +1163,31 @@ pub fn parse_analysis(raw: &str) -> Option<(String, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spend_cutoff_counts_prices_and_estimates_before_the_next_request() {
+        let mut api = Session::new("full", 1, 0.015);
+        api.key = Some("test".into());
+        api.record_charge(crate::trace::event(
+            "search",
+            &json!({}),
+            &json!({}),
+            Some(200),
+            1,
+        ));
+        assert!(!api.spend_limit_reached());
+        api.record_charge(crate::trace::event(
+            "v1/agent",
+            &json!({}),
+            &json!({"usage":{"cost":{"total_cost":0.01}}}),
+            Some(200),
+            1,
+        ));
+        assert!(api.spend_limit_reached());
+        assert!(!api.active());
+        assert_eq!(api.post("search", json!({})), Value::Null);
+        assert_eq!(api.calls, 0);
+        assert!(Session::new("full", 1, 0.0).spend_limit_reached());
+    }
     #[test]
     fn planner_queries_require_observed_technology_without_project_context() {
         let stack = json!({"stack_hints":["Rust","axum","Python"],

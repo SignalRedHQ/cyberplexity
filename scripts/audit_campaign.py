@@ -21,6 +21,7 @@ import time
 
 import audit_context
 import deep_audit
+import spend
 import supply_chain_review
 
 UNANSWERED = ("failed", "stopped_by_budget")
@@ -275,7 +276,8 @@ def final_review(args, state, toolkit, root, paths, deadline, requests_left=None
     waiting = [case for case in state["source_supported_candidates"] if "final_review" not in case]
     if not waiting or time.monotonic() >= deadline or requests_left == 0:
         return
-    agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline, requests_left or 0)
+    agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline, requests_left or 0,
+        getattr(toolkit, "spend_limit", None))
     lookup = getattr(toolkit, "publicity", None)
     if lookup:
         # Only candidates that survived the challenge are looked up on the public web and in the tracker.
@@ -447,17 +449,14 @@ def render_report(base, state):
         f"source-supported candidates, {len(state['unresolved_hypotheses'])} unresolved leads and "
         f"{len(state['rejected_candidates'])} rejected leads. Runtime validation: {coverage['runtime_validation']}. "
         + impact_sentence(review["perplexity_audit"]["tool_impact"]) + review.get("executive_summary", ""))
-    def reported_cost(event):
-        cost = (event.get("usage") or {}).get("cost") or {}
-        return cost.get("total_cost") if isinstance(cost, dict) else None
-    campaign_costs = [reported_cost(event) for event in state["api_events"]]
-    campaign_reported = sum(cost for cost in campaign_costs if isinstance(cost, (int, float)))
     billing = report.setdefault("billing", {})
-    billing["campaign_reported_usd"] = campaign_reported
-    billing["reported_usd"] = (billing.get("reported_usd") or 0) + campaign_reported
-    billing["known_usd"] = (billing.get("known_usd") or 0) + campaign_reported
-    billing["unpriced_requests"] = (billing.get("unpriced_requests") or 0) + sum(
-        not isinstance(cost, (int, float)) for cost in campaign_costs)
+    billing.update(spend.billing_summary(base, state))
+    if "limit_usd" in state:
+        billing["limit_usd"] = state["limit_usd"]
+        billing["spend_limit_reached"] = billing["known_usd"] >= state["limit_usd"]
+        if billing["spend_limit_reached"]:
+            report["decision"] = "incomplete"
+            review["perplexity_audit"]["state"] = "paused_spend_budget"
     billing["tokens"] = (billing.get("tokens") or 0) + sum(
         (event.get("usage") or {}).get("total_tokens", 0) or 0 for event in state["api_events"])
     billing["network_ms"] = (billing.get("network_ms") or 0) + sum(
@@ -509,6 +508,15 @@ def run(args):
             "validation": {"state": "not_run"}, "validation_runs": [],
             "lens_order": lens_order(brief, initial_lens), "lens_origin_wave": 1}
         atomic_json(args.state, state)
+    budget = spend.SpendLimit(getattr(args, "max_usd", 20), base, state)
+    def checkpoint():
+        budget.snapshot(state)
+        atomic_json(args.state, state)
+        atomic_json(args.output, render_report(base, state))
+    if budget.reached:
+        checkpoint()
+        print("Perplexity spend limit already reached.", file=sys.stderr)
+        return state
     deadline = time.monotonic()+args.max_minutes*60 if args.max_minutes else float("inf")
     calls_at_start = len(state["api_events"])
     def requests_used():
@@ -522,10 +530,11 @@ def run(args):
             features, getattr(args, "tool_cache", None) or audit_context.default_cache(root),
             args.model, getattr(args, "scout_model", None) or audit_context.SCOUT_MODEL,
             None if deadline == float("inf") else deadline, getattr(args, "exclude_prefix", None) or (),
-            args.max_requests)
-    if toolkit and (state.get("supply_chain_review") or {}).get("dependency_review", {}).get("state") == "complete":
+            args.max_requests, spend_limit=budget)
+    prepared = ((state.get("supply_chain_review") or {}).get("dependency_review") or {}).get("state") == "complete"
+    if toolkit and prepared:
         toolkit.supply_chain_state = state["supply_chain_review"]
-    if "supply_chain_review" not in state or (state["supply_chain_review"].get("dependency_review") or {}).get("state") != "complete":
+    if not budget.reached and not prepared:
         if toolkit:
             state["supply_chain_review"] = toolkit.supply_chain_review()
         else:
@@ -568,7 +577,6 @@ def run(args):
                 fix_limit = 30
             state["supply_chain_review"] = {"dependency_review": checked,
                 "historical_fix_review": supply_chain_review.historical_fixes(root, paths, limit=fix_limit)}
-        atomic_json(args.state, state)
     languages = sorted({LANGUAGES[Path(path).suffix.lower()] for path in paths if Path(path).suffix.lower() in LANGUAGES})
     def absorb_tool_events():
         if toolkit:
@@ -580,8 +588,10 @@ def run(args):
             state["embedding_index"] = getattr(toolkit, "index_stats", None)
             state["documented_security_model"] = toolkit.security_model or None
     absorb_tool_events()
+    budget.snapshot(state)
+    atomic_json(args.state, state)
     waves_this_run = 0
-    while not getattr(args, "review_only", False) and (not args.max_waves or waves_this_run < args.max_waves):
+    while not budget.reached and not getattr(args, "review_only", False) and (not args.max_waves or waves_this_run < args.max_waves):
         if time.monotonic() >= deadline:
             state["status"] = "paused_time_budget"
             break
@@ -595,6 +605,9 @@ def run(args):
         lens = LENSES[lens_index]
         ranked = toolkit.rerank(catalog, lens, languages) if toolkit else catalog
         absorb_tool_events()
+        if budget.reached:
+            state["wave"] -= 1
+            break
         # Decisions judged these very unlikely to hold a flaw: spend the wave elsewhere, and say so.
         wanted = lambda prefix: any(prefix == focus or prefix.startswith(focus.rstrip("/") + "/") for focus in args.focus_prefix)
         unlikely = [area["prefix"] for area in ranked
@@ -621,6 +634,8 @@ def run(args):
             share = left // len(chosen)
         def review(position, area):
             """Audit one area. Runs in a worker thread and touches no shared campaign state."""
+            if budget.reached:
+                raise deep_audit.BudgetStop("Spend limit reached")
             remaining_requests = share
             remaining_minutes = max(1, int((deadline-time.monotonic())/60)) if args.max_minutes else args.area_minutes
             scratch = args.state.with_name(args.state.name + f".area-{os.getpid()}-{position}.json")
@@ -634,7 +649,7 @@ def run(args):
                 focus_prefix=[area["prefix"]], resume=False, prior_state=args.state,
                 exclude_prefix=getattr(args, "exclude_prefix", None),
                 audit_lens=lens, max_requests=remaining_requests,
-                toolkit=toolkit, perplexity_tools="none",
+                toolkit=toolkit, perplexity_tools="none", spend_limit=budget,
                 known_candidates=[case for family in ("source_supported_candidates", "unresolved_hypotheses",
                     "rejected_candidates") for case in state[family] if stands(case, state)])
             print(f"  [{position}/{len(chosen)}] {area['prefix']}", file=sys.stderr, flush=True)
@@ -646,6 +661,8 @@ def run(args):
         with ThreadPoolExecutor(max_workers=workers) as pool:
             pending = {}
             for position, area in enumerate(chosen, 1):
+                if budget.reached:
+                    break
                 if time.monotonic() >= deadline:
                     state["status"] = "paused_time_budget"
                     break
@@ -658,18 +675,18 @@ def run(args):
                         pass
                     if not merge_area(state, pending.popitem(), lens):
                         break
-                    if toolkit:
+                    if toolkit and not budget.reached:
                         offer_rejudgement(state, toolkit)
                     absorb_tool_events()
-                    atomic_json(args.state, state)
-                    atomic_json(args.output, render_report(base, state))
+                    checkpoint()
             for future in as_completed(list(pending)):
                 merge_area(state, (future, pending[future]), lens)
-                if toolkit:
+                if toolkit and not budget.reached:
                     offer_rejudgement(state, toolkit)
                 absorb_tool_events()
-                atomic_json(args.state, state)
-                atomic_json(args.output, render_report(base, state))
+                checkpoint()
+        if budget.reached:
+            break
         if not state["status"].startswith("paused_"):
             # An area stopping on its own slice does not pause the campaign; running out of the campaign's budget does.
             if time.monotonic() >= deadline:
@@ -693,6 +710,8 @@ def run(args):
             left = max(0, args.max_requests - requests_used()) if args.max_requests else None
             final_review(args, state, toolkit, root, paths, deadline, left)
             absorb_tool_events()
+        if budget.reached:
+            break
         if args.validation != "none" and time.monotonic() < deadline:
             import audit_validation
             audit_validation.load_validation_env(args.env_file)
@@ -729,23 +748,25 @@ def run(args):
                 validation = audit_validation.local_validation(root, state["source_supported_candidates"],
                     validation_seconds, args.validation_max_commands, previous_commands)
             validation["wave"] = state["wave"]
+            if validation.get("engine") == "perplexity_sandbox":
+                for event in validation.get("api_events", []):
+                    budget.record(event)
             state.setdefault("validation_runs", []).append(validation)
             state["validation"] = validation
         state["status"] = "wave_complete_continue_available"
-        atomic_json(args.state, state)
-        atomic_json(args.output, render_report(base, state))
-    if toolkit and not getattr(args, "skip_final_review", False):
+        checkpoint()
+    if toolkit and not budget.reached and not getattr(args, "skip_final_review", False):
         left = max(0, args.max_requests - requests_used()) if args.max_requests else None
         final_review(args, state, toolkit, root, paths, deadline, left)
         absorb_tool_events()
+        budget.snapshot(state)
         atomic_json(args.state, state)
-    if toolkit and len(state["source_supported_candidates"]) != state.get("chained_candidates"):
+    if toolkit and not budget.reached and len(state["source_supported_candidates"]) != state.get("chained_candidates"):
         state["attack_chains"] = audit_context.attack_chains(toolkit, state["source_supported_candidates"])
         state["chained_candidates"] = len(state["source_supported_candidates"])
         absorb_tool_events()
     state["updated_at"] = deep_audit.now()
-    atomic_json(args.state, state)
-    atomic_json(args.output, render_report(base, state))
+    checkpoint()
     print(f"Campaign {state['status']}: wave {state['wave']}, {len(state['areas'])} area passes, "
         f"{len(state['source_supported_candidates'])} source candidates, {len(state['api_events'])} API events", file=sys.stderr)
     return state
@@ -763,6 +784,7 @@ def main():
     parser.add_argument("--areas-per-wave", type=int, default=12)
     parser.add_argument("--max-waves", type=int, default=1, help="0 keeps scheduling waves")
     parser.add_argument("--max-minutes", type=int, default=60, help="0 has no wall-clock limit")
+    parser.add_argument("--max-usd", type=float, default=20, help="Known Perplexity cost limit, including prior spend")
     parser.add_argument("--max-requests", type=int, default=0,
         help="0 has no API request limit. Counts every Perplexity request, including indexing and ranking")
     parser.add_argument("--area-minutes", type=int, default=20)
@@ -794,7 +816,7 @@ def main():
     parser.add_argument("--skip-final-review", action="store_true",
         help="Skip the last independent attempt to disprove each supported candidate")
     args = parser.parse_args()
-    if (args.areas_per_wave < 1 or args.max_waves < 0 or args.max_minutes < 0 or args.max_requests < 0
+    if (spend.amount(args.max_usd) is None or args.areas_per_wave < 1 or args.max_waves < 0 or args.max_minutes < 0 or args.max_requests < 0
             or not 1 <= args.area_minutes <= 240 or not 4 <= args.max_tool_calls <= 48
             or not 1 <= args.min_files_per_area <= 48 or not 1 <= args.passes_per_area <= 8
             or not 1 <= args.validation_seconds <= 3600 or not 1 <= args.validation_max_commands <= 30):

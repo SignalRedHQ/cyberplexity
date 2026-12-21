@@ -48,8 +48,8 @@ function runView(catalog,params){
     input=make('textarea');input.rows=2;
     input.placeholder=o.kind==='paths'?'One absolute path per line':'One per line';
     read=()=>{const v=lines(input);return v.length?v:undefined};
-   }else if(o.kind==='int'){
-    input=make('input');input.type='number';input.min=o.min;input.max=o.max;input.step=1;
+   }else if(o.kind==='int'||o.kind==='usd'){
+    input=make('input');input.type='number';input.min=o.min;input.max=o.max;input.step=o.step||1;
     if(o.default!=null)input.value=o.default;
     read=()=>input.value===''?undefined:Number(input.value);
    }else{

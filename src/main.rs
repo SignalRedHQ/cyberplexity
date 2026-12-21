@@ -298,6 +298,8 @@ fn run_source_campaign(
         .arg(&output_path)
         .arg("--max-minutes")
         .arg(cli.audit_max_minutes.to_string())
+        .arg("--max-usd")
+        .arg(cli.audit_max_usd.to_string())
         .arg("--max-waves")
         .arg(cli.audit_max_waves.to_string())
         .arg("--areas-per-wave")
@@ -547,7 +549,7 @@ fn run() -> Result<u8, String> {
                 "Provide 1 to 8 focused --research-query values of at most 160 characters".into(),
             );
         }
-        let mut api = online::Session::new("full", cli.search_batches);
+        let mut api = online::Session::new("full", cli.search_batches, cli.audit_max_usd);
         if !api.active() {
             return Err("--research-refresh-from-report requires PERPLEXITY_API_KEY".into());
         }
@@ -752,7 +754,7 @@ fn run() -> Result<u8, String> {
         let (_, files) = inventory(&root, &cli.include_extension)?;
         let mut inspector = repo_tools::Inspector::new(&root, &files, &specs)?;
         let context = code_context::collect(&root, &model);
-        let mut api = online::Session::new("agent", cli.search_batches);
+        let mut api = online::Session::new("agent", cli.search_batches, cli.audit_max_usd);
         if !api.active() {
             return Err("--source-trace-from-report requires PERPLEXITY_API_KEY".into());
         }
@@ -818,7 +820,7 @@ fn run() -> Result<u8, String> {
             return Err("Existing review project does not match the selected source root".into());
         }
         let context = code_context::collect(&root, &model);
-        let mut api = online::Session::new("agent", cli.search_batches);
+        let mut api = online::Session::new("agent", cli.search_batches, cli.audit_max_usd);
         if !api.active() {
             return Err("--threat-synthesis-from-report requires PERPLEXITY_API_KEY".into());
         }
@@ -902,7 +904,7 @@ fn run() -> Result<u8, String> {
     if let Some(path) = cli.sbom.as_deref() {
         bom::write(path, &inputs.bill)?;
     }
-    let mut api = online::Session::new(mode, cli.search_batches);
+    let mut api = online::Session::new(mode, cli.search_batches, cli.audit_max_usd);
     if (cli.agent_threat_queries
         || cli.agent_threat_synthesis
         || cli.agent_code_context
@@ -1259,7 +1261,12 @@ fn run() -> Result<u8, String> {
     } else {
         "no_flags_in_checked_evidence"
     };
-    let billing = trace::summarize(&mut api.events);
+    let mut billing = trace::summarize(&mut api.events);
+    let spend_paused = mode != "offline" && api.spend_limit_reached();
+    if mode != "offline" {
+        billing["limit_usd"] = json!(cli.audit_max_usd);
+        billing["spend_limit_reached"] = json!(spend_paused);
+    }
     let generated_at = chrono::Utc::now().to_rfc3339();
     let project = root
         .file_name()
@@ -1342,7 +1349,12 @@ fn run() -> Result<u8, String> {
         "evidence_completion":completion,"api_errors":api.errors,"requests_attempted":api.calls,
         "scope":"See language coverage for parser and check details. Text checks and maintainability observations are advisory. Syntax checks do not compile code or run tests."
     });
-    if mode == "full" && !cli.audit_quick {
+    if spend_paused {
+        output["decision"] = json!("incomplete");
+        output["security_review"]["perplexity_audit"] =
+            json!({"state":"paused_spend_budget","wave":0,"api_events":[]});
+        eprintln!("Perplexity spend limit reached. No further requests will be sent.");
+    } else if mode == "full" && !cli.audit_quick {
         match run_source_campaign(&cli, &root, CampaignInput::Fresh(&output)) {
             Ok(enriched) => output = enriched,
             Err(error) => {

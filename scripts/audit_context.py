@@ -203,7 +203,8 @@ def cost_of(event):
 class Toolkit:
     def __init__(self, key, root, paths, report, brief="", features=FEATURES, cache_dir=None,
                  deep_model="anthropic/claude-sonnet-5-5", scout_model=SCOUT_MODEL, deadline=None, exclude=(),
-                 request_limit=0):
+                 request_limit=0, spend_limit=None):
+        self.spend_limit = spend_limit
         self.key, self.root, self.paths = key, Path(root), list(paths)
         self.path_set = set(self.paths)
         self.report, self.brief, self.features = report, brief, set(features)
@@ -245,6 +246,8 @@ class Toolkit:
         """POST to a Perplexity endpoint and record one priced API event."""
         data = json.dumps(body, ensure_ascii=False).encode()
         for attempt in range(3):
+            if self.spend_limit is not None and self.spend_limit.reached:
+                raise OutOfTime("spend limit reached")
             if self.deadline and time.monotonic() >= self.deadline:
                 raise OutOfTime("time budget reached")
             with self.lock:
@@ -269,12 +272,15 @@ class Toolkit:
                     if price is None and rate and "prompt_tokens" in usage:
                         price = lambda u, rate=rate: ((u.get("prompt_tokens") or 0) * rate[0] + (u.get("completion_tokens") or 0) * rate[1]) / 1e6
                     reported = usage.get("cost")
-                    if not (isinstance(reported, dict) and isinstance(reported.get("total_cost"), (int, float))) and price:
+                    if (not isinstance(reported, (int, float)) and not isinstance(usage.get("total_cost"), (int, float))
+                            and not (isinstance(reported, dict) and isinstance(reported.get("total_cost"), (int, float))) and price):
                         usage["cost"] = {"total_cost": round(price(usage), 8), "basis": "list_rate"}
                     event.update(status=response.status, usage=usage,
                         elapsed_ms=int((time.monotonic() - started) * 1000))
                     if result.get("model"):
                         event["model"] = result["model"]
+                    if self.spend_limit is not None:
+                        self.spend_limit.record(event)
                     with self.lock:
                         self.events.append(event)
                     return result

@@ -284,6 +284,20 @@ fn source_upload_requires_full_mode_and_skills_require_agent() -> Result<(), Str
 }
 
 #[test]
+fn spend_defaults_and_invalid_limits() {
+    let defaults = cli::Cli::try_parse_from(["cyberplexity", "--full"]).unwrap();
+    assert_eq!(defaults.audit_max_usd, 20.);
+    assert_eq!(defaults.audit_max_minutes, 60);
+    for raw in ["-1", "NaN", "inf", "bad"] {
+        let flag = format!("--audit-max-usd={raw}");
+        assert!(cli::Cli::try_parse_from(["cyberplexity", "--full", &flag]).is_err());
+    }
+    let custom =
+        cli::Cli::try_parse_from(["cyberplexity", "--full", "--audit-max-usd=0.15"]).unwrap();
+    assert_eq!(custom.audit_max_usd, 0.15);
+}
+
+#[test]
 fn full_source_audit_budget_and_validation_flags_parse() {
     let cli = cli::Cli::try_parse_from([
         "cyberplexity",

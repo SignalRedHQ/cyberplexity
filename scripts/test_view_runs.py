@@ -149,6 +149,15 @@ class RunTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=request):
                 self.launch(**request)
 
+    def test_spend_limit_field(self):
+        spec = next(o for o in view_runs.schema()["options"] if o["flag"] == "audit-max-usd")
+        self.assertEqual((spec["default"], spec["step"], spec["basic"]), (20, 0.01, True))
+        for amount in (0, 0.25, 15):
+            self.assertEqual(view_runs.convert(spec, amount, None, None), [f"--audit-max-usd={amount}"])
+        for invalid in (True, -1, float("inf"), float("nan"), "20"):
+            with self.assertRaises(ValueError):
+                view_runs.convert(spec, invalid, None, None)
+
     def test_conflicting_resume_request_creates_no_files(self):
         self.fake("exit 1")
         state = self.source / "example-state.json"
