@@ -176,6 +176,39 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(out["coverage"]["dependency_review"]["advisory_leads_with_all_recorded_use_sites_read"], 0)
         self.assertEqual(out["coverage"]["historical_fix_review"]["state"], "partial")
 
+    def test_import_coverage_requires_every_recorded_line_across_passes(self):
+        sites = [{"path": "a.py", "first_line": 5}, {"path": "b.py", "first_line": 40}]
+        lead = {"lead_id": "sample", "use_sites_complete": True, "possibly_used_at": sites}
+        areas = [{"tool_summary": {"read_paths": ["a.py", "b.py"],
+            "read_spans": {"a.py": [[1, 5]], "b.py": [[1, 39], [41, 60]]}}}]
+        state = {"areas": areas, "supply_chain_review": {"dependency_review": {
+            "state": "complete", "advisory_matches": [lead]}}}
+
+        def count():
+            report = {"coverage": {}}
+            audit_campaign.add_supply_coverage(report, state)
+            self.assertNotIn("historical_fix_review", report["coverage"])
+            self.assertNotIn("next_actions", report)
+            return report["coverage"]["dependency_review"]["advisory_leads_with_all_recorded_use_sites_read"]
+
+        self.assertEqual(count(), 0)
+        areas.append({"tool_summary": {"read_spans": {"b.py": [[40, 40]]}}})
+        self.assertEqual(count(), 1)
+        sites[1].pop("first_line")
+        self.assertEqual(count(), 0)
+        sites.clear()
+        self.assertEqual(count(), 0)
+
+    def test_missing_and_truncated_history_do_not_invent_other_gaps(self):
+        report = {"coverage": {}}
+        audit_campaign.add_supply_coverage(report, {"areas": []})
+        self.assertEqual(report, {"coverage": {}})
+        audit_campaign.add_supply_coverage(report, {"areas": [], "supply_chain_review": {
+            "historical_fix_review": {"state": "partial", "truncated": True, "shallow_history": False}}})
+        self.assertEqual(set(report["coverage"]), {"historical_fix_review"})
+        self.assertEqual(len(report["next_actions"]), 1)
+        self.assertIn("limit", report["next_actions"][0])
+
     def test_failed_area_does_not_count_as_sampled_coverage(self):
         base = {"schema_version": 8, "security_review": {"findings": [], "risk_summary": {},
             "executive_summary": "Baseline."}}

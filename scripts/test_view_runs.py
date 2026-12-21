@@ -197,6 +197,23 @@ class RunTest(unittest.TestCase):
         self.assertNotIn("completed", [row["state"] for row in scopes if row["tool"] != "npm audit"])
         self.assertIn("[scanners] npm audit package-lock.json: completed", (folder / "scanned.stderr.txt").read_text())
 
+    def test_viewer_confirmation_is_scoped_to_one_request(self):
+        self.fake("true\n")
+        with patch.dict(os.environ, {"CYBERPLEXITY_CODEQL_ELIGIBLE": "1"}, clear=True), \
+                patch.object(view_runs, "register") as register:
+            self.launch(name="first", scan=True, codeql_eligible=True)
+            self.assertEqual(register.call_args.args[0].plan["scan_env"]["CYBERPLEXITY_CODEQL_ELIGIBLE"], "1")
+            self.launch(name="second", scan=True)
+            self.assertNotIn("CYBERPLEXITY_CODEQL_ELIGIBLE", register.call_args.args[0].plan["scan_env"])
+            with self.assertRaisesRegex(ValueError, "boolean"):
+                self.launch(name="third", scan=True, codeql_enabled="false")
+            query = self.source / "sample.ql"
+            query.touch()
+            with self.assertRaisesRegex(ValueError, "CodeQL is disabled"):
+                self.launch(name="fourth", scan=True, codeql_enabled=False, options={
+                    "codeql-database": str(self.source), "codeql-query": [str(query)]})
+            self.assertFalse((self.reports / "example/fourth.run").exists())
+
     def test_codeql_opt_out_keeps_the_other_scanners(self):
         self.fake('echo \'{"schema_version": 8, "security_review": {}}\'\n')
         (self.source / "source.ts").write_text("export const safe = true;\n")

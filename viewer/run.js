@@ -11,7 +11,7 @@ function runView(catalog,params){
  const MODES={full:['Full review (recommended)','Everything in Agent mode, plus documentation lookups, a source index and iterative source-audit waves that read the code area by area.','Source excerpts, your instructions and search queries go to Perplexity.'],
   agent:['Agent','Agent planning and summary, Search research and Decisions triage. No source-audit waves.','Evidence summaries, your instructions and search queries go to Perplexity.'],
   online:['Online','The offline baseline plus Perplexity Search documentation lookups.','Search queries about observed technologies go to Perplexity.'],
-  offline:['Offline baseline','Local inventory, policy checks and imported scanner evidence.','Nothing is sent anywhere and no key is needed.'],
+  offline:['Offline baseline','Local inventory, policy checks and imported scanner evidence.','No Perplexity key is needed. Enabled scanners may contact external services.'],
   decider:['Decider','Ranks quality and license issues with Decisions only.','Issue summaries go to Perplexity.']};
  const fields=[];
  let schema,source={};
@@ -81,15 +81,17 @@ function runView(catalog,params){
  function status(){
   const rows=[];
   const add=(level,text)=>rows.push(make('span',text,level));
-  if(!schema.binary)add('stop','The harness binary is missing. Run cargo build --release in the Cyberplexity folder, then reopen this dialog.');
+  const cloud=get('run-where').value==='cloud';
+  if(!cloud&&!schema.binary)add('stop','The harness binary is missing. Run cargo build --release in the Cyberplexity folder, then reopen this dialog.');
   if(mode.value!=='offline'){
    const key=schema.key_source||{};
-   if(get('run-where').value==='cloud')add('ok','Cloud reviews use the Perplexity credential vault.');
+   if(cloud)add('ok','Cloud reviews use the Perplexity credential vault.');
    else if(value('perplexity-env-file')?.trim())add('ok','Using the selected Perplexity environment file.');
    else if(!key.source)add('stop','Set PERPLEXITY_API_KEY in .env or the shell, or select a file under Advanced options → Perplexity research.');
    else add('ok','Perplexity key: '+(key.source==='environment'?'from the environment the viewer was started in.':'from .env in the Cyberplexity folder.'));
   }
-  if(!schema.semgrep)add('warn','Semgrep was not found on PATH, so Threat analysis starts unticked. A run with it ticked fails until Semgrep is installed.');
+  if(schema.codeql_disabled&&get('run-scan').checked)add('warn','The viewer environment has disabled CodeQL.');
+  if(!cloud&&!schema.semgrep)add('warn','Semgrep was not found on PATH, so Threat analysis starts unticked. A run with it ticked fails until Semgrep is installed.');
   if(source.missing)add('stop','The project folder no longer exists.');
   get('run-status').replaceChildren(...rows);
  }
@@ -121,22 +123,26 @@ function runView(catalog,params){
   get('run-source-state').textContent=!local?'':source.missing?'':source.git===false?'Not a Git checkout: every file in the folder is read.'
    :source.git?'Commit '+source.commit+(extra.length?' · '+extra.map(([word,n])=>n+' '+word).join(', ')+(extra.reduce((sum,[,n])=>sum+n,0)===1?' entry':' entries')+(clean?' left out of this run':' will be read too'):' · working folder matches the commit'):'';
   get('run-source-state').className=extra.length&&!clean?'warn':'';
-  get('run-codeql').disabled=!get('run-scan').checked;
+  if(schema?.codeql_disabled)get('run-codeql').checked=false;
+  get('run-codeql').disabled=!!schema?.codeql_disabled||!get('run-scan').checked;
   get('run-codeql-private').disabled=!get('run-scan').checked||!get('run-codeql').checked;
   get('run-codeql-private-row').hidden=!get('run-scan').checked||!get('run-codeql').checked;
   if(!schema)return;
   const tools=schema.scanners||[];
-  get('run-codeql-row').hidden=false;
+  get('run-codeql-row').hidden=!!schema.codeql_disabled;
   const list=(rows)=>rows.map(tool=>tool.name+(tool.note?' ('+tool.note+')':'')).join(', ');
   const cloud=get('run-where').value==='cloud';
-  const shown=tools.map(tool=>cloud&&tool.name==='CodeQL'?{name:'CodeQL',ready:true,note:'installed in cloud for eligible source'}:tool);
+  const shown=tools.filter(tool=>tool.name!=='CodeQL'||get('run-codeql').checked);
   const ready=shown.filter(tool=>tool.ready),missing=shown.filter(tool=>!tool.ready);
-  get('run-scanner-tools').textContent=(ready.length?'Available here: '+list(ready)+'. ':'No scanner tools were found on this computer. ')+(missing.length?'Will be skipped: '+list(missing)+'.':'');
+  get('run-scanner-tools').textContent=!get('run-scan').checked?'Scanner step disabled.':
+   cloud?'The cloud session checks scanner availability. See the report for what ran.':
+   (ready.length?'Available here: '+list(ready)+'. ':'No selected scanner tools were found on this computer. ')+(missing.length?'Unavailable: '+list(missing)+'.':'');
   get('run-mode-help').textContent=MODES[mode.value]?MODES[mode.value][1]+' '+MODES[mode.value][2]:'';
+  const noCodeql=!get('run-scan').checked||!get('run-codeql').checked;
   const checked=Object.fromEntries(fields.filter(f=>f.o.kind==='bool'||f.o.kind==='output').map(f=>[f.o.flag,f.input.checked]));
   for(const f of fields){
-   f.wrap.hidden=!!f.o.modes&&!f.o.modes.includes(mode.value);
-   const off=!!f.o.needs&&!checked[f.o.needs];
+   f.wrap.hidden=(cloud&&f.o.flag==='perplexity-env-file')||!!f.o.modes&&!f.o.modes.includes(mode.value);
+   const off=(noCodeql&&['codeql-query','codeql-database'].includes(f.o.flag))||!!f.o.needs&&!checked[f.o.needs];
    for(const c of f.wrap.querySelectorAll('input,select,textarea'))c.disabled=off;
    f.wrap.classList.toggle('off',off);
   }
@@ -170,13 +176,26 @@ function runView(catalog,params){
   }
   form.addEventListener('change',refresh);
   form.addEventListener('input',summary);
-  project.addEventListener('change',inspect);
+  project.addEventListener('change',()=>{
+   clearProjectSettings();
+   inspect();
+  });
+ }
+
+ function clearProjectSettings(){
+  get('run-codeql-private').checked=false;
+  const selected=fields.find(f=>f.o.flag==='perplexity-env-file');
+  if(selected)selected.input.value='';
  }
 
  open.onclick=async()=>{
+  get('run-codeql-private').checked=false;
   get('run-error').textContent='';
   const wanted=params.get('project')||(params.get('report')||'').split('/')[0];
-  if(projects.some(item=>item.name===wanted))project.value=wanted;
+  if(projects.some(item=>item.name===wanted)&&project.value!==wanted){
+   project.value=wanted;
+   clearProjectSettings();
+  }
   dialog.showModal();
   try{await load()}catch(error){get('run-error').textContent=error.message}
   refresh();

@@ -148,13 +148,22 @@ OPTIONS = [
 ]
 
 
+def validate_key_file(path):
+    """An explicit file must stand on its own, even if a shell key exists."""
+    try:
+        if not project_file_key(path):
+            raise ValueError("The selected Perplexity env file has no valid API key.")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("Cannot read the selected Perplexity env file as UTF-8.") from exc
+
+
 def key_source():
     """Where the binary will take its Perplexity key from; never the key itself."""
     try:
         if project_file_key(ROOT / ".env"):
             return {"source": "env_file"}
-    except (OSError, UnicodeError):
-        pass
+    except (OSError, ValueError):
+        return {"source": None}
     return {"source": "environment" if os.environ.get("PERPLEXITY_API_KEY") else None}
 
 
@@ -226,6 +235,7 @@ def schema():
     semgrep = shutil.which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep") is not None
     return {"modes": list(MODES), "binary": BINARY.is_file(), "key": has_key(), "key_source": key_source(),
             "cloud": shutil.which("perplexity") is not None,
+            "codeql_disabled": os.environ.get("CYBERPLEXITY_CODEQL_DISABLED") == "1",
             "semgrep": semgrep, "scanners": scanner_tools(),
             "options": [dict(o, choices=ids) if o["kind"] == "multi" else o for o in OPTIONS]}
 
@@ -265,6 +275,10 @@ def convert(spec, raw, base, report_file):
         if found is None:
             raise ValueError(f"{label}: choose a saved report.")
         return [f"{flag}={found}"]
+    if flag == "--perplexity-env-file":
+        selected = path(raw)
+        validate_key_file(Path(selected))
+        return [f"{flag}={selected}"]
     if kind in ("text", "path"):
         return [f"{flag}={path(raw) if kind == 'path' else text(raw)}"]
     if not isinstance(raw, list) or len(raw) > 50:
@@ -512,6 +526,11 @@ def launch(data, reports, projects, report_file, extra=()):
                "clean_copy", "commit", "subdir", "where"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("Unexpected run request.")
+    for flag in ("scan", "codeql_enabled", "codeql_eligible"):
+        if flag in data and not isinstance(data[flag], bool):
+            raise ValueError(f"{flag} must be a boolean.")
+    codeql_disabled = data.get("codeql_enabled") is False or os.environ.get("CYBERPLEXITY_CODEQL_DISABLED") == "1"
+    confirmed = not codeql_disabled and data.get("codeql_eligible") is True
     project = next((item for item in projects if item["name"] == data.get("project")), None)
     if project is None:
         raise ValueError("Create the project first.")
@@ -537,6 +556,8 @@ def launch(data, reports, projects, report_file, extra=()):
     options = schema()["options"]
     argv = arguments(mode, data.get("options", {}), folder / name, report_file, options)
     argv += [str(item) for item in extra]
+    if codeql_disabled and any(arg.partition("=")[0] in ("--codeql-database", "--codeql-query") for arg in argv):
+        raise ValueError("CodeQL is disabled. Remove the database and query options.")
     if cloud:
         # The same review, started in Perplexity Cloud by scripts/review.py. Options that name files on
         # this computer cannot follow it there.
@@ -555,8 +576,8 @@ def launch(data, reports, projects, report_file, extra=()):
             if instructions.strip():
                 command += ["--instructions", instructions]
             command += [flag for flag, on in (("--no-scan", data.get("scan", True) is False),
-                                              ("--no-codeql", data.get("codeql_enabled", True) is False),
-                                              ("--codeql-eligible", data.get("codeql_eligible") is True),
+                                              ("--no-codeql", codeql_disabled),
+                                              ("--codeql-eligible", confirmed),
                                               ("--clean-copy", data.get("clean_copy") is True)) if on]
             for path in (output, output.with_suffix(".stderr.txt")):
                 path.open("xb").close()
@@ -609,9 +630,11 @@ def launch(data, reports, projects, report_file, extra=()):
         scans = folder / f"{name}.scans"
         scan = data.get("scan", True) is not False
         env = dict(os.environ)
-        if data.get("codeql_eligible") is True:
+        # Confirmation belongs to the selected repository, never the viewer process.
+        env.pop("CYBERPLEXITY_CODEQL_ELIGIBLE", None)
+        if confirmed:
             env["CYBERPLEXITY_CODEQL_ELIGIBLE"] = "1"
-        if data.get("codeql_enabled", True) is False:
+        if codeql_disabled:
             env["CYBERPLEXITY_CODEQL_DISABLED"] = "1"
         plan = {"command": command, "after": after, "reports": reports, "scans": scans, "scan_env": env,
                 "scan": [sys.executable, str(ROOT / "scripts/view_scan.py"), str(source), str(scans)] if scan else None}

@@ -84,6 +84,19 @@ class RemoteStaticTests(unittest.TestCase):
             codeql_disabled=True)
         self.assertIn("CYBERPLEXITY_CODEQL_DISABLED=1", opted_out)
 
+    def test_scanner_receipts_must_agree_with_opt_out(self):
+        validate = perplexity_remote_static.validate_codeql_receipt
+        off = {"tool": "codeql", "state": "disabled_by_user"}
+        done = {"tool": "codeql", "state": "completed"}
+        validate({"scanner_scopes": [off]}, True)
+        with self.assertRaisesRegex(ValueError, "opt-out"):
+            validate({"codeql": [off], "scanner_scopes": [done]}, True)
+        with self.assertRaisesRegex(ValueError, "opt-out"):
+            validate({"scanner_scopes": [off]}, False)
+        for malformed in ({"codeql": [None]}, {"codeql": [{}]}, {"scanner_scopes": None}):
+            with self.assertRaises(ValueError):
+                validate(malformed, False)
+
     def test_summary_from_sandbox_parsed_marker_is_labeled(self):
         response = {"output": [{"type": "sandbox_results",
             "code": "python3 run_static.py source.zip owner/repo SHA /tmp/out; "

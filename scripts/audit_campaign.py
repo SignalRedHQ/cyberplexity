@@ -341,6 +341,71 @@ def impact_sentence(impact):
     return cost + ("; " + "; ".join(parts) if parts else "") + ". "
 
 
+def add_supply_coverage(review, state):
+    """Project recorded evidence without inferring line reads from file names."""
+    supply = state.get("supply_chain_review") or {}
+    if not supply:
+        return
+    dependency = supply.get("dependency_review") or {}
+    history = supply.get("historical_fix_review") or {}
+    lead_reviews = [lead for area in state["areas"] for lead in area.get("lead_reviews") or []]
+    reviewed_lead_ids = {lead["lead_id"] for lead in lead_reviews
+        if lead.get("lead_id") and lead.get("state") == "source_reviewed"}
+    if history:
+        historical_ids = {fix["commit"] for fix in history.get("fixes") or [] if fix.get("commit")}
+        review["coverage"]["historical_fix_review"] = {"state": history.get("state"),
+            "matching_commits": history.get("matching_commits"), "truncated": history.get("truncated"),
+            "fixes_in_current_source": len(history.get("fixes") or []),
+            "fixes_source_reviewed": len(historical_ids & reviewed_lead_ids)}
+        if history.get("shallow_history"):
+            review.setdefault("next_actions", []).append("The checkout has shallow Git history. Supply a full checkout.")
+        if history.get("truncated"):
+            review.setdefault("next_actions", []).append("The commit list reached its configured limit. Review the history budget.")
+        if history.get("state") != "complete" and not (history.get("shallow_history") or history.get("truncated")):
+            review.setdefault("next_actions", []).append("Check Git history availability. The history review is incomplete.")
+    if not dependency:
+        return
+    dependency_ids = {lead["lead_id"] for lead in dependency.get("advisory_matches") or [] if lead.get("lead_id")}
+    spans = {}
+    for area in state["areas"]:
+        for path, ranges in ((area.get("tool_summary") or {}).get("read_spans") or {}).items():
+            spans.setdefault(path, []).extend(ranges)
+
+    def site_read(site):
+        line = site.get("first_line")
+        return type(line) is int and line > 0 and any(
+            first <= line <= last for first, last in spans.get(site.get("path"), ()))
+
+    all_recorded_use_sites_read = sum(1 for lead in dependency.get("advisory_matches") or []
+        if lead.get("use_sites_complete") is True and lead.get("possibly_used_at")
+        and all(site_read(site) for site in lead["possibly_used_at"]))
+    review["coverage"]["dependency_review"] = {key: dependency.get(key) for key in
+        ("state", "manifest_count", "exact_versions", "checked_versions", "unresolved_count",
+            "excluded_nonregistry_count")}
+    review["coverage"]["dependency_review"].update(advisory_matched_versions=len(dependency_ids),
+        advisory_leads_with_source_check=len(dependency_ids & reviewed_lead_ids),
+        advisory_leads_without_source_check=len(dependency_ids - reviewed_lead_ids),
+        advisory_leads_with_all_recorded_use_sites_read=all_recorded_use_sites_read,
+        use_site_read_basis="recorded_line_spans",
+        reachability_note="A source check or import read does not establish that an advisory's vulnerable operation is reachable")
+    review["coverage"]["dependency_review"].update(unparsed_lockfiles=len(dependency.get("unparsed_lockfiles") or []),
+        unparsed_lockfiles_truncated=dependency.get("unparsed_lockfiles_truncated", False))
+    details = dependency.get("advisory_detail_coverage") or {}
+    review["coverage"]["dependency_review"].update(advisory_ids=details.get("total_ids"),
+        advisory_details_fetched=details.get("fetched_ids"),
+        advisory_details_omitted=len(details.get("omitted_ids") or []),
+        advisory_details_failed=len(details.get("failed_ids") or []))
+    if dependency.get("state") not in ("complete", "no_supported_manifests"):
+        review.setdefault("next_actions", []).append(
+            "Complete the dependency inventory and OSV review; current dependency coverage is partial or unresolved.")
+    if (details.get("omitted_ids") or details.get("failed_ids")):
+        review.setdefault("next_actions", []).append(
+            "Read the omitted or unavailable advisory details before closing the affected dependency leads.")
+    if dependency.get("unparsed_lockfiles"):
+        review.setdefault("next_actions", []).append(
+            "Use a lockfile-aware scanner for the listed lockfiles not parsed by the OSV inventory; compare its results with the source-use queue.")
+
+
 def render_report(base, state):
     # Rebuild from the unchanged baseline to avoid accumulating repeated summary text.
     report = json.loads(json.dumps(base))
@@ -370,48 +435,7 @@ def render_report(base, state):
         "tool_impact": audit_context.impact(state, state.get("perplexity_tools", [])),
         "supply_chain_review": state.get("supply_chain_review", {})}
     review.setdefault("coverage", {})["perplexity_source_audit"] = coverage
-    supply = state.get("supply_chain_review") or {}
-    dependency = supply.get("dependency_review") or {}
-    history = supply.get("historical_fix_review") or {}
-    lead_reviews = [lead for area in state["areas"] for lead in area.get("lead_reviews") or []]
-    reviewed_lead_ids = {lead["lead_id"] for lead in lead_reviews if lead.get("state") == "source_reviewed"}
-    dependency_ids = {lead["lead_id"] for lead in dependency.get("advisory_matches") or [] if lead.get("lead_id")}
-    historical_ids = {fix["commit"] for fix in history.get("fixes") or [] if fix.get("commit")}
-    read_paths = {path for area in state["areas"] for path in (area.get("tool_summary") or {}).get("read_paths") or []}
-    all_recorded_use_sites_read = sum(lead.get("use_sites_complete") is True and
-        all(site.get("path") in read_paths for site in lead["possibly_used_at"])
-        for lead in dependency.get("advisory_matches") or [])
-    review["coverage"]["dependency_review"] = {key: dependency.get(key) for key in
-        ("state", "manifest_count", "exact_versions", "checked_versions", "unresolved_count",
-            "excluded_nonregistry_count")}
-    review["coverage"]["dependency_review"].update(advisory_matched_versions=len(dependency_ids),
-        advisory_leads_with_source_check=len(dependency_ids & reviewed_lead_ids),
-        advisory_leads_without_source_check=len(dependency_ids - reviewed_lead_ids),
-        advisory_leads_with_all_recorded_use_sites_read=all_recorded_use_sites_read,
-        reachability_note="A source check or import read does not establish that an advisory's vulnerable operation is reachable")
-    review["coverage"]["dependency_review"].update(unparsed_lockfiles=len(dependency.get("unparsed_lockfiles") or []),
-        unparsed_lockfiles_truncated=dependency.get("unparsed_lockfiles_truncated", False))
-    details = dependency.get("advisory_detail_coverage") or {}
-    review["coverage"]["dependency_review"].update(advisory_ids=details.get("total_ids"),
-        advisory_details_fetched=details.get("fetched_ids"),
-        advisory_details_omitted=len(details.get("omitted_ids") or []),
-        advisory_details_failed=len(details.get("failed_ids") or []))
-    review["coverage"]["historical_fix_review"] = {"state": history.get("state"),
-        "matching_commits": history.get("matching_commits"), "truncated": history.get("truncated"),
-        "fixes_in_current_source": len(history.get("fixes") or []),
-        "fixes_source_reviewed": len(historical_ids & reviewed_lead_ids)}
-    if dependency.get("state") != "complete":
-        review.setdefault("next_actions", []).append(
-            "Complete the dependency inventory and OSV review; current dependency coverage is partial or unresolved.")
-    if (details.get("omitted_ids") or details.get("failed_ids")):
-        review.setdefault("next_actions", []).append(
-            "Read the omitted or unavailable advisory details before closing the affected dependency leads.")
-    if dependency.get("unparsed_lockfiles"):
-        review.setdefault("next_actions", []).append(
-            "Use a lockfile-aware scanner for the listed lockfiles not parsed by the OSV inventory; compare its results with the source-use queue.")
-    if history.get("state") != "complete":
-        review.setdefault("next_actions", []).append(
-            "Provide full Git history to review earlier security fixes; the current fix-diff review is incomplete.")
+    add_supply_coverage(review, state)
     review.setdefault("risk_summary", {})["source_supported_candidates"] = len(state["source_supported_candidates"])
     existing = {finding.get("id") for finding in review.get("findings", [])}
     for case in state["source_supported_candidates"]:

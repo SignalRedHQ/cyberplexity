@@ -97,6 +97,8 @@ def project_file_key(path: Path | None):
     """Read only the last usable Perplexity key. Never evaluate shell syntax."""
     if not path or not path.is_file():
         return None
+    if path.stat().st_size > 64 * 1024:
+        raise ValueError("Perplexity env file exceeds 64 KB")
     for line in reversed(path.read_text(encoding="utf-8").splitlines()):
         match = re.fullmatch(r"\s*(?:export\s+)?PERPLEXITY_API_KEY\s*=\s*(.*?)\s*", line)
         if match:

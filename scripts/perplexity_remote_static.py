@@ -67,12 +67,12 @@ def prompt(repo, commit, max_lockfiles_per_manager=6, max_codeql_languages=2,
         "CYBERPLEXITY_CODEQL_SCOPE_MODE=" + codeql_scope_mode,
         "CYBERPLEXITY_CODEQL_SCOPE_OFFSET=" + str(codeql_scope_offset),
         "CYBERPLEXITY_CODEQL_AUTO_INSTALL=" + ("1" if codeql_install == "auto" else "0")]
-    if codeql_eligible:
+    if codeql_eligible and not codeql_disabled:
         environment.append("CYBERPLEXITY_CODEQL_ELIGIBLE=1")
     if codeql_disabled:
         environment.append("CYBERPLEXITY_CODEQL_DISABLED=1")
     codeql_setup = ("Prefix every run_static.py command with `" + " ".join(environment) + "`. "
-        + ("The caller established CodeQL eligibility for this repository. " if codeql_eligible else "")
+        + ("The caller established CodeQL eligibility for this repository. " if codeql_eligible and not codeql_disabled else "")
         + ("The user explicitly disabled CodeQL for this run. " if codeql_disabled else
             "Run CodeQL by default. The runner verifies public GitHub open-source status and records eligibility gaps. Do not omit the CodeQL stage. "))
     return ("Load the cyberplexity-remote-test skill and run its run_static.py in Perplexity Sandbox "
@@ -254,6 +254,23 @@ def extract_receipt(response):
     return receipt
 
 
+def validate_codeql_receipt(receipt, disabled):
+    """Both detailed and summary records must agree with the user's choice."""
+    rows = []
+    for field in ("codeql", "scanner_scopes"):
+        values = receipt.get(field, [])
+        if not isinstance(values, list) or not all(isinstance(row, dict) for row in values):
+            raise ValueError("Malformed scanner receipt")
+        rows.extend(row for row in values if row.get("tool") == "codeql")
+    if not rows or any(not row.get("state") for row in rows):
+        raise ValueError("Static receipt omitted the CodeQL stage")
+    allowed = ("disabled_by_user", "skipped_budget", "no_supported_language")
+    if disabled and any(row["state"] not in allowed for row in rows):
+        raise ValueError("Static receipt did not honor the CodeQL opt-out")
+    if not disabled and any(row["state"] == "disabled_by_user" for row in rows):
+        raise ValueError("Static receipt recorded a CodeQL opt-out that was not requested")
+
+
 def run(args):
     perplexity_cloud.repo_url(args.github_repo)
     if not re.fullmatch(r"[0-9a-f]{40}", args.github_ref):
@@ -262,8 +279,8 @@ def run(args):
         raise ValueError("--source-skill-id is invalid")
     lockfile_limit = getattr(args, "max_lockfiles_per_manager", 6)
     codeql_limit = getattr(args, "max_codeql_languages", 2)
-    codeql_eligible = bool(getattr(args, "codeql_eligible", False))
-    codeql_disabled = bool(getattr(args, "no_codeql", False))
+    codeql_disabled = bool(getattr(args, "no_codeql", False)) or os.environ.get("CYBERPLEXITY_CODEQL_DISABLED") == "1"
+    codeql_eligible = not codeql_disabled and bool(getattr(args, "codeql_eligible", False))
     codeql_install = getattr(args, "codeql_install", "auto")
     cargo_audit_install = getattr(args, "cargo_audit_install", "auto")
     codeql_step_timeout_seconds = getattr(args, "codeql_step_timeout_seconds", 1800)
@@ -379,14 +396,7 @@ def run(args):
             raise ValueError("Static receipt did not establish requested CodeQL eligibility")
         if not codeql_disabled and receipt.get("codeql_auto_install") != (codeql_install == "auto"):
             raise ValueError("Static receipt did not execute requested CodeQL install mode")
-        codeql_rows = receipt.get("codeql")
-        if not isinstance(codeql_rows, list):
-            codeql_rows = [row for row in receipt.get("scanner_scopes", []) if row.get("tool") == "codeql"]
-        if not codeql_rows:
-            raise ValueError("Static receipt omitted the CodeQL stage")
-        if codeql_disabled and any(row.get("state") != "disabled_by_user" for row in codeql_rows
-                if row.get("state") not in ("skipped_budget", "no_supported_language")):
-            raise ValueError("Static receipt did not honor the CodeQL opt-out")
+        validate_codeql_receipt(receipt, codeql_disabled)
         if "cargo_audit_install" in state and receipt.get("cargo_audit_auto_install") != (
                 cargo_audit_install == "auto"):
             raise ValueError("Static receipt did not execute requested cargo-audit install mode")

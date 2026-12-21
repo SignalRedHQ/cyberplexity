@@ -388,16 +388,24 @@ def render(review, audience):
         dep = (review.get("coverage") or {}).get("dependency_review") or {}
         old = (review.get("coverage") or {}).get("historical_fix_review") or {}
         if dep or old:
-            lines.extend(["### Dependencies and earlier fixes", "",
-                f"Dependency versions checked: {dep.get('checked_versions', 0)}/{dep.get('exact_versions', 0)}; "
-                f"advisory-matched versions: {dep.get('advisory_matched_versions', 0)}; "
-                f"source checks: {dep.get('advisory_leads_with_source_check', 0)}; "
-                f"without source checks: {dep.get('advisory_leads_without_source_check', 0)}. "
-                f"Unparsed lockfiles: {dep.get('unparsed_lockfiles', 0)}. "
-                "An import or source check does not prove that an affected operation is reachable.", "",
-                f"Earlier security-fix diffs in current source: {old.get('fixes_in_current_source', 0)}; "
-                f"source checked: {old.get('fixes_source_reviewed', 0)}; "
-                f"history state: {clean(old.get('state') or 'unknown')}.", ""])
+            lines.extend(["### Dependencies and earlier fixes", ""])
+            if dep:
+                versions = (f"{dep['checked_versions']}/{dep['exact_versions']}"
+                    if dep.get("checked_versions") is not None and dep.get("exact_versions") else "no recorded total")
+                lines.extend([f"Dependency versions checked: {versions} · "
+                    f"{clean((dep.get('state') or 'unknown').replace('_', ' '))}. "
+                    f"Advisory matches cover {dep.get('advisory_matched_versions', 0)} versions. "
+                    f"{dep.get('advisory_leads_with_source_check', 0)} received a source check and "
+                    f"{dep.get('advisory_leads_without_source_check', 0)} did not. "
+                    f"Unparsed lockfiles: {dep.get('unparsed_lockfiles', 0)}. "
+                    f"Advisory details omitted: {dep.get('advisory_details_omitted', 0)}. "
+                    f"Failed detail requests: {dep.get('advisory_details_failed', 0)}. "
+                    "A source check alone cannot establish reachability.", ""])
+            if old:
+                lines.extend([f"Earlier security-fix diffs in current source: {old.get('fixes_in_current_source', 0)}. "
+                    f"{old.get('fixes_source_reviewed', 0)} received a source check. "
+                    f"History collection was {clean(old.get('state') or 'unknown')}. "
+                    "The report does not track the patched path and similar paths separately.", ""])
             if audience == "technical":
                 supply = audit.get("supply_chain_review") or {}
                 leads = (supply.get("dependency_review") or {}).get("advisory_matches") or []
@@ -412,10 +420,10 @@ def render(review, audience):
                     lines.append("")
                 fixes = (supply.get("historical_fix_review") or {}).get("fixes") or []
                 if fixes:
-                    lines.extend(["Earlier fixes to compare", ""])
+                    lines.extend(["Earlier commits", ""])
                     for fix in fixes[:8]:
                         lines.append(f"- **{clean(str(fix.get('commit') or '')[:12])}** {clean(fix.get('title'))} · "
-                            f"{clean(', '.join(fix.get('changed_paths') or []))}. Next: compare parallel current paths.")
+                            f"{clean(', '.join(fix.get('changed_paths') or []))}.")
                     lines.append("")
         if source_cases:
             lines.extend(["### Source-supported candidates", "",

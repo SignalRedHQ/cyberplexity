@@ -88,7 +88,11 @@ fn project_env_path(cli: &cli::Cli) -> std::path::PathBuf {
 
 fn project_file_key(content: &str) -> Option<&str> {
     content.lines().rev().find_map(|line| {
-        let line = line.trim().strip_prefix("export ").unwrap_or(line.trim());
+        let line = line.trim();
+        let line = line
+            .strip_prefix("export")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+            .unwrap_or(line);
         let (name, value) = line.split_once('=')?;
         let key = value.trim().trim_matches(['"', '\'']);
         (name.trim() == "PERPLEXITY_API_KEY"

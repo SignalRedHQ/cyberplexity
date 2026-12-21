@@ -247,8 +247,23 @@ function securityGraphs(review,selectedAudit){
 function supplyChainOverview(review){
  const dep=review.coverage?.dependency_review,history=review.coverage?.historical_fix_review;
  if(!dep&&!history)return '';
- const dependency=dep?panel('Dependency paths',`<p><strong>${fmt(dep.checked_versions||0)}/${fmt(dep.exact_versions||0)}</strong> exact versions checked · ${fmt(dep.advisory_matched_versions||0)} advisory matched versions.</p><p>${fmt(dep.advisory_leads_with_source_check||0)} leads received a source check; ${fmt(dep.advisory_leads_without_source_check||0)} still need one. ${fmt(dep.advisory_leads_with_all_recorded_use_sites_read||0)} had every recorded direct-use site read.</p><p class="sub">${fmt(dep.unparsed_lockfiles||0)} lockfiles need a separate inventory. Import and source checks do not prove vulnerable control flow.</p>`,'security'):'';
- const fixes=history?panel('Earlier security fixes',`<p><strong>${fmt(history.fixes_in_current_source||0)}</strong> relevant diffs found · ${fmt(history.fixes_source_reviewed||0)} received a source check.</p><p class="sub">History: ${esc(readableState(history.state||'unknown'))}${history.truncated?' · commit list truncated':''}. Compare parallel paths before treating an old patch as complete.</p>`,'security'):'';
+ let dependency='';
+ if(dep){
+  const versions=dep.exact_versions>0&&dep.checked_versions!=null
+   ?`<strong>${fmt(dep.checked_versions)}/${fmt(dep.exact_versions)}</strong> exact versions checked`
+   :'No version total recorded';
+  const lines=dep.use_site_read_basis==='recorded_line_spans'
+   ?` · ${fmt(dep.advisory_leads_with_all_recorded_use_sites_read||0)} with all recorded import lines in read ranges`:'';
+  const gaps=[[dep.unresolved_count,'unresolved declarations'],[dep.unparsed_lockfiles,'unparsed lockfiles'],
+   [dep.advisory_details_omitted,'advisory details omitted'],[dep.advisory_details_failed,'detail requests failed']]
+   .filter(([n])=>n>0).map(([n,label])=>fmt(n)+' '+label);
+  dependency=panel('Dependency paths',`<p>${versions} · ${esc(readableState(dep.state||'unknown'))}</p>
+   <p>${fmt(dep.advisory_matched_versions||0)} versions matched advisories · ${fmt(dep.advisory_leads_with_source_check||0)} with a source check · ${fmt(dep.advisory_leads_without_source_check||0)} unchecked${lines}</p>
+   ${gaps.length?'<p class="sub">'+gaps.join(' · ')+'</p>':''}<p class="sub">Source checks alone cannot establish reachability.</p>`,'security');
+ }
+ const fixes=history?panel('Earlier security fixes',`<p><strong>${fmt(history.fixes_in_current_source||0)}</strong> relevant diffs · ${fmt(history.fixes_source_reviewed||0)} with a source check</p>
+  <p>History collection · ${esc(readableState(history.state||'unknown'))}${history.truncated?' · commit list truncated':''}</p>
+  <p class="sub">A source check does not show whether both the patched path and similar paths were reviewed.</p>`,'security'):'';
  return `<div class="grid security-charts">${dependency}${fixes}</div>`;
 }
 function diagnosticsPanel(){

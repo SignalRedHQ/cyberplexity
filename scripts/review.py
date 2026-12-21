@@ -73,6 +73,8 @@ def parse(argv):
                         help="For a local folder: review a fresh clone of its current commit, not the working files")
     parser.add_argument("--instructions", help="Additional instructions, sent to Perplexity as the audit brief")
     parser.add_argument("--instructions-file")
+    parser.add_argument("--perplexity-env-file", type=Path,
+                        help="Local Perplexity key file. Takes precedence over .env and the shell.")
     parser.add_argument("--subdir", help="Review only this subfolder of a URL target")
     parser.add_argument("--instructions-base64", help=argparse.SUPPRESS)
     parser.add_argument("--no-scan", action="store_true", help="Skip the dependency and code scanner step")
@@ -89,6 +91,14 @@ def parse(argv):
             parser.error(f"unexpected argument {item!r}; binary options are written as --flag=value")
     if args.instructions and args.instructions_file:
         parser.error("give --instructions or --instructions-file, not both")
+    if args.perplexity_env_file is not None:
+        if args.where == "cloud" or args.in_cloud:
+            parser.error("--perplexity-env-file is local only. Cloud runs use the credential vault.")
+        args.perplexity_env_file = args.perplexity_env_file.expanduser().absolute()
+    if os.environ.get("CYBERPLEXITY_CODEQL_DISABLED") == "1":
+        args.no_codeql = True
+    if args.no_codeql:
+        args.codeql_eligible = False
     args.project = args.project or project_name(args.target)
     args.name = args.name or f"{args.mode}-{time.strftime('%Y%m%d-%H%M%S')}"
     return args, extra
@@ -152,7 +162,8 @@ def key_accepted(base):
         with request.urlopen(probe, timeout=60) as response:
             return response.status < 500
     except error.HTTPError as failure:
-        return failure.code not in (401, 403) and failure.code < 500
+        with failure:
+            return failure.code not in (401, 403) and failure.code < 500
     except (OSError, ValueError):
         return False
 
@@ -231,7 +242,13 @@ def run_here(args, extra):
     repository = str(Path(args.target).expanduser().resolve()) if is_folder(args.target) else args.target
     if args.in_cloud:
         cloud_environment(args, extra)
-    if args.mode != "offline" and not view_runs.has_key():
+    if args.perplexity_env_file is not None:
+        try:
+            view_runs.validate_key_file(args.perplexity_env_file)
+        except ValueError as failure:
+            stop(str(failure))
+        extra.append(f"--perplexity-env-file={args.perplexity_env_file}")
+    elif args.mode != "offline" and not view_runs.has_key():
         stop("PERPLEXITY_API_KEY is not set and .env has none. Set it, use --mode offline, "
              "or run with --where cloud to use a credential saved in Perplexity.")
     if not view_runs.BINARY.is_file():

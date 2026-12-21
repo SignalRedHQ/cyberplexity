@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -37,6 +38,33 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(default.no_codeql)
         disabled, _ = review.parse(["https://github.com/acme/widget", "--no-codeql"])
         self.assertTrue(disabled.no_codeql)
+
+    def test_explicit_key_is_local_and_precedes_default_and_shell(self):
+        import view_runs
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            selected = Path(directory) / "selected.env"
+            selected.write_text("export\tPERPLEXITY_API_KEY = 'fixture-value'\n")
+            args, extra = review.parse([directory, f"--perplexity-env-file={selected}", "--no-threat-analysis"])
+            with patch.object(view_runs, "has_key", return_value=False), patch.object(view_runs, "BINARY", selected), \
+                    patch.object(review, "ensure_project", side_effect=RuntimeError("preflight passed")):
+                with self.assertRaisesRegex(RuntimeError, "preflight passed"):
+                    review.run_here(args, extra)
+            self.assertIn(f"--perplexity-env-file={selected}", extra)
+            self.assertNotIn("fixture-value", str(extra))
+            with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                review.parse([directory, "--where", "cloud", f"--perplexity-env-file={selected}"])
+            os.environ["PERPLEXITY_API_KEY"] = "shell"
+            for invalid in ("PERPLEXITY_API_KEY=", "PERPLEXITY_API_KEY=x\n" + " " * 65536):
+                selected.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    view_runs.validate_key_file(selected)
+
+    def test_disable_overrides_eligibility_in_cloud(self):
+        with patch.dict(os.environ, {"CYBERPLEXITY_CODEQL_DISABLED": "1"}):
+            args, extra = review.parse([".", "--where", "cloud", "--codeql-eligible"])
+        self.assertTrue(args.no_codeql)
+        self.assertFalse(args.codeql_eligible)
+        self.assertEqual(extra, [])
 
     def test_remote_urls_become_credential_free_https(self):
         self.assertEqual(review.https_remote("git@example.com:acme/widget.git\n"), "https://example.com/acme/widget")

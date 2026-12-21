@@ -323,7 +323,7 @@ fn project_key_ignores_empty_assignments_and_unrelated_settings() {
     );
     assert_eq!(
         project_file_key(
-            "PERPLEXITY_API_KEY=old\nexport PERPLEXITY_API_KEY = 'file-key'\nPERPLEXITY_API_KEY=\n"
+            "PERPLEXITY_API_KEY=old\nexport\tPERPLEXITY_API_KEY = 'file-key'\nPERPLEXITY_API_KEY=\n"
         ),
         Some("file-key")
     );
