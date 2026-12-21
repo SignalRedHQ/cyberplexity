@@ -58,7 +58,7 @@ OPTIONS = [
 
     _o("audit-quick", "bool", "Skip the iterative source audit", AUDIT, modes=FULL),
     _o("audit-resume", "path", "Resume a campaign ledger", AUDIT,
-       "Continue an interrupted source audit from its <prefix>-state.json file.", modes=FULL),
+       "Uses a local <prefix>-state.json file and its matching baseline. Earlier launcher steps may still run.", modes=FULL),
     _n("audit-areas-per-wave", "Source areas per wave", AUDIT, 1, BIG, 12, modes=FULL),
     _n("audit-max-requests", "Perplexity request cap", AUDIT, 0, BIG, 0, "0 means no cap.", modes=FULL),
     _o("audit-initial-lens", "choice", "Initial lens", AUDIT, "Later waves rotate through the others.",
@@ -70,9 +70,9 @@ OPTIONS = [
     _o("audit-scout-model", "text", "Scout model for discovery", AUDIT,
        "Discovery passes run on this cheaper model; the main model challenges and reviews.", modes=FULL),
     _o("audit-focus-prefix", "list", "Focus on paths", AUDIT,
-       "Review only these path prefixes (e.g. src/auth). Empty reviews the whole tree.", modes=FULL),
+       "Limits iterative area selection. Other stages can still read and share files outside these paths.", modes=FULL),
     _o("audit-exclude-prefix", "list", "Exclude paths", AUDIT,
-       "Leave these path prefixes out of the source audit.", modes=FULL),
+       "Excludes paths from iterative source selection. Other stages can still read and share these files.", modes=FULL),
     _o("audit-github-repo", "text", "Sandbox repository (owner/name)", AUDIT, modes=FULL),
     _o("audit-github-ref", "text", "Sandbox pinned commit", AUDIT, modes=FULL),
     _o("audit-breachloom-project-id", "text", "Breachloom project ID", AUDIT,
@@ -309,6 +309,17 @@ def arguments(mode, values, base, report_file, options):
             raise ValueError(f"{spec['label']} needs {' or '.join(spec['modes'])} mode.")
         argv += part
     return argv
+
+
+def validate_campaign_options(argv, mode, cloud):
+    flags = {arg.partition("=")[0] for arg in argv}
+    if "--audit-resume" in flags and cloud:
+        raise ValueError("--audit-resume refers to local files and cannot be sent to the cloud.")
+    if "--audit-resume" in flags and any(flag.endswith("-from-report") for flag in flags):
+        raise ValueError("Resume cannot be combined with reworking a saved report.")
+    if flags.intersection({"--audit-resume", "--audit-focus-prefix", "--audit-exclude-prefix"}):
+        if mode != "full" or "--audit-quick" in flags:
+            raise ValueError("Resume and path filters require full mode without --audit-quick.")
 
 
 def checkout(project, update, clean=False):
@@ -674,6 +685,7 @@ def launch(data, reports, projects, report_file, extra=()):
     options = schema()["options"]
     argv = arguments(mode, data.get("options", {}), folder / name, report_file, options)
     argv += [str(item) for item in extra]
+    validate_campaign_options(argv, mode, cloud)
     if codeql_disabled and any(arg.partition("=")[0] in ("--codeql-database", "--codeql-query") for arg in argv):
         raise ValueError("CodeQL is disabled. Remove the database and query options.")
     if cloud:

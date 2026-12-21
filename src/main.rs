@@ -172,17 +172,26 @@ fn resume_paths(state: &Path) -> Result<(std::path::PathBuf, String), String> {
         .ok_or("--audit-resume needs a state file path")?;
     let prefix = name
         .strip_suffix("-state.json")
+        .filter(|prefix| !prefix.is_empty())
         .ok_or("--audit-resume expects a <prefix>-state.json campaign ledger")?;
+    if state.is_symlink() || !state.is_file() {
+        return Err("--audit-resume needs a regular state file, not a directory or link".into());
+    }
     let dir = state
         .canonicalize()
         .map_err(|e| format!("Campaign state {}: {e}", state.display()))?
         .parent()
         .ok_or("Campaign state has no folder")?
         .to_path_buf();
-    if !dir.join(format!("{prefix}-baseline.json")).is_file() {
+    let baseline = dir.join(format!("{prefix}-baseline.json"));
+    if baseline.is_symlink() || !baseline.is_file() {
         return Err(format!(
-            "No {prefix}-baseline.json beside the campaign state"
+            "Expected a regular {prefix}-baseline.json beside the campaign state"
         ));
+    }
+    let report = dir.join(format!("{prefix}-report.json"));
+    if report.is_symlink() || (report.exists() && !report.is_file()) {
+        return Err("Invalid saved report path beside the campaign state".into());
     }
     Ok((dir, prefix.to_string()))
 }
@@ -193,26 +202,9 @@ fn resume_campaign(cli: &cli::Cli) -> Result<u8, String> {
         .audit_resume
         .as_deref()
         .ok_or("--audit-resume missing")?;
-    let (dir, prefix) = resume_paths(state)?;
     let root = cli.project.canonicalize().map_err(|e| e.to_string())?;
-    let baseline: Value = serde_json::from_slice(
-        &fs::read(dir.join(format!("{prefix}-baseline.json"))).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("Campaign baseline: {e}"))?;
-    if baseline["schema_version"] != 8 || !baseline["security_review"].is_object() {
-        return Err("--audit-resume requires a Cyberplexity schema 8 baseline".into());
-    }
-    let mut output = match run_source_campaign(cli, &root, &baseline) {
-        Ok(enriched) => enriched,
-        Err(error) => {
-            let mut output = baseline;
-            if let Some(rows) = output["api_errors"].as_array_mut() {
-                rows.push(json!(error));
-            }
-            output["decision"] = json!("incomplete");
-            output
-        }
-    };
+    // A rejected ledger may belong to another project. Never publish its baseline as a fallback.
+    let mut output = run_source_campaign(cli, &root, CampaignInput::Resume(state))?;
     security_review::refresh_priorities(&mut output["security_review"]);
     if let Some(path) = cli.dashboard.as_deref() {
         dashboard::write(path, &output)?;
@@ -228,12 +220,24 @@ fn resume_campaign(cli: &cli::Cli) -> Result<u8, String> {
     })
 }
 
-fn run_source_campaign(cli: &cli::Cli, root: &Path, baseline: &Value) -> Result<Value, String> {
+enum CampaignInput<'a> {
+    Fresh(&'a Value),
+    Resume(&'a Path),
+}
+
+fn run_source_campaign(
+    cli: &cli::Cli,
+    root: &Path,
+    input: CampaignInput<'_>,
+) -> Result<Value, String> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/audit_campaign.py");
     if !script.is_file() {
         return Err("Source audit script is unavailable".into());
     }
-    let resumed = cli.audit_resume.as_deref().map(resume_paths).transpose()?;
+    let resumed = match input {
+        CampaignInput::Fresh(_) => None,
+        CampaignInput::Resume(state) => Some(resume_paths(state)?),
+    };
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%f");
     let project = root
         .file_name()
@@ -267,12 +271,19 @@ fn run_source_campaign(cli: &cli::Cli, root: &Path, baseline: &Value) -> Result<
     let baseline_path = out_dir.join(format!("{prefix}-baseline.json"));
     let state_path = out_dir.join(format!("{prefix}-state.json"));
     let output_path = out_dir.join(format!("{prefix}-report.json"));
-    if resumed.is_none() {
+    if let CampaignInput::Fresh(baseline) = input {
         fs::write(
             &baseline_path,
             serde_json::to_vec(baseline).map_err(|e| e.to_string())?,
         )
         .map_err(|e| format!("Source audit baseline: {e}"))?;
+    } else {
+        let baseline: Value =
+            serde_json::from_slice(&fs::read(&baseline_path).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("Campaign baseline: {e}"))?;
+        if baseline["schema_version"] != 8 || !baseline["security_review"].is_object() {
+            return Err("--audit-resume requires a Cyberplexity schema 8 baseline".into());
+        }
     }
     let mut cmd = Command::new("python3");
     cmd.arg(script)
@@ -341,6 +352,12 @@ fn run_source_campaign(cli: &cli::Cli, root: &Path, baseline: &Value) -> Result<
     let status = cmd
         .status()
         .map_err(|e| format!("Source audit could not start: {e}"))?;
+    // A previous report can still exist when the worker rejects the saved state.
+    if resumed.is_some() && !status.success() {
+        return Err(format!(
+            "Resume failed ({status}). No new report was published."
+        ));
+    }
     if !output_path.is_file() {
         return Err(format!(
             "Source audit exited {status} before writing a report; state: {}",
@@ -1326,7 +1343,7 @@ fn run() -> Result<u8, String> {
         "scope":"See language coverage for parser and check details. Text checks and maintainability observations are advisory. Syntax checks do not compile code or run tests."
     });
     if mode == "full" && !cli.audit_quick {
-        match run_source_campaign(&cli, &root, &output) {
+        match run_source_campaign(&cli, &root, CampaignInput::Fresh(&output)) {
             Ok(enriched) => output = enriched,
             Err(error) => {
                 if let Some(rows) = output["api_errors"].as_array_mut() {

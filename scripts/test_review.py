@@ -25,6 +25,20 @@ def serve(handler):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_rejects_conflicting_or_ignored_campaign_options(self):
+        for options, reason in [
+            (["--where", "cloud", "--audit-resume=/local/state.json"], "local files"),
+            (["--audit-quick", "--audit-resume=example-state.json"], "without --audit-quick"),
+            (["--audit-resume=example-state.json", "--dashboard-from-report=saved.json"], "saved report"),
+            (["--mode", "offline", "--exclude", "test"], "full mode"),
+            (["--focus", "  "], "cannot be blank"),
+        ]:
+            with self.subTest(options=options), patch("sys.stderr", io.StringIO()) as err:
+                with self.assertRaises(SystemExit):
+                    review.parse([".", *options])
+                self.assertIn(reason, err.getvalue())
+                self.assertNotIn("/local/state.json", err.getvalue())
+
     def test_focus_and_exclude_become_binary_passthrough_flags(self):
         args, extra = review.parse(["https://example.com/a/b", "--focus", "src/auth",
                                     "--focus", "src/pay", "--exclude", "tests", "--audit-max-waves=2"])

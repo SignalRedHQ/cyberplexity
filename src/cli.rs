@@ -85,24 +85,28 @@ pub struct Cli {
     /// Review objective shared with Perplexity planning and threat analysis (UTF-8, up to 8 KiB)
     #[arg(long, value_name = "FILE.txt")]
     pub audit_brief: Option<PathBuf>,
-    /// Restrict the source audit to these path prefixes (repeatable), e.g. --audit-focus-prefix src/auth
+    /// Limit iterative area selection by prefix (repeatable). Other stages can still read and share files outside these paths.
     #[arg(long, value_name = "PATH", requires = "full")]
     pub audit_focus_prefix: Vec<String>,
-    /// Leave these path prefixes out of the source audit (repeatable)
+    /// Exclude prefixes from iterative source selection (repeatable). Other stages can still read and share these files.
     #[arg(long, value_name = "PATH", requires = "full")]
     pub audit_exclude_prefix: Vec<String>,
     /// Public project role/description to share with Perplexity for peer research (up to 500 characters)
     #[arg(long, value_name = "TEXT")]
     pub project_description: Option<String>,
     /// Skip the iterative Perplexity source audit in full mode
-    #[arg(long, requires = "full")]
+    #[arg(long, requires = "full", conflicts_with_all = ["audit_resume", "audit_focus_prefix", "audit_exclude_prefix"])]
     pub audit_quick: bool,
     /// Minutes available to the iterative source audit (0 means no time limit)
     #[arg(long, requires = "full", default_value_t = 60)]
     pub audit_max_minutes: u32,
-    /// Resume an interrupted source-audit campaign from its STATE.json ledger. Reuses the
-    /// sibling baseline and skips every stage before the campaign.
-    #[arg(long, value_name = "STATE.json", requires = "full")]
+    /// Resume from a local <prefix>-state.json ledger and its sibling baseline.
+    /// The launcher may still run preprocessing before invoking this binary.
+    #[arg(long, value_name = "STATE.json", requires = "full", conflicts_with_all = [
+        "dashboard_from_report", "economy_refresh_from_report", "research_refresh_from_report",
+        "breachloom_from_report", "breachloom_results_from_report", "source_trace_from_report",
+        "threat_context_from_report", "threat_synthesis_from_report",
+    ])]
     pub audit_resume: Option<PathBuf>,
     /// Source audit waves to run (0 continues until another budget or no progress)
     #[arg(long, requires = "full", default_value_t = 6)]

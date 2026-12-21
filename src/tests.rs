@@ -344,5 +344,39 @@ fn audit_resume_reuses_the_ledger_folder_and_prefix() {
     assert_eq!(folder, dir.canonicalize().unwrap());
     assert_eq!(prefix, "example-source-audit-1");
     assert!(super::resume_paths(&dir.join("example-source-audit-1-report.json")).is_err());
+    let empty = dir.join("-state.json");
+    fs::write(&empty, "{}").unwrap();
+    fs::write(dir.join("-baseline.json"), "{}").unwrap();
+    assert!(super::resume_paths(&empty).is_err());
+    let folder = dir.join("folder-state.json");
+    fs::create_dir(&folder).unwrap();
+    fs::write(dir.join("folder-baseline.json"), "{}").unwrap();
+    assert!(super::resume_paths(&folder).is_err());
+    #[cfg(unix)]
+    {
+        let link = dir.join("alias-state.json");
+        std::os::unix::fs::symlink(&state, &link).unwrap();
+        fs::write(dir.join("alias-baseline.json"), "{}").unwrap();
+        assert!(super::resume_paths(&link).is_err());
+        let output = dir.join("example-source-audit-1-report.json");
+        std::os::unix::fs::symlink(&state, output).unwrap();
+        assert!(super::resume_paths(&state).is_err());
+    }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn resume_cannot_override_quick_or_report_only_mode() {
+    for option in ["--audit-quick", "--dashboard-from-report=saved.json"] {
+        let result = cli::Cli::try_parse_from([
+            "cyberplexity",
+            "--full",
+            "--audit-resume=example-state.json",
+            option,
+        ]);
+        assert_eq!(
+            result.err().unwrap().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+    }
 }

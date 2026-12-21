@@ -149,6 +149,16 @@ class RunTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=request):
                 self.launch(**request)
 
+    def test_conflicting_resume_request_creates_no_files(self):
+        self.fake("exit 1")
+        state = self.source / "example-state.json"
+        state.write_text("{}")
+        with patch.object(view_runs, "checkout") as checkout:
+            with self.assertRaisesRegex(ValueError, "without --audit-quick"):
+                self.launch(mode="full", options={"audit-quick": True, "audit-resume": str(state)})
+            checkout.assert_not_called()
+        self.assertEqual(list((self.reports / "example").iterdir()), [])
+
     def test_invalid_threads_leave_report_name_available(self):
         self.fake("echo '{}'")
         with patch.object(view_runs, "checkout") as checkout:
