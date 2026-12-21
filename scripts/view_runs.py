@@ -585,7 +585,7 @@ def launch(data, reports, projects, report_file, extra=()):
 
     EXTRA holds binary flags given verbatim on a command line; the binary validates them itself.
     """
-    allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible", "codeql_enabled",
+    allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible", "codeql_enabled", "codeql_threads",
                "clean_copy", "commit", "subdir", "where"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("Unexpected run request.")
