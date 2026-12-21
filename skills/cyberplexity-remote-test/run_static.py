@@ -65,6 +65,63 @@ def deliver_artifacts(report, dashboard, workspace=Path("/home/user/workspace"))
     return delivered
 
 
+def codeql_threads(setting="auto"):
+    """CodeQL worker threads: a positive count, or "auto" for the cores not already busy.
+
+    "auto" takes the logical core count minus the one-minute load average, so a review that
+    starts while another scan is running leaves that scan its share. It never goes below one.
+    """
+    setting = str(setting).strip().lower()
+    if setting != "auto":
+        if not setting.isdigit() or int(setting) < 1:
+            raise ValueError("CodeQL threads must be a positive integer or auto")
+        return int(setting)
+    cores = os.cpu_count() or 1
+    try:
+        busy = os.getloadavg()[0]
+    except (AttributeError, OSError):
+        busy = 0.0
+    return max(1, min(cores, int(cores - busy)))
+
+
+def salvage_codeql_results(cli, database, row, sarif, cwd):
+    """Interpret the queries a timed-out analysis finished, so their results are not lost.
+
+    CodeQL writes one .bqrs per finished query under <database>/results/<pack>/. Those are
+    turned into SARIF and the scope is marked partial_results, with the finished and
+    unfinished query lists kept in the receipt.
+    """
+    results = Path(database) / "results"
+    finished = []
+    for bqrs in sorted(results.rglob("*.bqrs")) if results.is_dir() else []:
+        relative = bqrs.relative_to(results).with_suffix(".ql").as_posix()
+        parts = relative.split("/")
+        if len(parts) < 3:
+            continue
+        finished.append(parts[0] + "/" + parts[1] + ":" + "/".join(parts[2:]))
+    row["queries_finished"] = finished
+    try:
+        resolved = subprocess.run([str(cli), "resolve", "queries", row["suite"], "--format=json"],
+            cwd=cwd, capture_output=True, text=True, timeout=300)
+        planned = json.loads(resolved.stdout) if resolved.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        planned = None
+    if isinstance(planned, list):
+        done = {name.split(":", 1)[1] for name in finished}
+        row["queries_planned"] = len(planned)
+        row["queries_unfinished"] = sorted(path for path in planned
+            if not any(str(path).endswith("/" + name) for name in done))[:200]
+    if not finished:
+        return
+    sarif.unlink(missing_ok=True)
+    interpret = run([str(cli), "database", "interpret-results", str(database), *finished,
+        "--format=sarifv2.1.0", "--output=" + str(sarif),
+        "--no-sarif-add-file-contents", "--no-sarif-add-snippets"], cwd, 600)
+    row["interpret"] = interpret
+    if interpret["state"] == "completed" and sarif.is_file():
+        row["state"] = "partial_results"
+
+
 def run(command, cwd, seconds, output=None):
     started = time.monotonic()
     result = {"command": command, "cwd": str(cwd), "timeout_seconds": seconds}
@@ -604,6 +661,7 @@ def codeql_reports(target, out, max_languages=2, auto_install=False,
             for language in selected] + skipped
     step_timeout = int(timeout_text)
     ram = "--ram=" + ram_text
+    threads = "--threads=" + str(codeql_threads(os.environ.get("CYBERPLEXITY_CODEQL_THREADS", "auto")))
     receipts = []
     release = None
     for language in selected:
@@ -655,7 +713,7 @@ def codeql_reports(target, out, max_languages=2, auto_install=False,
             build_mode = "autobuild" if language == "go" else "none"
             create = run([str(cli), "database", "create", str(database),
                 "--language=" + language, "--build-mode=" + build_mode,
-                "--source-root=" + str(scope["root"]), "--threads=1", ram],
+                "--source-root=" + str(scope["root"]), threads, ram],
                 scope["root"], step_timeout)
             row = {"tool": "codeql", "language": language, "scope": scope["scope"],
                 "source_files_assigned": scope["source_files_assigned"], "database": str(database),
@@ -664,12 +722,14 @@ def codeql_reports(target, out, max_languages=2, auto_install=False,
                 "create": create, "state": "database_create_failed", "install": installation}
             if create["state"] == "completed":
                 analyze = run([str(cli), "database", "analyze", str(database), row["suite"],
-                    "--format=sarifv2.1.0", "--output=" + str(sarif), "--threads=1", ram,
+                    "--format=sarifv2.1.0", "--output=" + str(sarif), threads, ram,
                     "--no-sarif-add-file-contents", "--no-sarif-add-snippets"],
                     scope["root"], step_timeout)
                 row["analyze"] = analyze
                 row["state"] = "completed" if analyze["state"] == "completed" else "analysis_failed"
                 row["output_file"] = str(sarif)
+                if analyze["state"] == "timed_out":
+                    salvage_codeql_results(cli, database, row, sarif, scope["root"])
                 if sarif.is_file():
                     try:
                         raw_sarif = sarif.read_bytes()
@@ -784,6 +844,12 @@ def scanner_execution(sca, codeql, snyk):
                 if analyze.get("state") != "completed":
                     scope["reason"] = "analysis_" + str(analyze.get("state"))
                     scope["stderr_tail"] = (analyze.get("stderr_tail") or "")[-600:]
+            if "queries_finished" in row:
+                scope["queries_finished_count"] = len(row["queries_finished"])
+                scope["queries_planned"] = row.get("queries_planned")
+                scope["queries_unfinished"] = row.get("queries_unfinished")
+                if row.get("state") == "partial_results":
+                    scope["reason"] = "analysis_timed_out; results cover the finished queries only"
         if row.get("tool") == "codeql" and install.get("state") == "completed":
             scope["bundle_release"] = install.get("release_tag")
             scope["bundle_asset"] = install.get("asset")
@@ -928,7 +994,7 @@ def main(source_zip, repo, commit, output, max_lockfiles_per_manager=6,
                 "cargo audit": "--cargo-audit"}[receipt["tool"]]
             args.extend((flag, receipt["output_file"]))
     for receipt in codeql:
-        if receipt.get("state") == "completed" and receipt.get("json_valid"):
+        if receipt.get("state") in ("completed", "partial_results") and receipt.get("json_valid"):
             args.extend(("--codeql", receipt["output_file"]))
     for receipt in snyk:
         if receipt.get("json_valid"):

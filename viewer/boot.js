@@ -29,7 +29,9 @@
   if(!selected)throw new Error('The requested report is unavailable. Select another report above.');
   if(selected.watch)await monitor(selected.path);
   const response=await fetch('/reports/'+selected.path.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
-  if(!response.ok&&selected.watch){
+  // A live run's report stays empty until its first checkpoint, so an empty body means "not yet".
+  const body=response.ok?await response.text():'';
+  if((!response.ok||!body.trim())&&selected.watch){
    const box=document.createElement('div'),heading=document.createElement('h1'),detail=document.createElement('p');
    box.className='hero';heading.textContent='No report yet';
    detail.textContent='The first checkpoint appears here once the run writes it. If the run has ended, the log above says why.';
@@ -40,8 +42,9 @@
    document.getElementById('section').textContent=selected.label;
    return;
   }
-  if(!response.ok)throw new Error('The selected JSON report could not be loaded.');
-  const report=await response.json();
+  if(!response.ok||!body.trim())throw new Error('The selected JSON report could not be loaded.');
+  let report;
+  try{report=JSON.parse(body)}catch{throw new Error('The selected JSON report is not valid JSON.')}
   if(report.schema_version!==8)throw new Error('Unsupported report schema. Expected a Cyberplexity schema 8 report.');
   if(!report.summary?.tests||!report.research||!Array.isArray(report.inventory?.manifests)){
    throw new Error('This report is incomplete. Select another report or restore the original JSON.');

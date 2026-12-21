@@ -752,5 +752,51 @@ class RunnerTests(unittest.TestCase):
             {"decision": "incomplete"}), "baseline_incomplete")
 
 
+
+class CodeqlThreadsAndSalvageTest(unittest.TestCase):
+    def test_auto_threads_subtract_load_and_never_drop_below_one(self):
+        with mock.patch.object(runner.os, "cpu_count", return_value=16), \
+                mock.patch.object(runner.os, "getloadavg", return_value=(5.4, 0, 0)):
+            self.assertEqual(runner.codeql_threads("auto"), 10)
+        with mock.patch.object(runner.os, "cpu_count", return_value=4), \
+                mock.patch.object(runner.os, "getloadavg", return_value=(9.0, 0, 0)):
+            self.assertEqual(runner.codeql_threads("auto"), 1)
+        self.assertEqual(runner.codeql_threads("6"), 6)
+        for bad in ("0", "-2", "many"):
+            with self.assertRaises(ValueError):
+                runner.codeql_threads(bad)
+
+    def test_timed_out_analysis_keeps_finished_query_results(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = root / "db"
+            finished = database / "results" / "codeql" / "python-queries" / "Security" / "CWE-089"
+            finished.mkdir(parents=True)
+            (finished / "SqlInjection.bqrs").write_bytes(b"x")
+            sarif = root / "out.sarif"
+            cli = root / "codeql"
+            cli.write_text("#!/bin/sh\n"
+                "if [ \"$1\" = resolve ]; then echo '[\"/q/Security/CWE-089/SqlInjection.ql\", "
+                "\"/q/Security/CWE-918/FullServerSideRequestForgery.ql\"]'; exit 0; fi\n"
+                "for a; do case $a in --output=*) echo '{\"runs\":[]}' > \"${a#--output=}\";; esac; done\n")
+            cli.chmod(0o755)
+            row = {"suite": "codeql/python-queries:codeql-suites/python-security-extended.qls",
+                   "state": "analysis_failed"}
+            runner.salvage_codeql_results(cli, database, row, sarif, root)
+            self.assertEqual(row["state"], "partial_results")
+            self.assertEqual(row["queries_finished"],
+                             ["codeql/python-queries:Security/CWE-089/SqlInjection.ql"])
+            self.assertEqual(row["queries_planned"], 2)
+            self.assertEqual(row["queries_unfinished"], ["/q/Security/CWE-918/FullServerSideRequestForgery.ql"])
+            self.assertTrue(sarif.is_file())
+
+    def test_timed_out_analysis_without_finished_queries_stays_failed(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            row = {"suite": "s", "state": "analysis_failed"}
+            runner.salvage_codeql_results(root / "missing-codeql", root / "db", row, root / "o.sarif", root)
+            self.assertEqual(row["state"], "analysis_failed")
+            self.assertEqual(row["queries_finished"], [])
+
 if __name__ == "__main__":
     unittest.main()

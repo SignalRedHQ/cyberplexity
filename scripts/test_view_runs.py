@@ -234,6 +234,27 @@ class RunTest(unittest.TestCase):
         self.assertEqual(view_runs.list_runs(self.reports)[0]["status"], "failed")
         self.assertEqual(view_runs.RUNS, {})
 
+    def test_restore_keeps_runs_whose_launcher_is_still_scanning(self):
+        record = {"project": "example", "name": "scanning", "mode": "full", "pid": 0, "launcher": os.getpid(),
+                  "started": 1, "status": "running", "exit": None, "command": []}
+        (self.reports / "example" / "scanning.json").write_bytes(b"")
+        (self.reports / "example" / "scanning.run").write_text(json.dumps(record))
+        view_runs.restore(self.reports)
+        try:
+            self.assertIn("example/scanning.json", view_runs.RUNS)
+            self.assertTrue(view_runs.RUNS["example/scanning.json"].alive())
+            self.assertEqual(view_runs.list_runs(self.reports)[0]["status"], "running")
+        finally:
+            view_runs.RUNS.clear()
+
+    def test_restore_fails_scanning_runs_whose_launcher_exited(self):
+        record = {"project": "example", "name": "orphan", "mode": "full", "pid": 0, "launcher": 2 ** 22 - 3,
+                  "started": 1, "status": "running", "exit": None, "command": []}
+        (self.reports / "example" / "orphan.run").write_text(json.dumps(record))
+        view_runs.restore(self.reports)
+        self.assertEqual(view_runs.list_runs(self.reports)[0]["status"], "failed")
+        self.assertEqual(view_runs.RUNS, {})
+
     def test_refresh_rescans_records_at_most_once_per_interval(self):
         view_runs.RESTORED_AT[0] = 0.0
         with mock.patch.object(view_runs, "restore") as restore:

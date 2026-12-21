@@ -156,7 +156,7 @@ def main(target, out):
     snyk = run_static.snyk_reports(target, out)
     args = []
     for row in [*sca, *codeql, *snyk]:
-        usable = row.get("json_valid") and (row["tool"] != "codeql" or row.get("state") == "completed")
+        usable = row.get("json_valid") and (row["tool"] != "codeql" or row.get("state") in ("completed", "partial_results"))
         say(f"{row['tool']} {row.get('lockfile') or row.get('language') or ''}: {row.get('state')}"
             + (f" ({row['reason']})" if row.get("reason") else ""))
         if usable:

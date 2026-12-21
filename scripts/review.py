@@ -79,6 +79,8 @@ def parse(argv):
     parser.add_argument("--instructions-base64", help=argparse.SUPPRESS)
     parser.add_argument("--no-scan", action="store_true", help="Skip the dependency and code scanner step")
     parser.add_argument("--no-codeql", action="store_true", help="Skip CodeQL while keeping other scanners enabled")
+    parser.add_argument("--codeql-threads", default=None, metavar="N|auto",
+                        help="CodeQL worker threads (default auto: logical cores minus current load)")
     parser.add_argument("--codeql-eligible", action="store_true",
                         help="Confirm CodeQL use rights for other source; public GitHub open-source repos are checked by default")
     parser.add_argument("--no-threat-analysis", action="store_true")
@@ -261,7 +263,7 @@ def run_here(args, extra):
     ensure_project(args.project, repository)
     data = {"project": args.project, "mode": args.mode, "name": args.name, "instructions": brief_text(args),
             "scan": not args.no_scan, "codeql_enabled": not args.no_codeql,
-            "codeql_eligible": args.codeql_eligible,
+            "codeql_eligible": args.codeql_eligible, "codeql_threads": args.codeql_threads,
             "clean_copy": args.clean_copy or bool(args.commit and is_folder(args.target))}
     if args.commit:
         data["commit"] = args.commit
@@ -407,6 +409,8 @@ def run_cloud(args, extra):
     inner += [flag for flag, on in (("--no-scan", args.no_scan), ("--no-codeql", args.no_codeql),
                                     ("--codeql-eligible", args.codeql_eligible),
                                     ("--no-threat-analysis", args.no_threat_analysis)) if on]
+    if args.codeql_threads is not None:
+        inner += ["--codeql-threads", str(args.codeql_threads)]
     origin = os.environ.get("BREACHLOOM_API_URL")
     if origin and "--audit-validation=breachloom" in extra and not any(
             item.startswith("--audit-breachloom-base-url=") for item in extra):

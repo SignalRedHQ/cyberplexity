@@ -339,6 +339,14 @@ def checkout(project, update, clean=False):
     return folder
 
 
+def run_static_threads(setting):
+    """Validate a CodeQL thread setting before the scanner step starts."""
+    setting = str(setting).strip().lower()
+    if setting != "auto" and (not setting.isdigit() or int(setting) < 1):
+        raise ValueError("CodeQL threads must be a positive integer or auto")
+    return setting
+
+
 def write_record(path, record):
     temporary = path.with_suffix(".run.tmp")
     temporary.write_text(json.dumps(record))
@@ -371,6 +379,34 @@ class Pending:
                     elapsed=int(time.time() - self.start), tools=["Dependency and code scanners"],
                     updated=int(self.log.stat().st_mtime), snapshot=None, events=0, passes=0, errors=0,
                     wave=0, total=0, done=0, failed=0)
+
+
+def launcher_alive(pid):
+    """True while the Python process that launched a review is still running."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    found = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    return found.returncode == 0 and "python" in found.stdout.lower()
+
+
+class Launching(Pending):
+    """A review another process launched that is still in its scanner step."""
+
+    def __init__(self, output, root, launcher):
+        super().__init__(output, root)
+        self.root, self.launcher = root, launcher
+        self.identity = output.stat().st_ino
+
+    def elapsed(self):
+        if not launcher_alive(self.launcher):
+            raise ValueError("The launcher exited")
+        return int(time.time() - self.start)
 
 
 class Run:
@@ -447,13 +483,40 @@ class Run:
 
     def follow(self):
         """Wait for a review that an earlier viewer process started."""
-        while self.alive():
-            time.sleep(1)
+        while True:
+            while self.alive():
+                if isinstance(self.watch, Launching):
+                    self.adopt()
+                time.sleep(1)
+            if not isinstance(self.watch, Launching):
+                break
+            self.adopt()
+            if isinstance(self.watch, Launching):
+                break
+        try:
+            with self.path.open("rb") as stream:
+                if json.loads(stream.read(65536)).get("status") != "running":
+                    self.ended = True  # the launcher already closed its own record
+                    return
+        except (OSError, ValueError, AttributeError):
+            pass
         try:
             written = self.watch.output.stat().st_size > 0
         except OSError:
             written = False
         self.close(None, written)
+
+    def adopt(self):
+        """Switch to the binary's own Watch once the launcher records its PID."""
+        try:
+            with self.path.open("rb") as stream:
+                record = json.loads(stream.read(65536))
+            if isinstance(record.get("pid"), int) and record["pid"] > 0:
+                watch = Watch(record["pid"], self.watch.root)
+                if watch.key == self.watch.key:
+                    self.record, self.watch = record, watch
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
 
     def close(self, code, written):
         self.record.update(exit=code, ended=int(time.time()),
@@ -636,10 +699,12 @@ def launch(data, reports, projects, report_file, extra=()):
             env["CYBERPLEXITY_CODEQL_ELIGIBLE"] = "1"
         if codeql_disabled:
             env["CYBERPLEXITY_CODEQL_DISABLED"] = "1"
+        if data.get("codeql_threads") is not None:
+            env["CYBERPLEXITY_CODEQL_THREADS"] = str(run_static_threads(data["codeql_threads"]))
         plan = {"command": command, "after": after, "reports": reports, "scans": scans, "scan_env": env,
                 "scan": [sys.executable, str(ROOT / "scripts/view_scan.py"), str(source), str(scans)] if scan else None}
         record = {"project": project["name"], "name": name, "mode": mode, "pid": 0,
-                  "started": int(time.time()), "status": "running", "exit": None,
+                  "launcher": os.getpid(), "started": int(time.time()), "status": "running", "exit": None,
                   "command": ["cyberplexity", *command[1:]]}
         if commit:
             record.update(commit=commit.strip(), clean_copy=data.get("clean_copy") is True)
@@ -686,7 +751,12 @@ def restore(reports):
             continue
         try:
             if record["pid"] <= 0:
-                raise ValueError("The binary had not started")
+                # Still in the scanner step: follow the launcher until the binary starts.
+                if not launcher_alive(record.get("launcher")):
+                    raise ValueError("The binary had not started")
+                output = path.parent / f"{record['name']}.json"
+                register(Run(record, path, Launching(output.resolve(), reports, record["launcher"])))
+                continue
             watch = Watch(record["pid"], reports)
             if watch.key != key:
                 raise ValueError("Another process owns this PID")
