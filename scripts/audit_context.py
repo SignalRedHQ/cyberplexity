@@ -110,7 +110,7 @@ RULES = ("You are performing a real source security audit, not a generic vulnera
     "A route, scanner hit, semantic match, analogous public issue or missing search result alone is not evidence of a vulnerability. "
     "Do not claim runtime exploitability. If you cannot establish a path, record it in gaps. "
     "For dependency leads, trace application input through direct or transitive callers and guards to the advisory's affected operation; a package import is only a lead. "
-    "For historical fixes, compare the repaired invariant with parallel paths in current source before proposing an incomplete fix. "
+    "For historical fixes, reconstruct the root cause, inspect whether the patched path still permits a bypass, and search current source for similar paths that missed the guard. Check counterevidence before proposing an incomplete or inconsistent fix. "
     "Choose next_test for the suspected failure and language: for example Miri for Rust undefined behavior, a sanitizer for native memory errors, a race detector for concurrency, or a focused property or application test. Do not say a tool ran unless its receipt is supplied. "
     "When the code path itself has no check and the only doubt is a control that would live outside the code you can read "
     "(a database constraint, a proxy rule, deployment configuration), record the candidate and name that control under preconditions. "
@@ -1377,7 +1377,7 @@ class Toolkit:
         context["historical_fixes"] = [dict(commit=fix["commit"], title=fix["title"],
             lead_id=fix["commit"],
             changed_paths=fix["changed_paths"], symbols=fix["symbols"],
-            diff_excerpt=fix["diff_excerpt"][:5500], review_state="compare_fix_against_parallel_current_paths")
+            diff_excerpt=fix["diff_excerpt"][:5500], review_state="check_patched_and_similar_current_paths")
             for fix in self.supply_chain_review()["historical_fix_review"].get("fixes", [])
             if any(mine(path) for path in fix["changed_paths"])][:3]
         if "semgrep" in self.features:

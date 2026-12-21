@@ -312,7 +312,7 @@ def historical_fixes(root, paths, limit=30, extra_commits=()):
                 timeout=30).stdout[:16000]
             names = sorted(set(DEFINITION.findall(patch)))[:10]
             fixes.append({"commit": sha, "title": title[:200], "changed_paths": current[:30],
-                "diff_excerpt": patch, "symbols": names, "review_state": "needs_parallel_path_review"})
+                "diff_excerpt": patch, "symbols": names, "review_state": "needs_patched_and_similar_path_review"})
         return {"state": "partial" if shallow or len(entries) > limit else "complete",
             "matching_commits": len(entries), "truncated": len(entries) > limit, "shallow_history": shallow,
             "fixes": fixes, "method": "security-related commit messages in reviewed Git history"}

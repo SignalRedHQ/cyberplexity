@@ -203,7 +203,7 @@ class ToolkitTest(unittest.TestCase):
         history = {"state": "complete", "matching_commits": 1, "fixes": [{
             "commit": "a" * 40, "title": "security: add owner guard",
             "changed_paths": ["app/orders/views.py"], "symbols": ["get_order"],
-            "diff_excerpt": "+    require_owner(order, user)", "review_state": "needs_parallel_path_review"}]}
+            "diff_excerpt": "+    require_owner(order, user)", "review_state": "needs_patched_and_similar_path_review"}]}
         with patch.object(supply_chain_review, "historical_fixes", return_value=history):
             kit = self.toolkit(set())
             context = kit.area_context({"prefix": "app/orders", "sample_paths": ["app/orders/views.py"]}, "auth")
