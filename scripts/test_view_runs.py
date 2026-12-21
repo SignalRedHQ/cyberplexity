@@ -149,6 +149,16 @@ class RunTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=request):
                 self.launch(**request)
 
+    def test_invalid_threads_leave_report_name_available(self):
+        self.fake("echo '{}'")
+        with patch.object(view_runs, "checkout") as checkout:
+            with self.assertRaisesRegex(ValueError, "threads"):
+                self.launch(name="retry", instructions="Example", codeql_threads="0")
+            checkout.assert_not_called()
+        self.assertEqual(list((self.reports / "example").iterdir()), [])
+        self.launch(name="retry", instructions="Example", codeql_threads="auto")
+        self.assertTrue(wait_for(lambda: view_runs.settled("example/retry.json")))
+
     def test_failed_and_stopped_runs(self):
         self.fake("echo 'bad flag' >&2\nexit 2\n")
         self.launch(name="broken")
@@ -171,8 +181,15 @@ class RunTest(unittest.TestCase):
         self.assertEqual(view_runs.stop({"report": "example/slow.json"})["status"], "stopping")
         self.assertTrue(wait_for(lambda: slow.record["status"] != "running"))
         self.assertEqual(slow.record["status"], "stopped")
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(pid, 0)
+        # The OS can reap the child just after its parent exits.
+        def group_gone():
+            try:
+                os.killpg(pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+
+        self.assertTrue(wait_for(group_gone, seconds=2))
         saved = json.loads((self.reports / "example" / "slow.run").read_text())
         self.assertEqual(saved["status"], "stopped")
 
@@ -237,15 +254,51 @@ class RunTest(unittest.TestCase):
     def test_restore_keeps_runs_whose_launcher_is_still_scanning(self):
         record = {"project": "example", "name": "scanning", "mode": "full", "pid": 0, "launcher": os.getpid(),
                   "started": 1, "status": "running", "exit": None, "command": []}
-        (self.reports / "example" / "scanning.json").write_bytes(b"")
-        (self.reports / "example" / "scanning.run").write_text(json.dumps(record))
+        output = self.reports / "example" / "scanning.json"
+        output.write_bytes(b"")
+        path = output.with_suffix(".run")
+        view_runs.write_record(path, record)
         view_runs.restore(self.reports)
-        try:
-            self.assertIn("example/scanning.json", view_runs.RUNS)
-            self.assertTrue(view_runs.RUNS["example/scanning.json"].alive())
-            self.assertEqual(view_runs.list_runs(self.reports)[0]["status"], "running")
-        finally:
-            view_runs.RUNS.clear()
+        run = view_runs.RUNS["example/scanning.json"]
+        self.assertTrue(run.alive())
+        self.assertEqual(view_runs.list_runs(self.reports)[0]["status"], "running")
+        self.assertFalse(view_runs.progress(run.watch)["stoppable"])
+        with patch.object(run, "signal") as signal:
+            with self.assertRaisesRegex(ValueError, "launched"):
+                run.stop()
+            signal.assert_not_called()
+        self.assertFalse(run.stopping)
+
+        # The binary can start and finish between polls while its launcher stays open.
+        output.write_text('{"schema_version":8}')
+        final = dict(record, status="finished", pid=123, exit=0, ended=19)
+        view_runs.write_record(path, final)
+        self.assertTrue(wait_for(lambda: run.ended))
+        self.assertFalse(run.alive())
+        self.assertTrue(view_runs.settled(run.watch.key))
+        self.assertEqual(view_runs.read_record(path), final)
+        self.assertEqual(run.watch.snapshot(), output)
+        progress = view_runs.progress(run.watch)
+        self.assertEqual((progress["status"], progress["elapsed"], progress["tools"]), ("output ready", 18, []))
+        self.assertIsNotNone(progress["snapshot"])
+
+    def test_restored_launcher_failure_survives_missing_log(self):
+        output = self.reports / "example" / "remote.json"
+        output.touch()
+        path = output.with_suffix(".run")
+        record = dict(project="example", name="remote", where="cloud", pid=0, launcher=os.getpid(),
+                      started=5, status="running", command=[])
+        view_runs.write_record(path, record)
+        view_runs.restore(self.reports)
+        run = view_runs.RUNS["example/remote.json"]
+        self.assertEqual(view_runs.progress(run.watch)["tools"], ["Perplexity Cloud"])
+        view_runs.write_record(path, dict(record, status="failed", exit=2, ended=10))
+        self.assertTrue(wait_for(lambda: run.ended))
+        row = view_runs.list_runs(self.reports)[0]
+        self.assertEqual((row["status"], row["exit"]), ("failed", 2))
+        progress = view_runs.progress(run.watch)
+        self.assertEqual((progress["status"], progress["elapsed"], progress["tools"]), ("stopped", 5, []))
+        self.assertIsNone(progress["snapshot"])
 
     def test_restore_fails_scanning_runs_whose_launcher_exited(self):
         record = {"project": "example", "name": "orphan", "mode": "full", "pid": 0, "launcher": 2 ** 22 - 3,

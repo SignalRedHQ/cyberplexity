@@ -370,20 +370,34 @@ class Pending:
         self.output, self.log = output, output.with_suffix(".stderr.txt")
         self.key = output.relative_to(root.resolve()).as_posix()
         self.start = time.time()
+        self.finished = None
+        self.stage = "Dependency and code scanners"
 
     def snapshot(self):
+        # A fast run can finish before a second viewer ever sees the binary.
+        if (self.finished is not None and not self.output.is_symlink()
+                and self.output.is_file() and self.output.stat().st_size):
+            return self.output
         return None
 
     def progress(self):
-        return dict(status="running", last_stage="", last_model=None, reported_usd=0.0, unpriced_requests=0,
-                    elapsed=int(time.time() - self.start), tools=["Dependency and code scanners"],
-                    updated=int(self.log.stat().st_mtime), snapshot=None, events=0, passes=0, errors=0,
+        path = self.snapshot()
+        active = self.finished is None
+        status = "running" if active else "output ready" if path else "stopped"
+        try:
+            updated = self.log.stat().st_mtime
+        except OSError:
+            updated = self.finished or self.start
+        return dict(status=status, last_stage="", last_model=None, reported_usd=None, unpriced_requests=0,
+                    elapsed=max(0, int((self.finished or time.time()) - self.start)), tools=[self.stage] if active else [],
+                    updated=int(updated), snapshot=str(path.stat().st_mtime_ns) if path else None,
+                    events=0, passes=0, errors=0,
                     wave=0, total=0, done=0, failed=0)
 
 
 def launcher_alive(pid):
     """True while the Python process that launched a review is still running."""
-    if not isinstance(pid, int) or pid <= 0:
+    if type(pid) is not int or not 0 < pid < 2**31:
         return False
     try:
         os.kill(pid, 0)
@@ -391,22 +405,21 @@ def launcher_alive(pid):
         return False
     except PermissionError:
         pass
-    found = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    try:
+        found = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # The PID exists. A failed process lookup is not proof of completion.
     return found.returncode == 0 and "python" in found.stdout.lower()
 
 
 class Launching(Pending):
-    """A review another process launched that is still in its scanner step."""
+    """Follow an external launcher when there is no observable binary."""
 
     def __init__(self, output, root, launcher):
         super().__init__(output, root)
         self.root, self.launcher = root, launcher
-        self.identity = output.stat().st_ino
-
-    def elapsed(self):
-        if not launcher_alive(self.launcher):
-            raise ValueError("The launcher exited")
-        return int(time.time() - self.start)
+        if output.is_symlink() or self.log.is_symlink():
+            raise ValueError("Expected regular report and log paths")
 
 
 class Run:
@@ -416,11 +429,22 @@ class Run:
         self.record, self.path, self.watch, self.plan = record, path, watch, plan
         self.process = None
         self.stopping = self.ended = False
+        if isinstance(watch, Pending):
+            if isinstance(record.get("started"), int):
+                watch.start = record["started"]
+            if record.get("where") == "cloud":
+                watch.stage = "Perplexity Cloud"
+            elif record.get("pid", 0) > 0:
+                watch.stage = "Waiting for launcher"
 
     def alive(self):
+        if self.ended:
+            return False
         if self.plan:
-            return not self.ended
+            return True
         try:
+            if isinstance(self.watch, Launching):
+                return launcher_alive(self.watch.launcher)
             self.watch.elapsed()
             return self.watch.output.stat().st_ino == self.watch.identity
         except subprocess.TimeoutExpired:
@@ -433,7 +457,18 @@ class Run:
                                         cwd=ROOT, env=env, start_new_session=True)
         if self.stopping:  # a stop request raced the start
             self.signal()
-        return self.process
+
+    def wait_for_process(self):
+        process = self.process
+        code = process.wait()
+        if self.stopping:
+            # A child spawned as the leader handled SIGTERM can miss the group
+            # signal. Only our own start_new_session processes get this cleanup.
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        return code
 
     def work(self):
         """Run every step of a launched review; always ends by closing the record."""
@@ -441,7 +476,8 @@ class Run:
         if plan.get("cloud"):
             try:
                 with self.watch.log.open("ab") as log:
-                    code = self.spawn(plan["cloud"], subprocess.DEVNULL, log).wait()
+                    self.spawn(plan["cloud"], subprocess.DEVNULL, log)
+                    code = self.wait_for_process()
                 written = output.stat().st_size > 0
             except (OSError, ValueError, subprocess.SubprocessError):
                 written = False
@@ -450,7 +486,8 @@ class Run:
             command = list(plan["command"])
             if plan["scan"] and not self.stopping:
                 with self.watch.log.open("ab") as log:
-                    self.spawn(plan["scan"], subprocess.DEVNULL, log, plan["scan_env"]).wait()
+                    self.spawn(plan["scan"], subprocess.DEVNULL, log, plan["scan_env"])
+                    self.wait_for_process()
                 try:
                     found = json.loads((plan["scans"] / "scan.json").read_text())
                     command += found["args"]
@@ -464,7 +501,7 @@ class Run:
                 self.record.update(pid=self.process.pid, command=["cyberplexity", *command[1:]])
                 write_record(self.path, self.record)
                 self.watch = Watch(self.process.pid, plan["reports"], output)
-                code = self.process.wait()
+                code = self.wait_for_process()
             written = output.stat().st_size > 0
             snapshot = self.watch.snapshot()
             if not written and snapshot and snapshot != output:
@@ -484,50 +521,57 @@ class Run:
     def follow(self):
         """Wait for a review that an earlier viewer process started."""
         while True:
-            while self.alive():
-                if isinstance(self.watch, Launching):
-                    self.adopt()
-                time.sleep(1)
-            if not isinstance(self.watch, Launching):
-                break
-            self.adopt()
-            if isinstance(self.watch, Launching):
-                break
-        try:
-            with self.path.open("rb") as stream:
-                if json.loads(stream.read(65536)).get("status") != "running":
-                    self.ended = True  # the launcher already closed its own record
+            self.sync_record()
+            if self.ended:
+                return
+            if not self.alive() and (isinstance(self.watch, Launching) or not launcher_alive(self.record.get("launcher"))):
+                # The owner may have published its final status just before exiting.
+                self.sync_record()
+                if self.ended:
                     return
-        except (OSError, ValueError, AttributeError):
-            pass
+                if not self.alive():
+                    break
+            time.sleep(1)
         try:
             written = self.watch.output.stat().st_size > 0
         except OSError:
             written = False
         self.close(None, written)
 
-    def adopt(self):
-        """Switch to the binary's own Watch once the launcher records its PID."""
+    def sync_record(self):
+        """Follow the owner's status, even if the binary started and exited between polls."""
         try:
-            with self.path.open("rb") as stream:
-                record = json.loads(stream.read(65536))
-            if isinstance(record.get("pid"), int) and record["pid"] > 0:
+            record = read_record(self.path)
+            if not record or record.get("started") != self.record.get("started"):
+                return
+            if record.get("status") in ("stopped", "failed", "finished"):
+                self.record = record
+                self.mark_ended()
+            elif isinstance(self.watch, Launching) and record["pid"] > 0:
                 watch = Watch(record["pid"], self.watch.root)
                 if watch.key == self.watch.key:
                     self.record, self.watch = record, watch
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             pass
 
+    def mark_ended(self):
+        if isinstance(self.watch, Pending):
+            ended = self.record.get("ended")
+            self.watch.finished = ended if isinstance(ended, int) else time.time()
+        self.ended = True
+
     def close(self, code, written):
         self.record.update(exit=code, ended=int(time.time()),
                            status="stopped" if self.stopping else "finished" if written or code == 0 else "failed")
-        self.ended = True
+        self.mark_ended()
         try:
             write_record(self.path, self.record)
         except OSError:
             pass
 
     def signal(self):
+        if self.process and self.process.returncode is not None:
+            return
         pid = self.process.pid if self.process else self.watch.pid
         try:
             if os.getpgid(pid) == pid:
@@ -540,6 +584,8 @@ class Run:
     def stop(self):
         if not self.alive():
             raise ValueError("That run is no longer active.")
+        if isinstance(self.watch, Launching):
+            raise ValueError("Stop this run from the process that launched it.")
         self.stopping = True
         if self.process or not self.plan:
             self.signal()
@@ -592,6 +638,9 @@ def launch(data, reports, projects, report_file, extra=()):
     for flag in ("scan", "codeql_enabled", "codeql_eligible"):
         if flag in data and not isinstance(data[flag], bool):
             raise ValueError(f"{flag} must be a boolean.")
+    threads = data.get("codeql_threads")
+    if threads is not None:
+        threads = run_static_threads(threads)
     codeql_disabled = data.get("codeql_enabled") is False or os.environ.get("CYBERPLEXITY_CODEQL_DISABLED") == "1"
     confirmed = not codeql_disabled and data.get("codeql_eligible") is True
     project = next((item for item in projects if item["name"] == data.get("project")), None)
@@ -645,7 +694,7 @@ def launch(data, reports, projects, report_file, extra=()):
             for path in (output, output.with_suffix(".stderr.txt")):
                 path.open("xb").close()
             record = {"project": project["name"], "name": name, "mode": mode, "pid": 0, "where": "cloud",
-                      "started": int(time.time()), "status": "running", "exit": None,
+                      "launcher": os.getpid(), "started": int(time.time()), "status": "running", "exit": None,
                       "command": ["review.py", *command[2:], *argv]}
             write_record(record_path, record)
             run = Run(record, record_path, Pending(output, reports), {"cloud": [*command, *argv]})
@@ -699,8 +748,8 @@ def launch(data, reports, projects, report_file, extra=()):
             env["CYBERPLEXITY_CODEQL_ELIGIBLE"] = "1"
         if codeql_disabled:
             env["CYBERPLEXITY_CODEQL_DISABLED"] = "1"
-        if data.get("codeql_threads") is not None:
-            env["CYBERPLEXITY_CODEQL_THREADS"] = str(run_static_threads(data["codeql_threads"]))
+        if threads is not None:
+            env["CYBERPLEXITY_CODEQL_THREADS"] = threads
         plan = {"command": command, "after": after, "reports": reports, "scans": scans, "scan_env": env,
                 "scan": [sys.executable, str(ROOT / "scripts/view_scan.py"), str(source), str(scans)] if scan else None}
         record = {"project": project["name"], "name": name, "mode": mode, "pid": 0,
@@ -714,17 +763,24 @@ def launch(data, reports, projects, report_file, extra=()):
     return {"report": run.watch.key, "name": name, "project": project["name"]}
 
 
+def read_record(path):
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        return None
+    try:
+        with path.open("rb") as stream:
+            record = json.loads(stream.read(65536))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if (isinstance(record, dict) and record.get("project") == path.parent.name
+            and record.get("name") == path.stem and isinstance(record.get("pid"), int)):
+        return record
+    return None
+
+
 def records(reports):
     for path in reports.glob("*/*.run"):
-        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-            continue
-        try:
-            with path.open("rb") as stream:
-                record = json.loads(stream.read(65536))
-        except (OSError, ValueError, RecursionError):
-            continue
-        if (isinstance(record, dict) and record.get("project") == path.parent.name
-                and record.get("name") == path.stem and isinstance(record.get("pid"), int)):
+        record = read_record(path)
+        if record:
             yield path, record
 
 
@@ -751,22 +807,22 @@ def restore(reports):
             continue
         try:
             if record["pid"] <= 0:
-                # Still in the scanner step: follow the launcher until the binary starts.
-                if not launcher_alive(record.get("launcher")):
-                    raise ValueError("The binary had not started")
-                output = path.parent / f"{record['name']}.json"
-                register(Run(record, path, Launching(output.resolve(), reports, record["launcher"])))
-                continue
+                raise ValueError("The binary had not started")
             watch = Watch(record["pid"], reports)
             if watch.key != key:
                 raise ValueError("Another process owns this PID")
             register(Run(record, path, watch))
         except (OSError, KeyError, ValueError, subprocess.SubprocessError):
-            output = path.parent / f"{record['name']}.json"
+            output = path.parent.resolve() / f"{record['name']}.json"
             try:
+                if launcher_alive(record.get("launcher")):
+                    register(Run(record, path, Launching(output, reports, record["launcher"])))
+                    continue
+                if read_record(path) != record:
+                    continue
                 written = output.is_file() and output.stat().st_size > 0
                 write_record(path, dict(record, status="finished" if written else "failed"))
-            except OSError:
+            except (OSError, ValueError, subprocess.SubprocessError):
                 pass
 
 
@@ -791,7 +847,7 @@ def progress(watch):
     """Watch progress plus what only the launcher knows."""
     result = watch.progress()
     run = RUNS.get(watch.key)
-    result.update(log=log_tail(watch.log), stoppable=bool(run and run.alive()),
+    result.update(log=log_tail(watch.log), stoppable=bool(run and not isinstance(watch, Launching) and run.alive()),
                   run_status=run.record["status"] if run else None,
                   command=run.record["command"] if run else None)
     return result
