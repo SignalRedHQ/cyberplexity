@@ -929,8 +929,11 @@ fn run() -> Result<u8, String> {
     }
     let agent_threat_work = cli.threat_analysis && api.active();
     let mut threat_model = if cli.threat_analysis {
-        threat::execute(&root, None)?
+        threat::execute(&root, None, "baseline")?
     } else {
+        if mode == "full" {
+            eprintln!("[scanners] Semgrep baseline: skipped — threat analysis off");
+        }
         Value::Null
     };
     if let Some(path) = cli.threat_query_plan.as_deref() {
@@ -939,7 +942,7 @@ fn run() -> Result<u8, String> {
         }
         let query_plan: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
             .map_err(|e| format!("Threat query plan: {e}"))?;
-        threat_model = threat::execute(&root, Some(&query_plan))?;
+        threat_model = threat::execute(&root, Some(&query_plan), "saved plan")?;
         threat_model["query_plan"] = query_plan;
     }
     api_specs::compare(&mut api_specs, &threat_model);
@@ -1052,7 +1055,7 @@ fn run() -> Result<u8, String> {
             let mut queries = threat::normalize_agent_plan(&raw_queries);
             let mut query_execution = "bundled_only";
             if queries["queries"].as_array().is_some_and(|a| !a.is_empty()) {
-                match threat::execute(&root, Some(&queries)) {
+                match threat::execute(&root, Some(&queries), "agent pass 1") {
                     Ok(result) => {
                         threat_model = result;
                         query_execution = "first_pass_executed";
@@ -1074,7 +1077,7 @@ fn run() -> Result<u8, String> {
                             if combined["queries"].as_array().map_or(0, Vec::len)
                                 > queries["queries"].as_array().map_or(0, Vec::len)
                             {
-                                match threat::execute(&root, Some(&combined)) {
+                                match threat::execute(&root, Some(&combined), "agent pass 2") {
                                     Ok(result) => {
                                         threat_model = result;
                                         query_execution = "both_passes_executed";
@@ -1397,7 +1400,10 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("{e}");
+            // Scanner output may include source text. The scanner already logged the exit status.
+            if !e.starts_with("Semgrep failed (exit ") {
+                eprintln!("{e}");
+            }
             ExitCode::from(2)
         }
     }

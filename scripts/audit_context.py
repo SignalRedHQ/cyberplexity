@@ -31,18 +31,22 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from urllib import error, parse, request
 
 import supply_chain_review
+
+_semgrep_runs = itertools.count(1)
 
 try:  # optional: the pure Python path is fast enough for a few thousand chunks
     import numpy
@@ -1221,6 +1225,8 @@ class Toolkit:
     # ---- semgrep ---------------------------------------------------------
     def semgrep(self, queries, prefix="", stage="plan"):
         """Run pattern queries locally. Each is {language, pattern, purpose}."""
+        phase = "agent" if stage == "agent" else "wave"
+        label = f"[scanners] Semgrep {phase} #{next(_semgrep_runs)}"
         binary = shutil.which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep")
         rules = []
         for index, query in enumerate(queries[:10]):
@@ -1230,6 +1236,8 @@ class Toolkit:
                     "message": str(query.get("purpose") or pattern)[:160], "pattern": pattern})
         target = (self.root / prefix).resolve() if prefix else self.root.resolve()
         if not binary or not rules or not target.is_relative_to(self.root.resolve()) or not target.exists():
+            reason = "tool unavailable" if not binary else "no valid rules" if not rules else "invalid scope"
+            print(f"{label}: skipped — {reason}", file=sys.stderr, flush=True)
             return {"error": "semgrep unavailable, no valid pattern, or invalid prefix"}
         started = time.monotonic()
         by_id = {rule["id"]: rule for rule in rules}
@@ -1237,12 +1245,15 @@ class Toolkit:
             config = Path(scratch) / "rules.json"
             config.write_text(json.dumps({"rules": rules}))
             try:
+                print(f"{label}: started · rules={len(rules)}", file=sys.stderr, flush=True)
                 done = subprocess.run([binary, "scan", "--config", str(config), "--json", "--metrics", "off",
                     "--disable-version-check", "--timeout", "10", "--jobs", "2", "--exclude", "node_modules",
                     "--exclude", "vendor", "--exclude", "target", "--exclude", "dist", str(target)],
                     capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
                 data = json.loads(done.stdout or "{}")
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                print(f"{label}: failed ({type(exc).__name__}) · {round((time.monotonic()-started)*1000)} ms",
+                      file=sys.stderr, flush=True)
                 return {"error": f"semgrep failed: {type(exc).__name__}"}
         matches = []
         for row in data.get("results") or []:
@@ -1256,9 +1267,16 @@ class Toolkit:
             number = re.search(r"q(\d+)$", str(row.get("check_id") or ""))
             matches.append({"path": relative, "line": (row.get("start") or {}).get("line"),
                 "purpose": by_id.get(number.group(0) if number else "", rules[0])["message"], "snippet": str((row.get("extra") or {}).get("lines") or "")[:200]})
+        elapsed = int((time.monotonic() - started) * 1000)
+        code = getattr(done, "returncode", 0)
+        errors = len(data.get("errors") or [])
+        status = ("failed" if code else "invalid output" if not isinstance(data.get("results"), list)
+                  else "partial" if errors else "completed")
+        print(f"{label}: {status} · exit={code} · matches={len(matches)} · errors={errors} · {elapsed} ms",
+              file=sys.stderr, flush=True)
         with self.lock:
-            self.events.append({"stage": "semgrep:" + stage, "endpoint": "local", "model": None, "status": 0,
-                "elapsed_ms": int((time.monotonic() - started) * 1000),
+            self.events.append({"stage": "semgrep:" + stage, "endpoint": "local", "model": None, "status": code,
+                "elapsed_ms": elapsed,
                 "usage": {"cost": {"total_cost": 0.0, "basis": "local_tool"}}, "matches": len(matches)})
         rejected = [str(e.get("message") or "")[:160] for e in data.get("errors") or []][:3]
         return {"matches": matches, "rules_run": len(rules), **({"errors": rejected} if rejected else {})}

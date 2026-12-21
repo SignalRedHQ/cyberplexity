@@ -13,6 +13,7 @@ from pathlib import Path
 import platform
 import shutil
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/cyberplexity-remote-test"))
@@ -31,6 +32,57 @@ SKIP_FOLDERS = {".git", "node_modules", "target", "lib", "out", "artifacts", "ca
 
 def say(text):
     print("[scanners] " + text, file=sys.stderr, flush=True)
+
+
+def log_receipts(rows):
+    """Show status and counts immediately. Scanner diagnostics can contain private data."""
+    labels = {"codeql": "CodeQL", "snyk": "Snyk", CONTRACT_RULES: "Semgrep smart contracts"}
+    skipped = {
+        "license_eligibility_unverified": "license eligibility could not be verified",
+        "missing_tool": "tool unavailable",
+        "missing_credentials": "credentials unavailable",
+        "missing_prerequisites": "prerequisites unavailable",
+        "no_supported_language": "no supported language detected",
+        "disabled_by_user": "disabled for this run",
+        "skipped_budget": "scope limit reached",
+        "skipped_offset": "outside selected range",
+        "unscanned_sources": "outside selected scopes",
+    }
+    for index, row in enumerate(rows, 1):
+        tool, state = row["tool"], row.get("state", "unknown")
+        name = labels.get(tool, tool)
+        if row.get("lockfile"):
+            name += " " + Path(row["lockfile"]).name
+        elif row.get("language"):
+            name += " " + row["language"]
+        if len(rows) > 1:
+            name += f" [{index}/{len(rows)}]"
+        if state in skipped:
+            reason = skipped[state]
+            if tool == "snyk" and state == "missing_prerequisites":
+                reason = "CLI and credentials unavailable"
+            say(f"{name}: skipped — {reason} ({state})")
+            continue
+        details = []
+        for phase in ("create", "analyze", "interpret"):
+            step = row.get(phase)
+            if isinstance(step, dict):
+                duration = step.get("elapsed_ms")
+                suffix = f" ({duration} ms)" if isinstance(duration, int) else ""
+                details.append(f"{phase}={step.get('state', 'unknown')}{suffix}")
+        for field, label in (("exit_code", "exit"), ("elapsed_ms", "ms"), ("dependencies_checked", "dependencies"),
+                             ("reported_entries_count", "entries"), ("warnings_reported", "warnings"),
+                             ("source_files_assigned", "files"), ("results_count", "results"),
+                             ("notifications_count", "notifications"), ("info_results_dropped", "info filtered")):
+            if type(row.get(field)) is int:
+                details.append(f"{label}={row[field]}")
+        if row.get("json_valid") is True:
+            details.append("valid report")
+        elif row.get("json_valid") is False or state in ("completed", "nonzero_exit", "partial_results"):
+            details.append("no usable report")
+        if state == "completed" and row.get("json_valid") is not True:
+            state = "invalid_output"
+        say(f"{name}: {state}" + (" · " + " · ".join(details) if details else ""))
 
 
 def cargo_audit(target, out):
@@ -112,6 +164,7 @@ def contract_semgrep(target, out):
         if not (rules / name).is_dir():
             continue
         destination = out / f"semgrep-contracts-{name.split('/')[0]}.json"
+        say(f"Semgrep smart contracts {name.split('/')[0]}: started · files={files}")
         receipt = run_static.run([semgrep, "scan", "--config", str(rules / name), "--json", "--quiet", "--metrics", "off",
                                   "--timeout", "20", "--output", str(destination), str(target)], target, 900)
         receipt.update(tool=CONTRACT_RULES, language=name.split("/")[0], scope=f"{RULES_URL} {name} at {commit or 'unknown commit'}",
@@ -141,31 +194,44 @@ def contract_semgrep(target, out):
 
 def main(target, out):
     out.mkdir(parents=True, exist_ok=True)
-    say("npm and pnpm audits")
+    started = time.monotonic()
+    say("npm and pnpm audits: checking lockfiles")
     sca = run_static.audit_reports(target, out)
-    say("cargo audit")
-    sca.extend(cargo_audit(target, out))
+    for tool, lock in (("npm audit", "package-lock.json"), ("pnpm audit", "pnpm-lock.yaml")):
+        rows = [row for row in sca if row["tool"] == tool]
+        if rows:
+            log_receipts(rows)
+        else:
+            say(f"{tool}: skipped — no {lock} found")
+    say("cargo audit: checking lockfiles")
+    cargo = cargo_audit(target, out)
+    if cargo:
+        log_receipts(cargo)
+    else:
+        say("cargo audit: skipped — no Cargo.lock found")
+    sca.extend(cargo)
+    say("Semgrep smart contracts: checking applicability")
     contracts = contract_semgrep(target, out)
     if contracts:
-        say("Semgrep smart-contract rules")
+        log_receipts(contracts)
         sca.extend(contracts)
-    say("CodeQL")
+    else:
+        say("Semgrep smart contracts: skipped — no applicable rules or sources")
+    say("CodeQL: checking applicability")
     linux = platform.system() == "Linux" and platform.machine() in ("x86_64", "AMD64")
     codeql = run_static.codeql_reports(target, out, auto_install=linux)
-    say("Snyk")
+    log_receipts(codeql)
+    say("Snyk: checking prerequisites")
     snyk = run_static.snyk_reports(target, out)
+    log_receipts(snyk)
     args = []
     for row in [*sca, *codeql, *snyk]:
         usable = row.get("json_valid") and (row["tool"] != "codeql" or row.get("state") in ("completed", "partial_results"))
-        say(f"{row['tool']} {row.get('lockfile') or row.get('language') or ''}: {row.get('state')}"
-            + (f" ({row['reason']})" if row.get("reason") else ""))
         if usable:
             args.append(f"{FLAGS[row['tool']]}={row['output_file']}")
-        elif row.get("lockfile") and row.get("state") not in ("skipped_budget", "missing_tool"):
-            say(f"WARNING {row['tool']} {row['lockfile']} has no usable report and is left out of"
-                " the assessment; pass a report with --" + FLAGS[row["tool"]].lstrip("-") + "=PATH")
     result = {"args": args, "scanner_execution": run_static.scanner_execution(sca, codeql, snyk)}
     (out / "scan.json").write_text(json.dumps(result))
+    say(f"Pre-scan finished in {time.monotonic()-started:.1f}s · reports queued for import={len(args)}")
 
 
 if __name__ == "__main__":

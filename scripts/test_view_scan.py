@@ -27,6 +27,49 @@ json.dump({"results": [
 """
 
 
+class LogTests(unittest.TestCase):
+    def test_every_stage_reports_before_the_next_and_explains_skips(self):
+        log = io.StringIO()
+        def codeql(*args, **kwargs):
+            self.assertIn("cargo audit: skipped", log.getvalue())
+            return [{"tool": "codeql", "language": "go", "state": "license_eligibility_unverified",
+                     "reason": "private diagnostics"}]
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr", log), \
+                patch.object(view_scan.run_static, "audit_reports", return_value=[]), \
+                patch.object(view_scan, "cargo_audit", return_value=[]), \
+                patch.object(view_scan, "contract_semgrep", return_value=[]), \
+                patch.object(view_scan.run_static, "codeql_reports", side_effect=codeql), \
+                patch.object(view_scan.run_static, "snyk_reports", return_value=[
+                    {"tool": "snyk", "state": "missing_prerequisites", "reason": "private token"}]):
+            view_scan.main(Path(tmp), Path(tmp))
+            self.assertEqual(json.loads((Path(tmp) / "scan.json").read_text())["args"], [])
+        output = log.getvalue()
+        self.assertIn("npm audit: skipped — no package-lock.json", output)
+        self.assertIn("pnpm audit: skipped — no pnpm-lock.yaml", output)
+        self.assertIn("Semgrep smart contracts: skipped", output)
+        self.assertIn("CodeQL go: skipped — license eligibility could not be verified", output)
+        self.assertLess(output.index("CodeQL go: skipped"), output.index("Snyk: checking"))
+        self.assertIn("Snyk: skipped — CLI and credentials unavailable", output)
+        self.assertIn("reports queued for import=0", output)
+        self.assertNotIn("private", output)
+
+    def test_nonzero_valid_report_and_partial_timings(self):
+        log = io.StringIO()
+        with patch("sys.stderr", log):
+            view_scan.log_receipts([{"tool": "cargo audit", "lockfile": "private/Cargo.lock",
+                "state": "nonzero_exit", "exit_code": 1, "json_valid": True, "elapsed_ms": 45,
+                "dependencies_checked": 18, "reported_entries_count": 2, "stderr_tail": "private token"}])
+            view_scan.log_receipts([{"tool": "codeql", "language": "go", "state": "partial_results",
+                "create": {"state": "completed", "elapsed_ms": 200},
+                "analyze": {"state": "timed_out", "elapsed_ms": 800}, "results_count": 3, "json_valid": True}])
+            view_scan.log_receipts([{"tool": "snyk", "state": "completed", "json_valid": False}])
+        output = log.getvalue()
+        self.assertIn("exit=1 · ms=45 · dependencies=18 · entries=2 · valid report", output)
+        self.assertIn("partial_results · create=completed (200 ms) · analyze=timed_out (800 ms)", output)
+        self.assertIn("Snyk: invalid_output · no usable report", output)
+        self.assertNotIn("private", output)
+
+
 class BuildReportingTests(unittest.TestCase):
     def test_build_failure_is_distinct_from_a_scan_and_keeps_private_output_local(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):

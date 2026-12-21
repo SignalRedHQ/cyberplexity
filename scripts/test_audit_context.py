@@ -336,14 +336,31 @@ class ToolkitTest(unittest.TestCase):
                              {"path": "/etc/hosts", "check_id": "q0", "start": {"line": 1}, "extra": {}}]}
         class Done:
             stdout = json.dumps(found)
-        with patch.object(audit_context.shutil, "which", return_value="/usr/bin/semgrep"), \
+            returncode = 0
+        with patch("sys.stderr", io.StringIO()) as log, \
+                patch.object(audit_context.shutil, "which", return_value="/usr/bin/semgrep"), \
                 patch.object(audit_context.subprocess, "run", return_value=Done()) as run:
             result = kit.semgrep([{"language": "python", "pattern": "password = ...", "purpose": "secrets"},
                                   {"language": "cobol", "pattern": "x"}, {"language": "python", "pattern": "x"}])
+        self.assertIn("Semgrep wave #", log.getvalue())
+        self.assertIn("started · rules=1", log.getvalue())
+        self.assertIn("completed · exit=0 · matches=1 · errors=0", log.getvalue())
+        self.assertNotIn("password", log.getvalue())
+        self.assertNotIn(str(self.root), log.getvalue())
         self.assertEqual([(m["path"], m["purpose"]) for m in result["matches"]], [("app/orders/views.py", "secrets")])
         self.assertEqual(result["rules_run"], 1)
         self.assertIsInstance(run.call_args.args[0], list)
         self.assertIn("error", kit.semgrep([{"language": "python", "pattern": "x = 1"}], prefix="../.."))
+
+    def test_semgrep_failure_log_omits_command_output(self):
+        kit = self.toolkit({"semgrep"})
+        with patch("sys.stderr", io.StringIO()) as log, \
+                patch.object(audit_context.shutil, "which", return_value="/usr/bin/semgrep"), \
+                patch.object(audit_context.subprocess, "run", side_effect=OSError("private diagnostic")):
+            kit.semgrep([{"language": "python", "pattern": "private"}], stage="agent")
+        self.assertIn("Semgrep agent #", log.getvalue())
+        self.assertIn("failed (OSError)", log.getvalue())
+        self.assertNotIn("private", log.getvalue())
 
     def test_bookkeeping_edges(self):
         kit = self.toolkit({"embeddings"})

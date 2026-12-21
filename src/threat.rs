@@ -32,7 +32,11 @@ impl Drop for Scratch {
     }
 }
 
-pub fn execute(root: &Path, generated: Option<&Value>) -> Result<Value, String> {
+pub fn execute(
+    root: &Path,
+    generated: Option<&Value>,
+    phase: &'static str,
+) -> Result<Value, String> {
     let scratch = Scratch::new()?;
     let builtin = scratch.0.join("builtin.yml");
     fs::write(&builtin, BUILTIN).map_err(|e| e.to_string())?;
@@ -89,10 +93,18 @@ pub fn execute(root: &Path, generated: Option<&Value>) -> Result<Value, String> 
     ])
     .arg(root);
     let mut skipped_rules = vec![];
+    let started = std::time::Instant::now();
+    let mut attempts = 0;
     let output = loop {
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Semgrep could not start: {e}"))?;
+        attempts += 1;
+        eprintln!("[scanners] Semgrep {phase}: started · attempt={attempts}");
+        let output = cmd.output().map_err(|e| {
+            eprintln!(
+                "[scanners] Semgrep {phase}: could not start ({:?})",
+                e.kind()
+            );
+            format!("Semgrep could not start: {e}")
+        })?;
         if output.status.success() {
             break output;
         }
@@ -115,11 +127,20 @@ pub fn execute(root: &Path, generated: Option<&Value>) -> Result<Value, String> 
             break output;
         }
         skipped_rules.extend(invalid);
+        eprintln!(
+            "[scanners] Semgrep {phase}: retrying · skipped rules={}",
+            skipped_rules.len()
+        );
         if let Some(path) = generated_path.as_ref() {
             fs::write(path, generated_rules.to_string()).map_err(|e| e.to_string())?;
         }
     };
+    let elapsed = started.elapsed().as_millis();
     if !output.status.success() {
+        eprintln!(
+            "[scanners] Semgrep {phase}: failed · {} · {elapsed} ms",
+            output.status
+        );
         let stderr = String::from_utf8_lossy(&output.stderr);
         let diagnostic = stderr
             .chars()
@@ -144,15 +165,35 @@ pub fn execute(root: &Path, generated: Option<&Value>) -> Result<Value, String> 
         ));
     }
     if output.stdout.len() > 64 * 1024 * 1024 {
+        eprintln!("[scanners] Semgrep {phase}: output too large · {elapsed} ms");
         return Err("Semgrep output exceeds 64 MB".into());
     }
-    let mut raw: Value =
-        serde_json::from_slice(&output.stdout).map_err(|e| format!("Semgrep JSON: {e}"))?;
+    let mut raw: Value = serde_json::from_slice(&output.stdout).map_err(|e| {
+        eprintln!("[scanners] Semgrep {phase}: invalid JSON · {elapsed} ms");
+        format!("Semgrep JSON: {e}")
+    })?;
+    eprintln!("{}", semgrep_summary(phase, &raw, elapsed));
     hydrate_matches(&mut raw, root);
     let mut model = project(&raw, root);
     model["skipped_generated_rules"] = json!(skipped_rules);
     resolve_handlers(root, &mut model);
     Ok(model)
+}
+
+fn semgrep_summary(phase: &str, raw: &Value, elapsed: u128) -> String {
+    let errors = raw["errors"].as_array().map_or(0, Vec::len);
+    let files = raw["paths"]["scanned"].as_array().map(Vec::len);
+    let matches = raw["results"].as_array().map(Vec::len);
+    let status = if matches.is_none() {
+        "invalid output"
+    } else if errors > 0 || files == Some(0) {
+        "partial"
+    } else {
+        "completed"
+    };
+    let count = |n: Option<usize>| n.map_or_else(|| "unknown".to_string(), |v| v.to_string());
+    format!("[scanners] Semgrep {phase}: {status} · files={} · matches={} · errors={errors} · {elapsed} ms",
+        count(files), count(matches))
 }
 
 // Recent Semgrep JSON omits metavars and substitutes a placeholder for lines.
@@ -1188,6 +1229,20 @@ fn project(raw: &Value, root: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn semgrep_log_contains_only_counts_and_phase() {
+        let raw = json!({"paths":{"scanned":["private.rs"]},"results":[{"text":"private"}],
+            "errors":[{"message":"private"}]});
+        assert_eq!(
+            semgrep_summary("baseline", &raw, 15),
+            "[scanners] Semgrep baseline: partial · files=1 · matches=1 · errors=1 · 15 ms"
+        );
+        let empty = json!({"paths":{"scanned":["private.rs"]},"results":[]});
+        assert!(
+            semgrep_summary("agent pass 1", &empty, 0).contains("completed · files=1 · matches=0")
+        );
+        assert!(semgrep_summary("agent pass 2", &json!({}), 0).contains("invalid output"));
+    }
     #[test]
     fn recent_semgrep_route_metadata_is_recovered_from_source() {
         let dir = std::env::temp_dir().join(format!("cyberplexity-hydrate-{}", std::process::id()));
