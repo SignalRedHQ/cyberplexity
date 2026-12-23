@@ -69,26 +69,38 @@ function ownerPanel(items){
  });
  return `<details class="panel owner-panel">${disclosure('Questions for owners',rows.length,'run')}<ol>${rows.join('')}</ol></details>`;
 }
+// Only display the estimate recorded for this issue after a completed lookup.
+// An unchecked or incomplete lookup has no displayed probability.
+function priorReport(f){
+ const t=f.triage,score=t?.publicly_known;
+ if(t?.public_checked!==true||!Number.isFinite(score)||score<0||score>1)return null;
+ const rounded=Math.round(score*100);
+ const pct=score>0&&rounded===0?'<1%':score<1&&rounded===100?'>99%':rounded+'%';
+ return {pct,score,likely:rounded>50};
+}
+function priorReportBadge(f){
+ const match=priorReport(f);
+ if(!match)return '';
+ const label=esc(match.pct+' estimated likelihood this issue was already reported or documented');
+ return `<span class="prior-report${match.likely?' likely':''}" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><circle cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="${match.score*100} 100"/></svg>${match.likely?'Likely known':'Prior report'}<b>${esc(match.pct)}</b></span>`;
+}
 function publicExposure(f){
- // The challenge-stage lookup (triage) records whether this candidate already appears on the public
- // web or in the project's own tracker. Surface the score and the sources so a reader can judge novelty.
  const t=f.triage;
- if(!t||!t.public_checked)return '';
+ if(t?.public_checked!==true)return '';
  const sources=Array.isArray(t.public_sources)?t.public_sources:[];
  const tracker=Array.isArray(t.tracker_items)?t.tracker_items:[];
- const known=typeof t.publicly_known==='number'?t.publicly_known:null;
- if(known===null&&!sources.length&&!tracker.length)return '';
- const pct=known===null?'':`${Math.round(known*100)}%`;
- const lead=known===null?'A public and tracker lookup ran for this candidate.':
-  known>=0.5?`<b>${pct} likely already reported.</b> The lookup found matching public material — treat as probably known and verify before reporting.`:
-  `<b>${pct} likely already reported.</b> No strong public match — a better novelty signal, still worth confirming.`;
+ const match=priorReport(f);
+ if(!match&&!sources.length&&!tracker.length)return '';
+ const lead=match?
+  `The percentage estimates whether public sources or the project tracker already describe this issue. ${match.likely?'Check the references before treating it as a duplicate.':'A low estimate does not establish that the issue is new.'}`:
+  'A public and tracker lookup ran without a recorded estimate.';
  const list=rows=>rows.length?`<ul>${rows.join('')}</ul>`:'';
  const web=list(sources.map(s=>`<li>${referenceLink(s.url,s.title||s.url||'source')}</li>`));
  const trk=list(tracker.map(i=>{
   const label=`${i.kind||'item'} #${i.number}: ${i.title||''}`+(i.state?` (${i.state})`:'');
   return `<li>${referenceLink(i.url,label)}</li>`;
  }));
- return readerField('Public exposure',`<p>${lead}</p>`
+ return readerField('Prior reports',`<p>${lead}</p>`
   +(web?`<p class="sub">Web sources</p>${web}`:'')
   +(trk?`<p class="sub">Project tracker</p>${trk}`:''));
 }
@@ -98,8 +110,9 @@ function reportItem(kind,f,state,fields,extra=''){
  const meta=[f._display_id||f.id,f._run_label&&!f._display_id?.includes(f._run_label)?f._run_label:'',f._revision,f.environment||f.scope].filter(Boolean).join(' · ');
  const detail=[['Holds if',conditionText(f)],['Questions for owners',ownerQuestions(f).join('\n')],['Risk qualification',severity.note],...fields].filter(([,value])=>value).map(([label,value])=>readerField(label,markdown(value))).join('')+publicExposure(f);
  const tag=`<span class="risk-sev ${esc(severity.level)}">${esc(severity.level)}</span>`;
+ const badge=priorReportBadge(f);
  const status=`<span class="item-status" data-state="${esc(state)}">${esc(String(state||'Unverified').replaceAll('_',' '))}</span>`;
- return `<div class="report-item" data-group="${esc(kind)}">${riskMarker(kind,f)}<button class="inspect" aria-haspopup="dialog">${tag}<span class="item-title" data-title="${esc(title)}">${mdTitle(title)}</span>${status}<span aria-hidden="true">›</span></button><template><div class="reader-meta">${tag}${status}${esc(meta)}</div>${detail}${reviewHistory(f)}${extra}</template></div>`;
+ return `<div class="report-item" data-group="${esc(kind)}">${riskMarker(kind,f)}<button class="inspect" aria-haspopup="dialog">${tag}<span class="issue-heading"><span class="item-title" data-title="${esc(title)}">${mdTitle(title)}</span>${badge}</span>${status}<span aria-hidden="true">›</span></button><template><div class="reader-meta">${tag}${status}${badge}${esc(meta)}</div>${detail}${reviewHistory(f)}${extra}</template></div>`;
 }
 function runtimeItems(review,related=false){
  const v=review.breachloom_validation;
