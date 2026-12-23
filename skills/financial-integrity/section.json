@@ -1,10 +1,34 @@
 {
   "id": "financial-integrity",
-  "title": "Financial integrity",
-  "description": "Financial records, documented accounting policies and reconciliation evidence",
+  "title": "Financial integrity and value conservation",
+  "description": "Code that moves money, credits or points: value conservation, rounding direction, fees and repeatable net-gain paths",
   "kind": "agent_source_signals",
   "signal_terms": [
     "payout",
-    "settlement"
+    "payoutmultiplier",
+    "settlement",
+    "settle(",
+    "refund",
+    "rebate",
+    "chargeback",
+    "creditbalance",
+    "debitbalance",
+    "recordmovement",
+    "ledgerentry",
+    "roundhalfup",
+    "halfawayfromzero",
+    "roundfloor",
+    "divround",
+    "math.round",
+    "exchangerate",
+    "conversionrate",
+    "feeamount",
+    "fee_amount",
+    "minoramount",
+    "tofixed(",
+    "grossamount",
+    "netamount",
+    "walletbalance",
+    "multiplier"
   ]
 }
