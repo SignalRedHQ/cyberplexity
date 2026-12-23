@@ -379,10 +379,10 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("platform/backend/src/routes")).unwrap();
-        fs::create_dir_all(dir.join("ai-labs/tasks/expected")).unwrap();
-        let runtime = dir.join("platform/backend/src/routes/auth.ts");
-        let benchmark = dir.join("ai-labs/tasks/expected/check.ts");
+        fs::create_dir_all(dir.join("demo/src/routes")).unwrap();
+        fs::create_dir_all(dir.join("samples/benchmarks/expected")).unwrap();
+        let runtime = dir.join("demo/src/routes/auth.ts");
+        let benchmark = dir.join("samples/benchmarks/expected/check.ts");
         fs::write(&runtime, "token\ntoken\ntoken\ntoken\n").unwrap();
         fs::write(&benchmark, "token\n").unwrap();
         let sources = vec![
@@ -397,40 +397,37 @@ mod tests {
         ];
         let mut inspector = Inspector::new(&dir, &sources, &json!({"files":[]})).unwrap();
         let listed = inspector.call("list_project_files", &json!({"prefix":""}));
-        assert_eq!(
-            listed["files"][0]["path"],
-            "platform/backend/src/routes/auth.ts"
-        );
+        assert_eq!(listed["files"][0]["path"], "demo/src/routes/auth.ts");
         assert!(listed["files"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["path"] == "ai-labs/tasks/expected/check.ts"));
+            .any(|r| r["path"] == "samples/benchmarks/expected/check.ts"));
         let found = inspector.call(
             "search_project_code",
             &json!({"query":"token","case_sensitive":true}),
         );
         let matches = found["matches"].as_array().unwrap();
-        assert_eq!(matches[0]["path"], "platform/backend/src/routes/auth.ts");
+        assert_eq!(matches[0]["path"], "demo/src/routes/auth.ts");
         assert_eq!(
             matches
                 .iter()
-                .filter(|r| r["path"] == "platform/backend/src/routes/auth.ts")
+                .filter(|r| r["path"] == "demo/src/routes/auth.ts")
                 .count(),
             3
         );
         assert!(matches
             .iter()
-            .any(|r| r["path"] == "ai-labs/tasks/expected/check.ts"));
+            .any(|r| r["path"] == "samples/benchmarks/expected/check.ts"));
         let scoped = inspector.call(
             "search_project_code",
             &json!({"query":"token","case_sensitive":true,
-            "prefix":"ai-labs/"}),
+            "prefix":"samples/"}),
         );
         assert_eq!(scoped["matches"].as_array().unwrap().len(), 1);
         assert_eq!(
             scoped["matches"][0]["path"],
-            "ai-labs/tasks/expected/check.ts"
+            "samples/benchmarks/expected/check.ts"
         );
         fs::remove_dir_all(dir).unwrap();
     }

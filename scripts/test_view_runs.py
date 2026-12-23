@@ -127,14 +127,14 @@ class RunTest(unittest.TestCase):
 
     def test_launch_records_a_finished_run(self):
         self.fake('echo "$@" >&2\necho \'{"schema_version": 8}\'\n')
-        result = self.launch(mode="agent", name="first", instructions="Check payouts.",
+        result = self.launch(mode="agent", name="first", instructions="Review changes.",
                              options={"search-batches": 2})
         self.assertEqual(result["report"], "example/first.json")
         run = view_runs.RUNS["example/first.json"]
         self.assertTrue(wait_for(lambda: run.record["status"] != "running"))
         self.assertEqual(run.record["status"], "finished")
         folder = self.reports / "example"
-        self.assertEqual((folder / "first.brief.txt").read_text(), "Check payouts.")
+        self.assertEqual((folder / "first.brief.txt").read_text(), "Review changes.")
         self.assertEqual(json.loads((folder / "first.json").read_text()), {"schema_version": 8})
         self.assertEqual((folder / "first.stderr.txt").read_text().split(),
                          [str(self.source), "--agent", f"--audit-brief={folder / 'first.brief.txt'}",

@@ -9,10 +9,10 @@ class ReportQueryTests(unittest.TestCase):
     def test_chat_leads_with_latest_enumerated_agent_coverage(self):
         data = self.sample()
         data["security_review"]["audit_addenda"] = [{"execution_environment": "perplexity_agent_sandbox",
-            "source_files": 8720, "coverage": {"areas_discovered": 316, "areas_touched": 18,
-                "source_paths_mentioned_in_sandbox": 37,
-                "repository_paths_mentioned_in_sandbox": 99,
-                "source_read_or_search_commands_executed": 184},
+            "source_files": 40, "coverage": {"areas_discovered": 10, "areas_touched": 3,
+                "source_paths_mentioned_in_sandbox": 6,
+                "repository_paths_mentioned_in_sandbox": 12,
+                "source_read_or_search_commands_executed": 20},
             "areas": [{"prefix": "src/new", "gaps": ["Check owner boundary"],
                 "source_paths_mentioned_in_sandbox": ["src/new/route.py"],
                 "source_read_or_search_commands": 1}],
@@ -22,14 +22,14 @@ class ReportQueryTests(unittest.TestCase):
             "api_events": [{"stage": "audit", "usage": {"cost": {"total_cost": 0.12}}},
                 {"stage": "search"}]}]
         view = report_query.summary(data, "cyberplexity-report", "hash", 5)
-        self.assertEqual(view["coverage"]["latest_source_audit"]["areas_discovered"], 316)
+        self.assertEqual(view["coverage"]["latest_source_audit"]["areas_discovered"], 10)
         self.assertEqual(view["coverage"]["latest_source_audit"]["reported_api_cost_usd"], 0.12)
         self.assertEqual(view["coverage"]["latest_source_audit"]["api_cost_unreported_events"], 1)
         chat = report_query.markdown(view)
         self.assertLess(chat.index("Latest Agent source run"), chat.index("Earlier source run"))
-        self.assertIn("1/316 areas sampled; 1 area path; 99 repository paths observed in Sandbox commands; inventory: 8720 source files", chat)
-        self.assertIn("184 source commands", chat)
-        self.assertIn("Continue source-audit waves across 315 untouched areas", chat)
+        self.assertIn("1/10 areas sampled; 1 area path; 12 repository paths observed in Sandbox commands; inventory: 40 source files", chat)
+        self.assertIn("20 source commands", chat)
+        self.assertIn("Continue source-audit waves across 9 untouched areas", chat)
         self.assertIn("Ranked next: src/auth, src/routes", chat)
 
     def test_later_static_execution_is_separate_from_imported_scanner_signals(self):
@@ -182,12 +182,12 @@ class ReportQueryTests(unittest.TestCase):
     def test_prioritized_handoff_hypotheses_are_queryable(self):
         data = {"security_review": {"hypothesis_registry": [
             {"id": "H-2", "priority": 2, "claim": "Check market ownership", "next_check": "Compare users"},
-            {"id": "H-1", "priority": 1, "claim": "Check wallet claim", "next_check": "Compare balances"},
+            {"id": "H-1", "priority": 1, "claim": "Check example claim", "next_check": "Compare records"},
             {"id": "H-3", "priority": 1, "status": "source_supported_runtime_unverified",
                 "claim": "Already a source candidate"}]}}
         view = report_query.summary(data, "cyberplexity-report", "hash", 5)
         self.assertEqual(view["open_ideas"][0]["id"], "H-1")
-        self.assertEqual(view["open_ideas"][0]["next_check"], "Compare balances")
+        self.assertEqual(view["open_ideas"][0]["next_check"], "Compare records")
         self.assertEqual(view["counts"]["unresolved_hypotheses"], 2)
 
     def test_external_scanner_triage_is_visible_without_promoting_alerts(self):

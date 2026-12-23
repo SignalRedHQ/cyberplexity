@@ -64,12 +64,12 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in state["rejected_candidates"]], ["P-1"])
 
     def test_objective_chooses_business_lens_before_generic_rotation(self):
-        order = audit_campaign.lens_order("Find positive EV, payout rounding and wallet balance errors")
+        order = audit_campaign.lens_order("Review billing and precision")
         self.assertEqual(audit_campaign.LENS_KEYS[order[0]], "business")
         self.assertEqual(sorted(order), list(range(len(audit_campaign.LENSES))))
 
     def test_explicit_lens_overrides_brief(self):
-        order = audit_campaign.lens_order("Payout integrity", "auth")
+        order = audit_campaign.lens_order("Billing policies", "auth")
         self.assertEqual(audit_campaign.LENS_KEYS[order[0]], "auth")
 
     def test_interrupted_wave_restarts_same_number_once(self):
@@ -111,14 +111,14 @@ class CampaignTests(unittest.TestCase):
 
     def test_lens_and_objective_rank_relevant_unseen_areas(self):
         areas = [{"prefix": f"src/{name}", "priority_score": 10-index}
-            for index, name in enumerate(("util", "auth", "rewards", "payout"))]
+            for index, name in enumerate(("util", "auth", "quotas", "billing"))]
         chosen = audit_campaign.schedule(areas, [], 2, 1,
-            "Audit payout payouts and rewards", audit_campaign.LENS_KEYS.index("business"))
-        self.assertEqual([row["prefix"] for row in chosen], ["src/rewards", "src/payout"])
+            "Audit billing and quotas", audit_campaign.LENS_KEYS.index("business"))
+        self.assertEqual([row["prefix"] for row in chosen], ["src/quotas", "src/billing"])
 
     def test_focus_prefix_prioritizes_area_on_resumed_wave(self):
         areas = [{"prefix": f"src/{name}", "priority_score": 100-index}
-            for index, name in enumerate(("auth", "wallet", "gateway"))]
+            for index, name in enumerate(("auth", "payment", "gateway"))]
         history = [{"prefix": "src/auth", "gaps": ["unread branch"]}]
         chosen = audit_campaign.schedule(areas, history, 1, 2,
             "Review authorization", audit_campaign.LENS_KEYS.index("auth"), ["src/gateway"])
@@ -134,21 +134,21 @@ class CampaignTests(unittest.TestCase):
 
     def test_multiple_focus_prefixes_exclude_unrelated_areas(self):
         areas = [{"prefix": f"src/{name}", "priority_score": 10-index}
-            for index, name in enumerate(("unrelated", "wallet", "auth"))]
-        history = [{"prefix": "src/wallet", "gaps": ["unread movement"]}]
+            for index, name in enumerate(("unrelated", "payment", "auth"))]
+        history = [{"prefix": "src/payment", "gaps": ["missing evidence"]}]
         selected = audit_campaign.schedule(areas, history, 3, 7,
-            focus_prefix=["src/wallet", "src/auth"])
-        self.assertEqual({row["prefix"] for row in selected}, {"src/wallet", "src/auth"})
+            focus_prefix=["src/payment", "src/auth"])
+        self.assertEqual({row["prefix"] for row in selected}, {"src/payment", "src/auth"})
 
     def test_second_wave_uses_relevant_revisits_before_unrelated_areas(self):
         areas = [{"prefix": f"src/{name}", "priority_score": 10-index}
-            for index, name in enumerate(("payout", "wallet", "rewards", "util", "auth"))]
-        history = [{"prefix": "src/payout", "gaps": ["path"]},
-            {"prefix": "src/wallet", "gaps": ["path"]}]
+            for index, name in enumerate(("billing", "payment", "quotas", "util", "auth"))]
+        history = [{"prefix": "src/billing", "gaps": ["path"]},
+            {"prefix": "src/payment", "gaps": ["path"]}]
         selected = audit_campaign.schedule(areas, history, 3, 2,
-            "Review payout payout and rewards", audit_campaign.LENS_KEYS.index("business"))
+            "Review billing and quotas", audit_campaign.LENS_KEYS.index("business"))
         self.assertEqual([row["prefix"] for row in selected],
-            ["src/rewards", "src/payout", "src/wallet"])
+            ["src/quotas", "src/billing", "src/payment"])
 
     def test_render_report_keeps_source_candidates_distinct_from_runtime(self):
         base = {"schema_version": 8, "security_review": {"findings": [], "coverage": {"runtime": {"state": "not_performed"}},

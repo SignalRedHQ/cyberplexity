@@ -10,16 +10,16 @@ class ScopePathRepairTests(unittest.TestCase):
                 "flow_steps": [{"file": "services/b.ts", "line": 3}]},
                 {"tool": "semgrep", "file": "routes/a.ts"}]},
             "security_review": {"scanner_execution": {"scanner_scopes": [{
-                "tool": "codeql", "scope": "platform/backend/src", "state": "completed"}]},
+                "tool": "codeql", "scope": "demo/module/src", "state": "completed"}]},
                 "findings": [{"location": {"file": "routes/a.ts"}, "evidence": [{
                     "tool": "codeql", "location": {"file": "routes/a.ts"},
                     "flow_steps": [{"file": "services/b.ts"}]}]}]}}
-        paths = {"platform/backend/src/routes/a.ts", "platform/backend/src/services/b.ts"}
+        paths = {"demo/module/src/routes/a.ts", "demo/module/src/services/b.ts"}
         count = repairer.repair(report, paths, "owner/repo", "a" * 40,
             "tree-hash", "source-hash")
         self.assertEqual(count, 5)
         self.assertEqual(report["security_scanners"]["findings"][0]["file"],
-            "platform/backend/src/routes/a.ts")
+            "demo/module/src/routes/a.ts")
         self.assertEqual(report["security_scanners"]["findings"][1]["file"],
             "routes/a.ts")
         self.assertEqual(report["security_review"]["scanner_execution"]["path_repair"]

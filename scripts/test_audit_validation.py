@@ -13,11 +13,11 @@ class ValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "go.mod").write_text("module example.org/demo\n\ngo 1.22\n")
-            (root / "game").mkdir()
-            (root / "game" / "settle_test.go").write_text("package game\nfunc FuzzSettlement(f *testing.F) {}\n")
+            (root / "example").mkdir()
+            (root / "example" / "sample_test.go").write_text("package example\nfunc FuzzExample(f *testing.F) {}\n")
             modules, targets = audit_validation.go_targets(root, [])
             self.assertEqual(len(modules), 1)
-            self.assertEqual([(item[2], item[3]) for item in targets], [("game", "FuzzSettlement")])
+            self.assertEqual([(item[2], item[3]) for item in targets], [("example", "FuzzExample")])
 
     def test_nonzero_test_exit_is_recorded_without_vulnerability_claim(self):
         with tempfile.TemporaryDirectory() as directory:

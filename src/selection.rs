@@ -91,13 +91,7 @@ mod tests {
 
     #[test]
     fn groups_source_paths_by_feature_not_language_or_product() {
-        assert_eq!(
-            group_key("platform/backend/src/routes/accounts.ts"),
-            "accounts"
-        );
-        assert_eq!(
-            group_key("backend/internal/settlement/service.go"),
-            "settlement"
-        );
+        assert_eq!(group_key("src/routes/accounts.ts"), "accounts");
+        assert_eq!(group_key("server/internal/catalog/index.go"), "catalog");
     }
 }

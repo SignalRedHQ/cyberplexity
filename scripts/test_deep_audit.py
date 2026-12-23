@@ -39,16 +39,16 @@ class AuditEvidenceTests(unittest.TestCase):
             self.assertEqual(inspector.summary()["read_paths"], [])
 
     def test_objective_and_static_leads_prioritize_areas(self):
-        paths = ["backend/internal/settlement/handler.go", "backend/internal/settlement/settle.go",
-                 "backend/internal/help/page.go", "backend/internal/help/render.go"]
+        paths = ["demo/src/catalog/handler.go", "demo/src/catalog/list.go",
+                 "demo/src/help/page.go", "demo/src/help/render.go"]
         report = {"security_review": {"threat_model": {"sinks": []}}}
-        areas, total = deep_audit.choose_areas(paths, "Audit settlement settlement", report, 1, [])
+        areas, total = deep_audit.choose_areas(paths, "Review the catalog", report, 1, [])
         self.assertEqual(total, 2)
-        self.assertEqual(areas[0]["prefix"], "backend/internal/settlement")
+        self.assertEqual(areas[0]["prefix"], "demo/src/catalog")
 
     def test_objective_names_late_file_in_area_sample(self):
-        paths = [f"backend/src/services/alpha-{index:02}.ts" for index in range(40)]
-        target = "backend/src/services/mcp-oauth-access.ts"
+        paths = [f"demo/src/services/alpha-{index:02}.ts" for index in range(40)]
+        target = "demo/src/services/z-sample.ts"
         areas, _ = deep_audit.choose_areas(paths + [target],
             f"Review {target} and its callers", {}, 1, [])
         self.assertIn(target, areas[0]["sample_paths"])

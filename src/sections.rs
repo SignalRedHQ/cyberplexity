@@ -149,7 +149,6 @@ pub fn signals(root: &Path, files: &[Source], definitions: &[Definition]) -> Val
             || relative.contains("/fixtures/")
             || relative.contains("/fixture/")
             || relative.contains("/integration_tests/")
-            || relative.contains("/continuous_testing/")
             || relative.contains("/mocks/")
             || relative.contains("/examples/")
             || relative.contains("_test.")
@@ -482,53 +481,48 @@ mod tests {
             .any(|message| result["warning"] == *message));
     }
     #[test]
-    fn financial_pack_activates_from_signals_when_the_decider_is_silent() {
+    fn synthetic_pack_activates_from_signals_when_the_decider_is_silent() {
         let temp = std::env::temp_dir().join(format!(
-            "cyberplexity-fin-fallback-{}-{}",
+            "cyberplexity-sample-fallback-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir_all(temp.join("internal/wallet")).unwrap();
-        fs::create_dir_all(temp.join("fixtures/testing")).unwrap();
-        let real = [
-            "internal/wallet/settle.go",
-            "internal/wallet/pricing.go",
-            "internal/wallet/payout.go",
-        ];
-        for name in real {
-            fs::write(
-                temp.join(name),
-                "edge := houseEdge\nout := settlement(wager)\n",
-            )
-            .unwrap();
+        let sample = "demo/fixtures/sample.rs";
+        let mut files = Vec::new();
+        for name in (0..FALLBACK_SIGNAL_FILES)
+            .map(|index| format!("demo/src/unit_{index}.rs"))
+            .chain(std::iter::once(sample.to_owned()))
+        {
+            let path = temp.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "fn example_marker() {}\n").unwrap();
+            files.push(Source {
+                path,
+                language: "Rust",
+            });
         }
-        // The same money terms in a fixture must be skipped, not counted as a signal.
-        fs::write(
-            temp.join("fixtures/testing/seed.go"),
-            "houseEdge payout wager settlement\n",
-        )
-        .unwrap();
-        let files: Vec<Source> = real
-            .iter()
-            .chain(std::iter::once(&"fixtures/testing/seed.go"))
-            .map(|p| Source {
-                path: temp.join(p),
-                language: "Go",
-            })
-            .collect();
-        let definitions = load().unwrap();
-        let mut api = Session::new("full", 1, 0.); // automatic, but no key: the decider is unavailable
-                                                   // Forcing an unrelated pack triggers signal collection without a network call.
+        let pack = |id: &str, term: &str| Definition {
+            id: id.into(),
+            title: id.into(),
+            description: String::new(),
+            kind: "agent_source_signals".into(),
+            signal_terms: vec![term.into()],
+            research_sites: vec![],
+            skill: String::new(),
+        };
+        let definitions = [pack("sample", "example_marker"), pack("other", "unrelated")];
+        // A zero budget and an explicit selection exercise local collection without API calls.
+        let mut api = Session::new("full", 1, 0.);
         let result = select(
             &mut api,
             &temp,
             &files,
             &json!({}),
             None,
-            &["web3-security".to_string()],
+            &["other".to_string()],
             &[],
             &definitions,
         )
@@ -539,17 +533,16 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row["path"] != "fixtures/testing/seed.go"));
-        // Fallback: financial-integrity activates from its real-source footprint despite the silent decider.
-        let fin = result["sections"]
+            .all(|row| row["path"] != sample));
+        let selected = result["sections"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["id"] == "financial-integrity")
+            .find(|row| row["id"] == "sample")
             .unwrap();
-        assert_eq!(fin["activation"], "signal_fallback");
-        assert_eq!(fin["active"], true);
-        assert!(fin["signal_count"].as_u64().unwrap() >= 3);
+        assert_eq!(selected["activation"], "signal_fallback");
+        assert_eq!(selected["active"], true);
+        assert_eq!(selected["signal_count"], FALLBACK_SIGNAL_FILES);
         fs::remove_dir_all(temp).unwrap();
     }
 

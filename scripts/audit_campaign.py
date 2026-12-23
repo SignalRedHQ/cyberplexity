@@ -75,7 +75,7 @@ LENS_TERMS = (
     ("input", "ssrf", "injection", "parser", "upload", "file", "url", "command", "deserialization"),
     ("race", "transaction", "idempotency", "rollback", "state transition", "concurrency"),
     ("secret", "credential", "signing", "session", "token", "key management"),
-    ("payout", "balance", "reward", "economic", "ev", "expected value", "wallet", "billing", "money", "precision"),
+    ("payout", "balance", "reward", "economic", "wallet", "billing", "money", "precision"),
     ("webhook", "callback", "async", "queue", "job", "cross-service", "deployment"),
 )
 LENS_AREA_TERMS = (

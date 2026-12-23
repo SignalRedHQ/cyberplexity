@@ -57,18 +57,18 @@ class SecurityViewsTest(unittest.TestCase):
             "perplexity_audit": {"source_supported_candidates": [{"id": "C1",
                 "title": "Candidate", "entry_to_effect": "POST /items", "next_test": "Check role"}],
                 "coverage": {"areas_touched": 7, "areas_discovered": None,
-                    "source_paths_mentioned_in_sandbox": 21, "source_files_in_scope": 9662}},
-            "audit_addenda": [{"source_files": 8720,
-                "coverage": {"areas_touched": 18, "areas_discovered": 316,
-                    "source_paths_mentioned_in_sandbox": 37}}],
+                    "source_paths_mentioned_in_sandbox": 8, "source_files_in_scope": 50}},
+            "audit_addenda": [{"source_files": 40,
+                "coverage": {"areas_touched": 3, "areas_discovered": 10,
+                    "source_paths_mentioned_in_sandbox": 6}}],
             "scanner_execution_addenda": [{"scanner_execution": {"scanner_scopes": [
                 {"tool": "npm audit", "state": "nonzero_exit", "json_valid": True},
                 {"tool": "codeql", "language": "javascript-typescript", "state": "analysis_failed"}]}}]}
         chat = render(review, "chat")
         self.assertIn("1 source-supported candidates; 0 runtime-confirmed", chat)
-        self.assertIn("18/316 areas and observed 37/8720 source paths", chat)
+        self.assertIn("3/10 areas and observed 6/40 source paths", chat)
         self.assertIn("latest pinned static rerun 1/2 valid scanner scopes; CodeQL javascript-typescript analysis_failed", chat)
-        self.assertNotIn("21/9662", chat)
+        self.assertNotIn("8/50", chat)
 
     def test_large_contract_and_case_inventory_is_bounded_in_markdown(self):
         operations = [{"id": f"A-{i}", "method": "GET", "path": f"/items/{i}",

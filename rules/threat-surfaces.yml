@@ -123,21 +123,12 @@ rules:
       - pattern: $USER.role === $ROLE
       - pattern: $USER.hasPermission(...)
       - pattern: $USER.isAdmin
-      - pattern: $PERMISSIONS.authorizeOwnershipTransfer(...)
       - pattern: $PERMISSIONS.authorize(...)
   - id: cyberplexity.role.go.guard
     languages: [go]
     severity: INFO
     message: Role check candidate; inspect the policy and route call path.
     pattern: $USER.Role == $ROLE
-  - id: cyberplexity.role.go.middleware
-    languages: [go]
-    severity: INFO
-    message: Authorization or account-state middleware candidate; trace through the handler.
-    pattern-either:
-      - pattern: $ROUTER.HandleWithAdminRoles(...)
-      - pattern: $ROUTER.HandleWithAuthFor(...)
-      - pattern: $ROUTER.HandleWithAuth(...)
   - id: cyberplexity.entry.go.mux
     languages: [go]
     severity: INFO
@@ -160,11 +151,6 @@ rules:
       - pattern: $DB.QueryContext(...)
       - pattern: $DB.QueryRowContext(...)
       - pattern: $DB.ExecContext(...)
-  - id: cyberplexity.sink.go.wallet
-    languages: [go]
-    severity: INFO
-    message: Ledger movement candidate; trace authorization, debits, credits and idempotency where applicable.
-    pattern: $LEDGER.RecordMovement(...)
   - id: cyberplexity.role.rust.guard
     languages: [rust]
     severity: INFO

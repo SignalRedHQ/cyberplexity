@@ -140,7 +140,6 @@ def artifacts(report, report_bytes, source_data):
                 "hypothesis_registry": review.get("hypothesis_registry", []),
                 "operational_risks": review.get("operational_risks", []),
                 "scanner_triage": review.get("scanner_triage"),
-                "base_game_ev": review.get("base_game_ev"),
                 "source_observations": {key: threat.get(key, []) for key in
                     ("entry_points", "role_model", "data_assets", "sinks", "data_flows", "query_observations")},
                 "agent_analysis": threat.get("agent_analysis"),

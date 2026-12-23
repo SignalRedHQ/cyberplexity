@@ -37,14 +37,14 @@ class CloudEvidenceTests(unittest.TestCase):
             prior, ["src/auth.ts", "src/routes.ts"]))
 
     def test_revisit_targets_concrete_gap_files_across_areas(self):
-        paths = ["src/services/mcp-oauth-access.ts", "src/routes/oauth.ts",
-            "src/services/mcp-oauth-fetch.ts", "src/services/mcp-installation-access.ts"]
-        prior = [{"gaps": ["Inspect routes/oauth.ts:1500-1700 callback write",
-            "Inspect mcp-oauth-fetch.ts:77 and routes/oauth.ts:1042-1340",
-            "Recheck mcp-installation-access.ts:90-100"]}]
+        paths = ["src/services/sample-list.ts", "src/routes/oauth.ts",
+            "src/services/sample-load.ts", "src/services/sample-create.ts"]
+        prior = [{"gaps": ["Inspect routes/oauth.ts:20-30 saved records",
+            "Inspect sample-load.ts:77 and routes/oauth.ts:10-15",
+            "Recheck sample-create.ts:90-100"]}]
         targets = perplexity_cloud.gap_path_targets(prior, paths, "src/services")
         self.assertEqual(targets, ["src/routes/oauth.ts",
-            "src/services/mcp-oauth-fetch.ts", "src/services/mcp-installation-access.ts"])
+            "src/services/sample-load.ts", "src/services/sample-create.ts"])
         prompt = perplexity_cloud.audit_prompt("owner/repo", "a" * 40,
             {"prefix": "src/services", "sample_paths": paths}, "", "auth", prior,
             required_paths=targets)
@@ -517,7 +517,7 @@ class CloudEvidenceTests(unittest.TestCase):
         self.assertNotIn("T-2", prompt)
 
     def test_analogy_search_targets_writeups_and_supplies_results_to_audit(self):
-        area = {"prefix": "src/routes/mcp-gateway", "sample_paths": ["src/routes/mcp-gateway/index.ts"]}
+        area = {"prefix": "src/routes/example-router", "sample_paths": ["src/routes/example-router/index.ts"]}
         queries = perplexity_cloud.analogy_queries(area, "authorization", ["ComparablePeer"])
         self.assertIn(["hackerone.com/reports"], [domains for _, domains in queries])
         self.assertIn(["bugcrowd.com/disclosures"], [domains for _, domains in queries])
@@ -543,9 +543,9 @@ class CloudEvidenceTests(unittest.TestCase):
         self.assertEqual(agent.events[0]["search_domain_filter"], ["hackerone.com/reports"])
 
     def test_transcript_path_count_accepts_relative_paths(self):
-        paths = ["platform/backend/src/routes/agent/agent.ts", "platform/backend/src/other.ts"]
-        runs = [{"code": "sed -n '1,20p' routes/agent/agent.ts", "stdout": "export const agent = 1",
-            "exit_code": 0}, {"code": "cat platform/backend/src/other.ts", "stdout": "",
+        paths = ["demo/module/src/routes/widgets/index.ts", "demo/module/src/other.ts"]
+        runs = [{"code": "sed -n '1,20p' routes/widgets/index.ts", "stdout": "export const sample = 1",
+            "exit_code": 0}, {"code": "cat demo/module/src/other.ts", "stdout": "",
             "exit_code": 1}]
         self.assertEqual(perplexity_cloud.paths_named_in_sandbox(paths, runs), paths[:1])
 

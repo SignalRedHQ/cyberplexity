@@ -312,23 +312,19 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("cyberplexity-context-rank-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("platform/backend/src/routes")).unwrap();
-        fs::create_dir_all(dir.join("ai-labs/tasks/expected")).unwrap();
+        fs::create_dir_all(dir.join("demo/src/routes")).unwrap();
+        fs::create_dir_all(dir.join("samples/benchmarks/expected")).unwrap();
+        fs::write(dir.join("demo/src/routes/auth.ts"), "a\nb\nc\nd\ne\n").unwrap();
         fs::write(
-            dir.join("platform/backend/src/routes/auth.ts"),
-            "a\nb\nc\nd\ne\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.join("ai-labs/tasks/expected/generate.py"),
+            dir.join("samples/benchmarks/expected/generate.py"),
             "a\nb\nc\nd\ne\n",
         )
         .unwrap();
         let model = json!({"entry_points":[
-            {"id":"T-bench","kind":"entry","location":{"file":"ai-labs/tasks/expected/generate.py","line":2}},
-            {"id":"T-auth-1","kind":"entry","location":{"file":"platform/backend/src/routes/auth.ts","line":2}},
-            {"id":"T-auth-2","kind":"entry","location":{"file":"platform/backend/src/routes/auth.ts","line":3}},
-            {"id":"T-auth-3","kind":"entry","location":{"file":"platform/backend/src/routes/auth.ts","line":4}}
+            {"id":"T-bench","kind":"entry","location":{"file":"samples/benchmarks/expected/generate.py","line":2}},
+            {"id":"T-auth-1","kind":"entry","location":{"file":"demo/src/routes/auth.ts","line":2}},
+            {"id":"T-auth-2","kind":"entry","location":{"file":"demo/src/routes/auth.ts","line":3}},
+            {"id":"T-auth-3","kind":"entry","location":{"file":"demo/src/routes/auth.ts","line":4}}
         ],"inputs":[],"data_flows":[],"sinks":[],"data_assets":[],"role_model":{"guard_indicators":[]}});
         let result = collect(&dir, &model);
         let windows = result["windows"].as_array().unwrap();
