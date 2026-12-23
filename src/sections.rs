@@ -122,6 +122,9 @@ fn load_from(root: &Path) -> Result<Vec<Definition>, String> {
 }
 
 const SIGNAL_LIMIT: usize = 24;
+/// When the selection Agent gives no decision for a section, activate it anyway if its signals
+/// cover at least this many distinct real-source files — a strong footprint the decider missed.
+const FALLBACK_SIGNAL_FILES: usize = 3;
 
 pub fn signals(root: &Path, files: &[Source], definitions: &[Definition]) -> Value {
     let mut rows = vec![];
@@ -138,9 +141,21 @@ pub fn signals(root: &Path, files: &[Source], definitions: &[Definition]) -> Val
         let Some(relative) = file.path.strip_prefix(root).ok().and_then(Path::to_str) else {
             continue;
         };
+        // Keep the SIGNAL_LIMIT budget on real source: test scaffolding, fixtures, scenario
+        // generators and data files otherwise crowd out the code a specialist needs to see.
         if relative.contains("/test/")
             || relative.contains("/tests/")
+            || relative.contains("/testing/")
+            || relative.contains("/fixtures/")
+            || relative.contains("/fixture/")
+            || relative.contains("/integration_tests/")
+            || relative.contains("/continuous_testing/")
+            || relative.contains("/mocks/")
+            || relative.contains("/examples/")
             || relative.contains("_test.")
+            || [".sql", ".html", ".md", ".txt", ".csv"]
+                .iter()
+                .any(|suffix| relative.ends_with(suffix))
         {
             continue;
         }
@@ -303,12 +318,20 @@ pub fn select(
         let valid_signals = signals.as_array().into_iter().flatten()
             .filter(|row|row["section"] == definition.id)
             .filter_map(|row|row["id"].as_str()).collect::<BTreeSet<_>>();
+        let signal_files = signals.as_array().into_iter().flatten()
+            .filter(|row|row["section"] == definition.id)
+            .filter_map(|row|row["path"].as_str()).collect::<BTreeSet<_>>();
         let agent_active = decision.is_some_and(|row|row["activate"] == true
             && row["evidence_ids"].as_array().is_some_and(|ids|!ids.is_empty()
                 && ids.iter().all(|id|id.as_str().is_some_and(|id|valid_signals.contains(id)))));
+        // The decider gave no decision for this section, but its signals span several real-source
+        // files: activate rather than drop a specialist to a silent selection failure.
+        let signal_fallback = automatic && decision.is_none()
+            && signal_files.len() >= FALLBACK_SIGNAL_FILES;
         let (active, activation) = if skipped.contains(definition.id.as_str()) {(false,"skipped")}
             else if forced.contains(definition.id.as_str()) {(true,"forced")}
             else if agent_active {(true,"agent_selected")}
+            else if signal_fallback {(true,"signal_fallback")}
             else if automatic && decision.is_none() {(false,"decision_unavailable")}
             else if decision.is_some_and(|row|row["activate"] == true) {(false,"unsupported_decision")}
             else {(false,"not_selected")};
@@ -324,6 +347,7 @@ pub fn select(
             "active":active,"activation":activation,"signal_count":valid_signals.len(),
             "sample_limit_reached":valid_signals.len() >= SIGNAL_LIMIT,
             "reason":if activation == "forced" {"Forced by CLI input"} else if activation == "skipped" {"Skipped by CLI option"}
+                else if activation == "signal_fallback" {"Selection decision was unavailable; activated from a strong source-signal footprint"}
                 else if activation == "decision_unavailable" {failure.unwrap_or("No valid decision for this section.")}
                 else if !automatic {"Automatic selection was off."}
                 else if decision.is_some_and(|row|row["activate"] == true) && !agent_active {
@@ -457,6 +481,78 @@ mod tests {
             .iter()
             .any(|message| result["warning"] == *message));
     }
+    #[test]
+    fn financial_pack_activates_from_signals_when_the_decider_is_silent() {
+        let temp = std::env::temp_dir().join(format!(
+            "cyberplexity-fin-fallback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(temp.join("internal/wallet")).unwrap();
+        fs::create_dir_all(temp.join("fixtures/testing")).unwrap();
+        let real = [
+            "internal/wallet/settle.go",
+            "internal/wallet/pricing.go",
+            "internal/wallet/payout.go",
+        ];
+        for name in real {
+            fs::write(
+                temp.join(name),
+                "edge := houseEdge\nout := settlement(wager)\n",
+            )
+            .unwrap();
+        }
+        // The same money terms in a fixture must be skipped, not counted as a signal.
+        fs::write(
+            temp.join("fixtures/testing/seed.go"),
+            "houseEdge payout wager settlement\n",
+        )
+        .unwrap();
+        let files: Vec<Source> = real
+            .iter()
+            .chain(std::iter::once(&"fixtures/testing/seed.go"))
+            .map(|p| Source {
+                path: temp.join(p),
+                language: "Go",
+            })
+            .collect();
+        let definitions = load().unwrap();
+        let mut api = Session::new("full", 1, 0.); // automatic, but no key: the decider is unavailable
+                                                   // Forcing an unrelated pack triggers signal collection without a network call.
+        let result = select(
+            &mut api,
+            &temp,
+            &files,
+            &json!({}),
+            None,
+            &["web3-security".to_string()],
+            &[],
+            &definitions,
+        )
+        .unwrap();
+        assert_eq!(api.calls, 0);
+        // Pollution fix: the fixture file is never a signal.
+        assert!(result["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["path"] != "fixtures/testing/seed.go"));
+        // Fallback: financial-integrity activates from its real-source footprint despite the silent decider.
+        let fin = result["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "financial-integrity")
+            .unwrap();
+        assert_eq!(fin["activation"], "signal_fallback");
+        assert_eq!(fin["active"], true);
+        assert!(fin["signal_count"].as_u64().unwrap() >= 3);
+        fs::remove_dir_all(temp).unwrap();
+    }
+
     #[test]
     fn specialist_packs_load_from_manifests() {
         let definitions = load().unwrap();
