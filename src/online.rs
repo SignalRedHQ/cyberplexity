@@ -309,15 +309,19 @@ impl Session {
     pub fn active(&self) -> bool {
         matches!(self.mode, "agent" | "full") && self.key.is_some() && !self.spend_limit_reached()
     }
+    pub fn automatic_selection_requested(&self) -> bool {
+        matches!(self.mode, "agent" | "full")
+    }
+
     pub fn select_special_sections(
         &mut self,
         stack: &Value,
         brief: Option<&str>,
         signals: &Value,
         definitions: &[crate::sections::Definition],
-    ) -> Option<Value> {
+    ) -> Result<Value, &'static str> {
         if !self.active() {
-            return None;
+            return Err("The selection agent was unavailable.");
         }
         let candidates = definitions
             .iter()
@@ -341,9 +345,19 @@ impl Session {
                     "required":["id","activate","reason","evidence_ids"],"additionalProperties":false}}},
                 "required":["decisions"],"additionalProperties":false}}}}));
         let answer = crate::trace::answer(&response);
-        serde_json::from_str::<Value>(&answer)
-            .ok()
-            .filter(|value| value["decisions"].is_array())
+        Self::parse_section_decisions(&answer)
+    }
+
+    fn parse_section_decisions(answer: &str) -> Result<Value, &'static str> {
+        if answer.trim().is_empty() {
+            return Err("The selection agent returned an empty response.");
+        }
+        let result: Value = serde_json::from_str(answer)
+            .map_err(|_| "The selection agent returned invalid JSON.")?;
+        if result["decisions"].as_array().is_none_or(Vec::is_empty) {
+            return Err("The selection agent returned no decisions.");
+        }
+        Ok(result)
     }
 
     pub fn review_special_section(
@@ -1163,6 +1177,15 @@ pub fn parse_analysis(raw: &str) -> Option<(String, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_selector_responses_are_distinct_from_negative_decisions() {
+        for answer in [" ", "invalid", "{}", r#"{"decisions":[]}"#] {
+            assert!(Session::parse_section_decisions(answer).is_err());
+        }
+        assert!(Session::parse_section_decisions(
+            r#"{"decisions":[{"id":"example","activate":false,"evidence_ids":[],"reason":"Not applicable"}]}"#
+        ).is_ok());
+    }
     #[test]
     fn spend_cutoff_counts_prices_and_estimates_before_the_next_request() {
         let mut api = Session::new("full", 1, 0.015);

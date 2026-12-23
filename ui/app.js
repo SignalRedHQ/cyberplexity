@@ -62,7 +62,7 @@ const hasWorkflow=Boolean(isAws||d.trace?.length||d.security_review?.perplexity_
 const nav=isAws?{overview:'Overview',workflow:'Tool workflow',security:'Security review',bugs:'Findings & hypotheses',evidence:'Evidence'}:{overview:'Overview',...(hasWorkflow?{workflow:'Tool workflow'}:{}),...(d.quality?{quality:'Quality & licenses'}:{}),...(d.security_scanners?.reports?.length||d.security_review?.threat_model||d.security_review?.api_specs||d.security_review?.breachloom_validation||d.security_review?.perplexity_audit?{security:'Security review'}:{}),...(hasSecurityReview?{bugs:'Findings & hypotheses'}:d.inventory.rust_files||d.matches.length?{bugs:'Bugs & fixes'}:{}),evidence:'Evidence',inventory:'Inventory',sources:'Sources',plan:'Review plan'};
 symbols.security=symbols.evidence;
 symbols.workflow='M3 12h4l3-5 4 10 3-5h4 M17 3h4v4 M17 17h4v4';
-if(d.game_economy){nav.economy='Game economics';symbols.economy=symbols.cost}
+if(d.game_economy){nav.economy='Game economics (legacy)';symbols.economy=symbols.cost}
 for(const section of d.special_sections||[]){
  if(/^[a-z][a-z0-9-]*$/.test(section.id)){
   const key='section:'+section.id;nav[key]=section.title||section.id;symbols[key]=symbols.evidence;
@@ -408,7 +408,9 @@ function securityOverview(){
  const checked=review.scope.source_files_checked||0;
  const threatCounts=review.threat_model?`${fmt(tm.entry_points?.length||0)} route indicators · ${fmt(tm.inputs?.length||0)} input indicators · ${fmt(tm.sinks?.length||0)} sink indicators · ${fmt(tm.data_flows?.length||0)} bundled threat-query paths`:'Threat mapping not run';
  const coverage=panel('Evidence and limits',`<p>${fmt(checked)} source ${checked===1?'file':'files'} checked · ${fmt(review.scope.files_parsed)} parsed · ${fmt(review.scope.unreadable_files)} incomplete analyses.</p>${campaignLine}${addendaLine}<p>${threatCounts} · ${fmt(scannerPaths)} imported scanner paths.</p><p class="sub">Scanner paths are unverified leads. ${fmt(tm.engine?.error_count||0)} Semgrep parse errors. Runtime validation: ${esc(review.coverage?.runtime?.state?.replaceAll('_',' ')||'pending')}.</p>`,'security');
- return perplexityOverview()+riskOverview(review)+cards+securityPriorities(review)+securityGraphs(review,selectedAudit)+supplyChainOverview(review)+campaignStatusCard()+summary+unresolvedPanel+hypotheses+coverage;
+ const warning=selectionWarning(d.section_selection);
+ const notice=warning?`<p class="note warn">${esc(warning)} <a href="#evidence">View specialist coverage</a></p>`:'';
+ return perplexityOverview()+riskOverview(review)+notice+cards+securityPriorities(review)+securityGraphs(review,selectedAudit)+supplyChainOverview(review)+campaignStatusCard()+summary+unresolvedPanel+hypotheses+coverage;
 }
 function specialistSection(id){
  const section=(d.special_sections||[]).find(item=>item.id===id);
@@ -419,11 +421,26 @@ function specialistSection(id){
   `<h3>Review checks</h3>`+table(['Question','Basis','Validation'],checks.map(row=>[esc(row.question),esc((row.evidence_ids||[]).join(', ')),esc(row.validation_step)]))+
   (gaps.length?`<h3>Open gaps</h3>${gaps.map(gap=>`<p class="note">${esc(gap)}</p>`).join('')}`:''));
 }
+function selectionWarning(selection){
+ if(selection?.warning)return selection.warning;
+ if(selection?.state==='agent_unavailable'&&selection.sections?.some(row=>row.activation==='not_selected'))
+  return 'Automatic specialist selection was unavailable. Some sections have no decision.';
+ return '';
+}
 function sectionSelectionPanel(){
  const selection=d.section_selection;
  if(!selection?.sections?.length)return '';
- return panel('Specialist section selection',`<p>${esc((selection.state||'unknown').replaceAll('_',' '))}. Sections activate from an Agent decision or an explicit option.</p>`+
-  table(['Section','Activation','Reason'],selection.sections.map(row=>[esc(row.title||row.id),badge((row.activation||'unknown').replaceAll('_',' '),row.active!==true),esc(row.reason||'')])));
+ const warning=selectionWarning(selection);
+ const intro=warning?`<p class="note warn">${esc(warning)}</p>`:selection.state==='explicit_only'?
+  '<p>Automatic selection was off.</p>':'';
+ const rows=selection.sections.map(row=>{
+  const status=selection.state==='agent_unavailable'&&row.activation==='not_selected'?'decision_unavailable':row.activation||'unknown';
+  const count=selection.signals_collected===false?'—':Number.isInteger(row.signal_count)?fmt(row.signal_count):
+   Array.isArray(selection.signals)?fmt(selection.signals.filter(signal=>signal.section===row.id).length):'—';
+  const sample=row.sample_limit_reached?count+' '+badge('limit reached',true):count;
+  return [esc(row.title||row.id),badge(status.replaceAll('_',' '),['decision_unavailable','unsupported_decision'].includes(status)),sample,esc(row.reason||'')];
+ });
+ return panel('Specialist section selection',intro+table(['Section','Activation','Signals','Reason'],rows));
 }
 function overview(){
  if(hasSecurityReview)return securityOverview();

@@ -55,7 +55,7 @@ class RunTest(unittest.TestCase):
                                 "--sbom=/r/p/run.sbom.json"])
         for mode, values in (("agent", {"audit-quick": True}), ("offline", {"nope": True}),
                              ("full", {"audit-max-waves": True}), ("full", {"semgrep": ["relative.json"]}),
-                             ("full", {"audit-initial-lens": "other"}), ("full", {"game": "one"}),
+                             ("full", {"audit-initial-lens": "other"}), ("full", {"include-extension": "one"}),
                              ("offline", {"project-description": "two\nlines"}),
                              ("offline", {"dashboard-from-report": "example/missing.json"})):
             with self.assertRaises(ValueError, msg=values):

@@ -13,7 +13,6 @@ mod cli;
 mod code_context;
 mod context;
 mod dashboard;
-mod economy;
 mod inventory;
 mod mitigation;
 mod policy;
@@ -55,29 +54,6 @@ fn evidence(data: &Value) -> Result<Value, String> {
         counts[status] = json!(n + 1);
     }
     Ok(counts)
-}
-
-fn attach_public_economy(economy: &mut Value, path: Option<&Path>) -> Result<(), String> {
-    let Some(path) = path else {
-        return Ok(());
-    };
-    if fs::metadata(path).map_err(|e| e.to_string())?.len() > 2 * 1024 * 1024 {
-        return Err("Public game evidence exceeds 2 MB".into());
-    }
-    let document: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("Public game evidence JSON: {e}"))?;
-    if document["games"].as_array().is_none_or(Vec::is_empty) || !document["scope"].is_string() {
-        return Err("Public game evidence needs a nonempty games array and scope".into());
-    }
-    if economy.is_null() {
-        *economy = json!({"games":[],"errors":[],"incomplete":false,
-            "coverage":{"status":"public_evidence_only","listed":0,"calculated":0,
-                "source_analyzed":0,"missing":0,"requested":0,
-                "requested_calculated":0,"invalid_inputs":0},
-            "scope":"Public product evidence only; no local game payout model was requested."});
-    }
-    economy["public_evidence"] = document;
-    Ok(())
 }
 
 fn project_env_path(cli: &cli::Cli) -> std::path::PathBuf {
@@ -468,55 +444,6 @@ fn run() -> Result<u8, String> {
         );
         return Ok(0);
     }
-    if let Some(report_path) = cli.economy_refresh_from_report.as_deref() {
-        if fs::metadata(report_path).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
-            return Err("Existing review exceeds 64 MB".into());
-        }
-        let mut report: Value =
-            serde_json::from_slice(&fs::read(report_path).map_err(|e| e.to_string())?)
-                .map_err(|e| format!("Existing review: {e}"))?;
-        if report["schema_version"] != 8 || !report["security_review"].is_object() {
-            return Err(
-                "--economy-refresh-from-report requires a Cyberplexity schema 8 review".into(),
-            );
-        }
-        let root = cli.project.canonicalize().map_err(|e| e.to_string())?;
-        if report["project"].as_str() != root.file_name().and_then(|name| name.to_str()) {
-            return Err("Existing review project does not match the selected source root".into());
-        }
-        let requested = if cli.game.is_empty() {
-            report["game_economy"]["games"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|row| row["requested"] == true)
-                .filter_map(|row| row["name"].as_str())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        } else {
-            cli.game.clone()
-        };
-        let mut tables = cli.game_economy.clone();
-        let (_, files) =
-            inventory::inventory_with_tables(&root, &cli.include_extension, &mut tables)?;
-        tables.sort();
-        report["game_economy"] = economy::review(&root, &files, &tables, &requested);
-        attach_public_economy(
-            &mut report["game_economy"],
-            cli.public_economy_evidence.as_deref(),
-        )?;
-        let generated_at = chrono::Utc::now().to_rfc3339();
-        report["generated_at"] = json!(generated_at);
-        report["security_review"]["snapshot"]["generated_at"] = json!(generated_at);
-        if let Some(path) = cli.dashboard.as_deref() {
-            dashboard::write(path, &report)?;
-        }
-        println!(
-            "{}",
-            serde_json::to_string(&report).map_err(|e| e.to_string())?
-        );
-        return Ok(0);
-    }
     if let Some(report_path) = cli.research_refresh_from_report.as_deref() {
         if fs::metadata(report_path).map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
             return Err("Existing review exceeds 64 MB".into());
@@ -885,12 +812,7 @@ fn run() -> Result<u8, String> {
     }
     let mode = cli.mode();
     let root = cli.project.canonicalize().map_err(|e| e.to_string())?;
-    let mut tables = cli.game_economy.clone();
-    let (stack, files) =
-        inventory::inventory_with_tables(&root, &cli.include_extension, &mut tables)?;
-    tables.sort();
-    let mut economy = economy::review(&root, &files, &tables, &cli.game);
-    attach_public_economy(&mut economy, cli.public_economy_evidence.as_deref())?;
+    let (stack, files) = inventory(&root, &cli.include_extension)?;
     let mut api_specs = api_specs::discover(&root);
     let inventory_ms = started.elapsed().as_millis();
     let inputs = quality::collect(&cli, &root, &stack)?;
@@ -977,11 +899,6 @@ fn run() -> Result<u8, String> {
             "flow_candidates":threat_model["data_flows"].as_array().map_or(0,Vec::len),
             "state":threat_model["state"]});
     }
-    let mut forced_sections = cli.section.clone();
-    if !cli.game.is_empty() || !cli.game_economy.is_empty() || cli.public_economy_evidence.is_some()
-    {
-        forced_sections.push("game-economics".into());
-    }
     let section_definitions = sections::load()?;
     let section_selection = sections::select(
         &mut api,
@@ -989,37 +906,20 @@ fn run() -> Result<u8, String> {
         &files,
         &public_stack,
         public_stack["audit_brief"].as_str(),
-        &forced_sections,
+        &cli.section,
         &cli.skip_section,
         &section_definitions,
     )?;
-    if !sections::active(&section_selection, "game-economics") {
-        economy = Value::Null;
-    } else if economy.is_null() {
-        economy = json!({"games":[],"errors":[],"incomplete":true,
-            "coverage":{"status":"needs_inputs","listed":0,"calculated":0,
-                "source_analyzed":0,"missing":0,"requested":0,
-                "requested_calculated":0,"invalid_inputs":0},
-            "scope":"Game economics was selected; provide game names or payout tables for numeric analysis."});
-    }
     let mut specialist_sections = vec![];
     for definition in &section_definitions {
         if !sections::active(&section_selection, &definition.id) {
             continue;
         }
-        if definition.kind == "game_economics" {
-            if api.active() {
-                if let Some(review) = sections::game_review(&mut api, &economy, definition) {
-                    economy["agent_review"] = review;
-                }
-            }
-        } else {
-            specialist_sections.push(sections::source_review(
-                &mut api,
-                &section_selection,
-                definition,
-            ));
-        }
+        specialist_sections.push(sections::source_review(
+            &mut api,
+            &section_selection,
+            definition,
+        ));
     }
     let document_limit = cli.context_limit.unwrap_or(10);
     let (mut plan, checks) = api.prepare(&public_stack, &counts, &scanner_signals);
@@ -1255,7 +1155,6 @@ fn run() -> Result<u8, String> {
             .as_array()
             .is_some_and(|a| !a.is_empty())
         || !incomplete.is_empty()
-        || economy["incomplete"] == true
         || !api.errors.is_empty()
         || counts["skipped"] != 0
         || (files.is_empty() && rows.as_array().is_some_and(Vec::is_empty))
@@ -1345,7 +1244,6 @@ fn run() -> Result<u8, String> {
                    "total_ms":started.elapsed().as_millis(),"lines_read":lines},
         "project":project,
         "generated_at":generated_at,"inventory":stack,"mode":mode,
-        "game_economy":economy,
         "section_selection":section_selection,"special_sections":specialist_sections,
         "research":plan,"summary":summary,"matches":hits,"unreadable":incomplete,
         "imported_results":rows,"decision":decision,"advisory_scores":score,

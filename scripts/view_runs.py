@@ -111,9 +111,6 @@ OPTIONS = [
 
     _o("section", "multi", "Force sections", SECTIONS),
     _o("skip-section", "multi", "Skip sections", SECTIONS),
-    _o("game", "list", "Games for economy coverage", SECTIONS),
-    _o("game-economy", "paths", "Game economics tables (JSON or YAML)", SECTIONS),
-    _o("public-economy-evidence", "path", "Reviewed public economics evidence", SECTIONS),
 
     _o("semgrep", "paths", "Semgrep JSON or SARIF", EVIDENCE),
     _o("codeql", "paths", "CodeQL SARIF", EVIDENCE),
@@ -150,7 +147,6 @@ OPTIONS = [
     _o("research-query", "list", "Focused Search queries", REWORK),
     _o("source-trace-from-report", "report", "Trace attack hypotheses through source", REWORK, modes=AGENT),
     _n("source-trace-idea-index", "Hypothesis index to trace", REWORK, 0, 19),
-    _o("economy-refresh-from-report", "report", "Recalculate game economics", REWORK),
     _o("breachloom-from-report", "report", "Build Breachloom context from", REWORK),
     _o("breachloom-results-from-report", "report", "Attach Breachloom results to", REWORK),
     _o("dashboard-from-report", "report", "Render standalone HTML from", REWORK,

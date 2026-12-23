@@ -63,7 +63,7 @@ fn load_from(root: &Path) -> Result<Vec<Definition>, String> {
             return Err(format!("Invalid specialist section id: {id}"));
         }
         let kind = field("kind")?;
-        if !matches!(kind.as_str(), "game_economics" | "agent_source_signals") {
+        if kind != "agent_source_signals" {
             return Err(format!("Unsupported specialist section kind: {kind}"));
         }
         let terms = manifest["signal_terms"]
@@ -121,6 +121,8 @@ fn load_from(root: &Path) -> Result<Vec<Definition>, String> {
     Ok(definitions)
 }
 
+const SIGNAL_LIMIT: usize = 24;
+
 pub fn signals(root: &Path, files: &[Source], definitions: &[Definition]) -> Value {
     let mut rows = vec![];
     let mut per_file = BTreeMap::<String, usize>::new();
@@ -164,7 +166,7 @@ pub fn signals(root: &Path, files: &[Source], definitions: &[Definition]) -> Val
                     .iter()
                     .filter(|row: &&Value| row["section"] == definition.id)
                     .count()
-                    >= 24
+                    >= SIGNAL_LIMIT
                 {
                     continue;
                 }
@@ -183,11 +185,11 @@ pub fn signals(root: &Path, files: &[Source], definitions: &[Definition]) -> Val
                     *per_file.entry(key).or_default() += 1;
                 }
             }
-            if rows.len() >= 24 * definitions.len() {
+            if rows.len() >= SIGNAL_LIMIT * definitions.len() {
                 break;
             }
         }
-        if rows.len() >= 24 * definitions.len() {
+        if rows.len() >= SIGNAL_LIMIT * definitions.len() {
             break;
         }
     }
@@ -278,24 +280,26 @@ pub fn select(
             "Specialist section is both forced and skipped: {id}"
         ));
     }
-    let signals = if api.active()
-        || definitions.iter().any(|definition| {
-            forced.contains(&definition.id) && definition.kind == "agent_source_signals"
-        }) {
+    let signals = if api.active() || !forced.is_empty() {
         signals(root, files, definitions)
     } else {
         json!([])
     };
-    let choices = if api.active() {
-        api.select_special_sections(stack, brief, &signals, definitions)
-    } else {
-        None
-    };
+    let automatic = api.automatic_selection_requested();
+    let attempted = api.active();
+    let choices =
+        automatic.then(|| api.select_special_sections(stack, brief, &signals, definitions));
+    let failure = choices
+        .as_ref()
+        .and_then(|result| result.as_ref().err())
+        .copied();
     let decisions = choices
         .as_ref()
+        .and_then(|result| result.as_ref().ok())
         .and_then(|value| value["decisions"].as_array());
     let sections = definitions.iter().map(|definition| {
-        let decision = decisions.into_iter().flatten().find(|row|row["id"] == definition.id);
+        let decision = decisions.into_iter().flatten().find(|row|row["id"] == definition.id)
+            .filter(|row| row["activate"].is_boolean());
         let valid_signals = signals.as_array().into_iter().flatten()
             .filter(|row|row["section"] == definition.id)
             .filter_map(|row|row["id"].as_str()).collect::<BTreeSet<_>>();
@@ -305,9 +309,11 @@ pub fn select(
         let (active, activation) = if skipped.contains(definition.id.as_str()) {(false,"skipped")}
             else if forced.contains(definition.id.as_str()) {(true,"forced")}
             else if agent_active {(true,"agent_selected")}
+            else if automatic && decision.is_none() {(false,"decision_unavailable")}
+            else if decision.is_some_and(|row|row["activate"] == true) {(false,"unsupported_decision")}
             else {(false,"not_selected")};
         // An active pack carries its guidance and sources into the source-audit waves.
-        let carried = if active && definition.kind == "agent_source_signals" {
+        let carried = if active {
             json!(guidance(&definition.skill))
         } else {
             Value::Null
@@ -315,15 +321,47 @@ pub fn select(
         json!({"id":definition.id,"title":definition.title,"description":definition.description,
             "kind":definition.kind,"guidance":carried,
             "research_sites":if active {json!(definition.research_sites)} else {json!([])},
-            "active":active,"activation":activation,
+            "active":active,"activation":activation,"signal_count":valid_signals.len(),
+            "sample_limit_reached":valid_signals.len() >= SIGNAL_LIMIT,
             "reason":if activation == "forced" {"Forced by CLI input"} else if activation == "skipped" {"Skipped by CLI option"}
+                else if activation == "decision_unavailable" {failure.unwrap_or("No valid decision for this section.")}
+                else if !automatic {"Automatic selection was off."}
                 else if decision.is_some_and(|row|row["activate"] == true) && !agent_active {
                     "Agent selection lacked matching source signal IDs"
                 } else {decision.and_then(|row|row["reason"].as_str()).unwrap_or("No supporting decision returned")},
             "evidence_ids":decision.map(|row|row["evidence_ids"].clone()).unwrap_or_else(||json!([]))})
     }).collect::<Vec<_>>();
+    let missing = sections
+        .iter()
+        .filter(|row| {
+            matches!(
+                row["activation"].as_str(),
+                Some("decision_unavailable" | "unsupported_decision")
+            )
+        })
+        .count();
+    let state = if !automatic {
+        "explicit_only"
+    } else if failure.is_some() {
+        "agent_unavailable"
+    } else if missing > 0 {
+        "agent_incomplete"
+    } else {
+        "agent_decided"
+    };
+    let warning = (missing > 0).then(|| {
+        format!(
+            "Specialist sections missing a usable decision: {missing}. {}",
+            failure.unwrap_or("See the section rows for details.")
+        )
+    });
+    if let Some(message) = &warning {
+        eprintln!("[sections] {message}");
+        api.errors.push(message.clone());
+    }
     Ok(json!({"schema_version":"special-sections-v1",
-        "state":if api.active() {if choices.is_some() {"agent_decided"} else {"agent_unavailable"}} else {"explicit_only"},
+        "state":state,"selection_attempted":attempted,"warning":warning,
+        "signal_limit":SIGNAL_LIMIT,"signals_collected":attempted || !forced.is_empty(),
         "signals":signals,"sections":sections}))
 }
 
@@ -367,31 +405,6 @@ fn ground_review(raw: Value, evidence: &[Value]) -> Value {
             .collect::<Vec<_>>()})
 }
 
-pub fn game_review(api: &mut Session, economy: &Value, definition: &Definition) -> Option<Value> {
-    let evidence = economy["games"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(60)
-        .enumerate()
-        .map(|(index, game)| {
-            json!({"id":format!("G-{}",index+1),
-            "name":game["name"],"status":game["status"],"gap":game["source_gap"],
-            "base_model":game["source_scenarios"].as_object().map(|_|json!({
-                "variants":game["source_scenarios"]["variants"].as_array().map_or(0,Vec::len),
-                "minimum_gross_return_ratio":game["source_scenarios"]["minimum_gross_return_ratio"],
-                "maximum_gross_return_ratio":game["source_scenarios"]["maximum_gross_return_ratio"],
-                "limitations":game["source_scenarios"]["limitations"]})),
-            "declared_ev":game["ev"]})
-        })
-        .collect::<Vec<_>>();
-    if evidence.is_empty() {
-        return None;
-    }
-    api.review_special_section(&definition.id, &definition.skill, &json!(evidence))
-        .map(|raw| ground_review(raw, &evidence))
-}
-
 pub fn source_review(api: &mut Session, selection: &Value, definition: &Definition) -> Value {
     let evidence = selection["signals"]
         .as_array()
@@ -418,11 +431,38 @@ pub fn source_review(api: &mut Session, selection: &Value, definition: &Definiti
 mod tests {
     use super::*;
     #[test]
+    fn unavailable_selector_is_not_a_negative_decision() {
+        let definitions = load().unwrap();
+        let mut api = Session::new("full", 1, 0.);
+        let result = select(
+            &mut api,
+            Path::new("."),
+            &[],
+            &json!({}),
+            None,
+            &[],
+            &[definitions[0].id.clone()],
+            &definitions,
+        )
+        .unwrap();
+        assert_eq!(api.calls, 0);
+        assert_eq!(result["state"], "agent_unavailable");
+        assert_eq!(result["selection_attempted"], false);
+        assert_eq!(result["signals_collected"], false);
+        assert_eq!(result["sections"][0]["activation"], "skipped");
+        assert_eq!(result["sections"][1]["activation"], "decision_unavailable");
+        assert!(!active(&result, &definitions[1].id));
+        assert!(api
+            .errors
+            .iter()
+            .any(|message| result["warning"] == *message));
+    }
+    #[test]
     fn specialist_packs_load_from_manifests() {
         let definitions = load().unwrap();
         assert!(definitions
             .iter()
-            .any(|definition| definition.id == "game-economics"));
+            .all(|definition| definition.kind == "agent_source_signals"));
         assert!(definitions
             .iter()
             .any(|definition| definition.id == "cryptography"));

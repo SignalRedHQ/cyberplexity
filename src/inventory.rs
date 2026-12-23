@@ -26,14 +26,6 @@ pub struct Source {
     pub language: &'static str,
 }
 pub fn inventory(root: &Path, extra: &[String]) -> Result<(Value, Vec<Source>), String> {
-    inventory_with_tables(root, extra, &mut Vec::new())
-}
-
-pub fn inventory_with_tables(
-    root: &Path,
-    extra: &[String],
-    tables: &mut Vec<PathBuf>,
-) -> Result<(Value, Vec<Source>), String> {
     if !root.is_dir() {
         return Err("Expected a project directory".into());
     }
@@ -104,11 +96,6 @@ pub fn inventory_with_tables(
             }
             manifests.push(record);
         }
-        let name = e.file_name().to_string_lossy();
-        if crate::economy::table_file(&name) {
-            tables.push(e.path().to_owned());
-            continue;
-        }
         if let Some(language) = crate::source::detect(e.path(), extra) {
             if language == "HTML" {
                 use std::io::Read;
@@ -130,6 +117,7 @@ pub fn inventory_with_tables(
             labels.insert(language);
             *languages.entry(language).or_insert(0usize) += 1;
         }
+        let name = e.file_name().to_string_lossy();
         if name.ends_with(".csproj") {
             labels.insert(".NET");
         }

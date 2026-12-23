@@ -1,29 +1,32 @@
+// Read historical schema 8 reports only. Never recalculate saved amounts here.
 function economyPanel(detail=false){
  const report=d.game_economy;
  if(!report)return '';
- const c=report.coverage;
+ const c=report.coverage||{};
+ if(!Array.isArray(report.games))return '';
  const requested=report.games.filter(row=>row.requested);
  const ready=requested.filter(row=>row.ev!=null).length;
  const sourceCount=report.games.filter(row=>row.source_scenarios?.status==='source_scenarios').length;
  const publicEvidence=report.public_evidence;
  const publicOnly=!report.games.length&&Boolean(publicEvidence?.games?.length);
- const warning=publicOnly?'Public game rules are comparison evidence; deployed payouts and realized EV remain unverified.':
-  sourceCount?'Source models cover base payouts only; deployment settings, rounding, rewards and combined strategies remain unverified.':
-  'No source payout model or exhaustive table was available for these games.';
+ const warning=publicOnly?'Public rules alone do not establish realized returns.':
+  sourceCount?'Saved models cover base payouts only. Deployment settings and actual returns remain unverified.':
+  c.calculated?'Saved calculations use the assumptions in the original report. Actual returns remain unverified.':
+  'The original report did not establish expected returns.';
  const requestedCount=requested.length&&requested.length!==c.listed?
   `<p>${fmt(ready)} of ${fmt(requested.length)} requested games calculated</p>`:'';
  const summary=(warning?`<p class="note warn">${warning}</p>`:'')+
   (publicOnly?`<p>${fmt(publicEvidence.games.length)} public games assessed</p>`:
    `<p>${fmt(c.calculated||0)} of ${fmt(c.listed||0)} games calculated · ${fmt(sourceCount)} source payout models · ${fmt(c.missing||0)} gaps</p>`)+
   requestedCount;
- if(!detail)return panel('Game economics',summary,'economy');
+ if(!detail)return panel('Game economics (legacy)',summary,'economy');
  const amount=n=>Number(n).toLocaleString('en-US',{maximumSignificantDigits:9});
  const games=report.games.map(row=>{
-  const label=esc(row.name)+'<small>'+[row.requested?'Requested':'',row.candidate_source_files?fmt(row.candidate_source_files)+' candidate files':'',...row.tables.map(esc)].filter(Boolean).join(' · ')+'</small>';
+  const label=esc(row.name)+'<small>'+[row.requested?'Requested':'',row.candidate_source_files?fmt(row.candidate_source_files)+' candidate files':'',...(row.tables||[]).map(esc)].filter(Boolean).join(' · ')+'</small>';
   const ev=row.ev;
   if(!ev){
    const source=row.source_scenarios;
-   if(source){
+   if(source?.variants?.length){
     const pct=n=>(100*n).toFixed(4)+'%';
     const best=source.variants.reduce((a,b)=>b.gross_return_ratio>a.gross_return_ratio?b:a);
     const dimensions=best.configuration?[best.configuration,best.risk,best.picks+' picks']:
@@ -42,9 +45,9 @@ function economyPanel(detail=false){
   const ratio=ev.return_ratio==null?'Free play':amount(100*ev.return_ratio)+'% gross return';
   return [label,`<strong>${amount(ev.expected_net)} ${esc(ev.unit)}</strong><small>${ratio}</small>`,`${amount(ev.expected_gross)} gross − ${amount(ev.cost)} cost<small>${fmt(ev.outcomes)} outcomes · ${esc(ev.basis)}</small>`];
  });
- const errors=report.errors.map(e=>`<p class="note warn">${esc(e.file)} ${esc(e.reason)}</p>`).join('');
+ const errors=(report.errors||[]).map(e=>`<p class="note warn">${esc(e.file)} ${esc(e.reason)}</p>`).join('');
  let out=games.length?panel('Base payout scenarios and EV gaps',summary+errors+
-  `<div class="economy-table">${table(['Game','Result','Model and limits'],games)}</div>`+(c.calculated?blank(report.scope):'')):'';
+  `<div class="economy-table">${table(['Game','Result','Model and limits'],games)}</div>`+(c.calculated?blank(report.scope):'')):panel('Game economics (legacy)',summary+errors);
  if(report.agent_review){
   const review=report.agent_review;
   out+=panel('Strategy review',`<p>${esc(review.summary||'')}</p>`+

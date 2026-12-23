@@ -1,7 +1,0 @@
-{
-  "id": "game-economics",
-  "title": "Game economics",
-  "description": "Odds, payouts, settlement, rewards and strategy EV",
-  "kind": "game_economics",
-  "signal_terms": ["wager", "betamount", "payout", "houseedge", "cashout", "provably_fair", "odds", "stake"]
-}

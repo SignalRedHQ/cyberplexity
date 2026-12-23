@@ -27,15 +27,6 @@ pub struct Cli {
     /// Include another source extension for text checks and indexing (repeatable)
     #[arg(long, value_name = "EXT")]
     pub include_extension: Vec<String>,
-    /// Include this game in the local economy coverage list (repeatable)
-    #[arg(long, value_name = "NAME")]
-    pub game: Vec<String>,
-    /// Additional local JSON or YAML table for one-play game economics (repeatable)
-    #[arg(long, value_name = "FILE")]
-    pub game_economy: Vec<PathBuf>,
-    /// Reviewed public game economics evidence JSON to include separately from local source models
-    #[arg(long, value_name = "FILE.json")]
-    pub public_economy_evidence: Option<PathBuf>,
     /// Test evidence JSON
     #[arg(long)]
     pub results: Option<PathBuf>,
@@ -114,7 +105,7 @@ pub struct Cli {
     /// Resume from a local <prefix>-state.json ledger and its sibling baseline.
     /// The launcher may still run preprocessing before invoking this binary.
     #[arg(long, value_name = "STATE.json", requires = "full", conflicts_with_all = [
-        "dashboard_from_report", "economy_refresh_from_report", "research_refresh_from_report",
+        "dashboard_from_report", "research_refresh_from_report",
         "breachloom_from_report", "breachloom_results_from_report", "source_trace_from_report",
         "threat_context_from_report", "threat_synthesis_from_report",
     ])]
@@ -230,9 +221,6 @@ pub struct Cli {
     /// Render an existing Cyberplexity JSON review as a self-contained dashboard
     #[arg(long, requires = "dashboard", value_name = "FILE.json")]
     pub dashboard_from_report: Option<PathBuf>,
-    /// Recalculate source-derived game economics in an existing review without repeating API calls
-    #[arg(long, value_name = "FILE.json")]
-    pub economy_refresh_from_report: Option<PathBuf>,
     /// Existing Breachloom scope version ID for the launch payload
     #[arg(long, requires = "breachloom_context")]
     pub breachloom_scope: Option<String>,
