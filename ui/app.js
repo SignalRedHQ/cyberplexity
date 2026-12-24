@@ -1,5 +1,29 @@
 'use strict';
-const $=s=>document.querySelector(s), d=JSON.parse($('#data').textContent);
+const $=s=>document.querySelector(s);
+// Keep large numeric IDs exact in the UI and in JSON exports. Use the native
+// fast path for ordinary reports. A reviver visits every field, even strings.
+let exactNumbers;
+function parseReportText(text){
+ if(typeof JSON.rawJSON!=='function'||!/(?:\[|[:,])\s*-?\d{16}/.test(text))return JSON.parse(text);
+ return JSON.parse(text,function(key,value,context){
+  if(typeof value!=='number'||Number.isSafeInteger(value)||!context?.source||
+     !/^-?\d+$/.test(context.source))return value;
+  // Show the digits as text. Remember the owning field so a quoted ID
+  // with the same digits is still a string on export.
+  exactNumbers??=new WeakMap();
+  if(!exactNumbers.has(this))exactNumbers.set(this,new Map());
+  exactNumbers.get(this).set(key,context.source);
+  return context.source;
+ });
+}
+function reportJson(value,indent){
+ if(!exactNumbers)return JSON.stringify(value,null,indent);
+ return JSON.stringify(value,function(key,current){
+  const saved=exactNumbers.get(this)?.get(key);
+  return saved!==undefined&&saved===current?JSON.rawJSON(saved):current;
+ },indent);
+}
+const d=parseReportText($('#data').textContent);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 /*MARKDOWN*/
 // Report text can contain arbitrary repository content. Keep HTML inert and
@@ -764,7 +788,7 @@ $('#save').onclick=()=>{
 };
 function downloadJson(data,name){
  const link=document.createElement('a');
- link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+ link.href=URL.createObjectURL(new Blob([reportJson(data,2)],{type:'application/json'}));
  link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
 $('#section').after(sectionPicker);
@@ -774,7 +798,7 @@ window.onhashchange=route;
 window.cyberplexityApp={
  edited:()=>reviewEdited,revision:()=>reviewRevision,playing:()=>Boolean(timer),
  view:()=>[...tables].map(([name,table])=>[name,table.read()]),
- snapshot:()=>JSON.stringify(d),
+ snapshot:()=>reportJson(d),
  restore(view,edited=false){
   for(const [name,state] of view)tables.get(name)?.restore(state);
   if(edited)setReviewEdited(true);

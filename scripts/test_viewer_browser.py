@@ -262,6 +262,7 @@ class ViewerBrowserTest(unittest.TestCase):
         self.assertTrue(page.evaluate("window.cyberplexityApp.edited()"))
 
     def test_failed_manual_refresh_keeps_edit_history_and_export(self):
+        self.report["archive_id"] = 2 ** 63 - 1
         self.viewer("quality")
         page = self.page
         page.locator("#more").click()
@@ -282,6 +283,7 @@ class ViewerBrowserTest(unittest.TestCase):
             page.locator("#save").click()
         data = json.loads(download.value.path().read_bytes())
         self.assertEqual(data["quality"]["items"][62]["actions"][-1]["status"], "Deferred")
+        self.assertEqual(data["archive_id"], self.report["archive_id"])
         self.assertFalse(page.evaluate("window.cyberplexityApp.edited()"))
         # A later complete snapshot can still be shown.
         self.report = example_report()
@@ -291,7 +293,27 @@ class ViewerBrowserTest(unittest.TestCase):
         self.assertEqual(row.input_value(), "Open")
         self.assertTrue(page.locator("#live-note").is_hidden())
 
+    def test_large_numeric_ids_remain_distinct_across_refresh_and_export(self):
+        first = 2 ** 53
+        original = [first, first + 1, -(first + 1), str(first + 1)]
+        self.report["archive"] = {"ids": original, "note": "Number in text " + str(first + 1)}
+        self.report["inventory"]["manifests"][0]["components"][0]["version"] = first + 1
+        self.viewer("inventory")
+        page = self.page
+        self.assertIn(str(first + 1), page.locator("#list").inner_text())
+        self.report["archive"]["batch"] = 2 ** 64 - 1
+        self.assertTrue(page.evaluate("refreshReport('example/report.json')"))
+        page.locator('nav a[href="#quality"]').click()
+        page.locator("#list select[data-item]").first.select_option("Deferred")
+        with page.expect_download() as download:
+            page.locator("#save").click()
+        saved = json.loads(download.value.path().read_bytes())
+        self.assertEqual(saved["archive"], self.report["archive"])
+        self.assertEqual(saved["quality"]["items"][0]["actions"][-1]["status"], "Deferred")
+        self.assertEqual(saved["inventory"], self.report["inventory"])
+
     def test_table_and_dialog_edits_reach_the_same_export(self):
+        self.report["archive_id"] = -(2 ** 53 + 1)
         self.standalone("quality")
         page = self.page
         page.locator("#more").click()
@@ -309,6 +331,7 @@ class ViewerBrowserTest(unittest.TestCase):
         with page.expect_download() as download:
             page.locator("#save").click()
         data = json.loads(download.value.path().read_bytes())
+        self.assertEqual(data["archive_id"], self.report["archive_id"])
         self.assertEqual([a["status"] for a in data["quality"]["items"][62]["actions"]],
                          ["Deferred", "Reviewed"])
         self.assertFalse(page.evaluate("window.cyberplexityApp.edited()"))

@@ -69,11 +69,12 @@
    return;
   }
   if(!response.ok||!body.trim())throw new Error('The selected JSON report could not be loaded.');
-  let report;
-  try{report=JSON.parse(body)}catch{throw new Error('The selected JSON report is not valid JSON.')}
-  checkReport(report);
+  try{checkReport(JSON.parse(body))}catch(error){
+   if(error instanceof SyntaxError)throw new Error('The selected JSON report is not valid JSON.');
+   throw error;
+  }
   await loadRenderer();
-  renderReport(report);
+  renderReport(body);
  }catch(error){fail(error.message||String(error));}
 })();
 
@@ -105,7 +106,7 @@ function loadRenderer(){
  return renderer;
 }
 
-function renderReport(report){
+function renderReport(text){
  const data=document.getElementById('data');
  const app=window.cyberplexityApp;
  const view=app?.view()||[],edited=app?.edited();
@@ -121,7 +122,9 @@ function renderReport(report){
   window.cyberplexityApp.restore(view,dirty);
  };
  try{
-  draw(JSON.stringify(report));
+  // Pass the exact file text through. A parse/stringify round trip here
+  // would round large numeric identifiers before the renderer sees them.
+  draw(text);
  }catch{
   // The embedded JSON predates any edits. Serialize the old in-memory copy
   // only on failure so a normal refresh doesn't duplicate a large report.
@@ -142,13 +145,13 @@ async function refreshReport(key,force=false,cancelled=()=>false){
  const response=await fetch('/reports/'+key.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
  if(response.status===413)throw new Error('The new file exceeds the viewer size limit. Restart with a larger --max-report-mib value.');
  if(!response.ok)throw new Error('The new snapshot is not ready yet.');
- const report=await response.json();
- checkReport(report);
+ const body=await response.text();
+ checkReport(JSON.parse(body));
  await loadRenderer();
  if(blocked())return false;
  if(app?.edited()&&!confirm('Loading the newer report discards unsaved review edits. Continue?'))return false;
  const x=window.scrollX,y=window.scrollY;
- try{renderReport(report)}finally{window.scrollTo(x,y)}
+ try{renderReport(body)}finally{window.scrollTo(x,y)}
  document.getElementById('save').hidden=document.getElementById('theme').hidden=false;
  return true;
 }
