@@ -224,6 +224,7 @@ class Toolkit:
         self.chunks, self.vectors, self.queries, self.searches, self.plans = [], None, {}, {}, {}
         self.doc_chunks, self.doc_vectors, self.security_model, self.known = [], None, "", []
         self.dependencies, self.supply_chain_state, self.known_ids = None, None, set()
+        self.scanner_triage = None
         self.forge, self.tracker, self.opposing = None, {}, {}
         self.forge_pace, self.forge_last = threading.Lock(), 0.0
         self.cache_key = "cyberplexity-audit-" + hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
@@ -1204,11 +1205,61 @@ class Toolkit:
                 break
         return notes
 
-    def scanner_leads(self, prefix, limit=12):
+    def scanner_findings(self):
+        """Every imported SAST/SCA finding (not source-audit candidates), each with an id."""
+        return [f for f in ((self.report.get("security_review") or {}).get("findings") or [])
+                if isinstance(f, dict) and f.get("id") and f.get("category") != "perplexity_source_audit"]
+
+    def triage_scanner_findings(self):
+        """Mandatory per-finding Decisions pass over every imported scanner finding, cached per campaign.
+
+        A scanner match is a lead. The baseline never classified each one, so a finished audit could leave
+        hundreds unreviewed; here the decider scores every finding for source review, in batches.
+        """
+        with self.setup:
+            if self.scanner_triage is not None:
+                return self.scanner_triage
+            findings = self.scanner_findings()
+            verdicts, scored = {}, 0
+            if findings and "decisions" in self.features:
+                for start in range(0, len(findings), 60):
+                    group = findings[start:start + 60]
+                    cards = {f"f{i}": {"title": str(f.get("title") or "")[:200], "category": f.get("category"),
+                        "severity": f.get("severity"), "reported_severity": f.get("reported_severity"),
+                        "tool": (f.get("evidence") or [{}])[0].get("tool"),
+                        "rule": (f.get("evidence") or [{}])[0].get("rule"),
+                        "location": f.get("location")} for i, f in enumerate(group)}
+                    questions = {key: {"type": "score", "instructions":
+                        "Prioritize this imported scanner finding for source review. A scanner match is a lead, not a "
+                        "confirmed vulnerability; weigh severity, rule precision and whether the location is production "
+                        "code reachable from untrusted input. Do not call it real or false without reading the source.",
+                        "criteria": ["Clear false positive, or test, example or generated code",
+                            "Low-value or style issue with no security impact",
+                            "Plausible but needs the source to confirm reachability",
+                            "Likely real, near untrusted input or sensitive state; schedule a source trace",
+                            "High-severity, precise rule on reachable production code; review immediately"]}
+                        for key in cards}
+                    try:
+                        result = self.post("v1/decisions", {"model": DECIDER,
+                            "state": json.dumps({"findings": cards}, ensure_ascii=False), "questions": questions},
+                            "decisions:scanner_triage",
+                            lambda usage: (usage.get("input_tokens") or usage.get("total_tokens") or 0) * DECIDER_USD_PER_TOKEN)
+                        for i, finding in enumerate(group):
+                            score = ((result.get("answers") or {}).get(f"f{i}") or {}).get("score")
+                            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                                verdicts[finding["id"]] = round(score, 3)
+                                scored += 1
+                    except RuntimeError as exc:
+                        self.errors.append(f"Scanner finding triage stopped after {scored} findings: {exc}")
+                        break
+            self.scanner_triage = {"total": len(findings), "triaged": scored,
+                "complete": scored == len(findings), "priority_by_id": verdicts}
+            return self.scanner_triage
+
+    def scanner_leads(self, prefix, limit=30):
+        triage = self.triage_scanner_findings()["priority_by_id"]
         leads = []
-        for finding in (self.report.get("security_review") or {}).get("findings") or []:
-            if not isinstance(finding, dict) or finding.get("category") == "perplexity_source_audit":
-                continue
+        for finding in self.scanner_findings():
             location = finding.get("location") or {}
             file = location.get("file") or ""
             dependency = next((item.get("dependency") for item in finding.get("evidence") or []
@@ -1216,11 +1267,11 @@ class Toolkit:
             if prefix and not ((file and inside(file, prefix)) or dependency):
                 continue
             leads.append({"title": str(finding.get("title") or "")[:160], "severity": finding.get("severity"),
-                "file": file or None, "line": location.get("line"),
+                "file": file or None, "line": location.get("line"), "triage_priority": triage.get(finding["id"]),
                 "dependency": dependency.get("package") if isinstance(dependency, dict) else None})
-            if prefix and len(leads) >= limit:
-                break
-        return leads
+        # Highest triage priority first, so the most review-worthy findings reach the wave even when capped.
+        leads.sort(key=lambda lead: -(lead["triage_priority"] if lead["triage_priority"] is not None else -1))
+        return leads[:limit] if prefix else leads
 
     # ---- semgrep ---------------------------------------------------------
     def semgrep(self, queries, prefix="", stage="plan"):

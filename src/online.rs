@@ -840,13 +840,14 @@ impl Session {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .take(2)
         {
-            if seeded.len() < usize::from(self.search_batches) {
-                seeded.push(format!(
-                    "{id} official advisory affected versions remediation verification"
-                ));
+            // The search budget bounds how many advisory IDs get a dedicated query; no arbitrary cap.
+            if seeded.len() >= usize::from(self.search_batches) {
+                break;
             }
+            seeded.push(format!(
+                "{id} official advisory affected versions remediation verification"
+            ));
         }
         if seeded.is_empty()
             && scanner_signals["counts"]

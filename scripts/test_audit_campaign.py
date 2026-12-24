@@ -176,7 +176,40 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(out["coverage"]["dependency_review"]["advisory_leads_with_all_recorded_use_sites_read"], 0)
         self.assertEqual(out["coverage"]["historical_fix_review"]["state"], "partial")
 
+    def test_scanner_equivalence_and_historical_check_coverage(self):
+        state = {
+            "scanner_triage": {"total": 5, "triaged": 4, "complete": False,
+                "priority_by_id": {"S-1": 4.0, "S-2": 1.0}},
+            "areas": [{
+                "equivalence_reviews": [{"pattern": "IDOR", "applies": "equivalent_found"},
+                                        {"pattern": "SSRF", "applies": "not_applicable"}],
+                "lead_reviews": [
+                    {"lead_id": "c0ffee", "state": "source_reviewed",
+                     "checks_completed": ["patched_path_bypass", "similar_paths"]},
+                    {"lead_id": "dead", "state": "source_reviewed",
+                     "checks_completed": ["patched_path_bypass"]}]}],
+            "supply_chain_review": {"historical_fix_review": {"state": "complete",
+                "fixes": [{"commit": "c0ffee"}, {"commit": "dead"}]}}}
+        report = {"coverage": {}, "findings": [{"id": "S-1"}, {"id": "S-2"}, {"id": "S-9"}]}
+        audit_campaign.add_supply_coverage(report, state)
+        cov = report["coverage"]
+        # Every scanner finding processed, and each finding carries its decider priority.
+        self.assertEqual(cov["scanner_findings"],
+            {"total": 5, "triaged": 4, "complete": False, "high_priority": 1})
+        self.assertEqual(report["findings"][0]["scanner_triage_priority"], 4.0)
+        # Cross-project equivalence is recorded.
+        self.assertEqual((cov["cross_project_equivalence"]["assessments"],
+            cov["cross_project_equivalence"]["equivalent_found"]), (2, 1))
+        # The two historical-fix checks are tracked independently.
+        h = cov["historical_fix_review"]
+        self.assertEqual((h["fixes_bypass_checked"], h["fixes_similar_paths_checked"],
+            h["fixes_both_checks_complete"]), (2, 1, 1))
+        acts = report["next_actions"]
+        self.assertTrue(any("scanner finding" in a for a in acts))
+        self.assertTrue(any("patched-path bypass" in a for a in acts))
+
     def test_import_coverage_requires_every_recorded_line_across_passes(self):
+
         sites = [{"path": "a.py", "first_line": 5}, {"path": "b.py", "first_line": 40}]
         lead = {"lead_id": "sample", "use_sites_complete": True, "possibly_used_at": sites}
         areas = [{"tool_summary": {"read_paths": ["a.py", "b.py"],

@@ -345,6 +345,19 @@ def impact_sentence(impact):
 
 def add_supply_coverage(review, state):
     """Project recorded evidence without inferring line reads from file names."""
+    # Every imported scanner finding is classified by the decider; record that each was processed.
+    triage = state.get("scanner_triage") or {}
+    priority = triage.get("priority_by_id") or {}
+    if triage:
+        for finding in review.get("findings") or []:
+            if isinstance(finding, dict) and finding.get("id") in priority:
+                finding["scanner_triage_priority"] = priority[finding["id"]]
+        review["coverage"]["scanner_findings"] = {"total": triage.get("total", 0),
+            "triaged": triage.get("triaged", 0), "complete": triage.get("complete", False),
+            "high_priority": sum(1 for score in priority.values() if score >= 3)}
+        if not triage.get("complete") and triage.get("total"):
+            review.setdefault("next_actions", []).append(
+                f"{triage.get('total', 0) - triage.get('triaged', 0)} imported scanner finding(s) were not triaged by the decider; complete the scanner triage.")
     supply = state.get("supply_chain_review") or {}
     if not supply:
         return
@@ -353,12 +366,37 @@ def add_supply_coverage(review, state):
     lead_reviews = [lead for area in state["areas"] for lead in area.get("lead_reviews") or []]
     reviewed_lead_ids = {lead["lead_id"] for lead in lead_reviews
         if lead.get("lead_id") and lead.get("state") == "source_reviewed"}
+    if any("equivalence_reviews" in area for area in state.get("areas") or []):
+        equivalence = [item for area in state["areas"] for item in area.get("equivalence_reviews") or []]
+        review["coverage"]["cross_project_equivalence"] = {
+            "assessments": len(equivalence),
+            "equivalent_found": sum(item.get("applies") == "equivalent_found" for item in equivalence),
+            "not_applicable": sum(item.get("applies") == "not_applicable" for item in equivalence),
+            "unknown": sum(item.get("applies") == "unknown" for item in equivalence),
+            "areas_with_assessment": sum(1 for area in state["areas"] if area.get("equivalence_reviews"))}
+        if not equivalence:
+            review.setdefault("next_actions", []).append(
+                "No comparable-project vulnerability classes were transferred to this project; run the equivalence step with public research enabled.")
     if history:
         historical_ids = {fix["commit"] for fix in history.get("fixes") or [] if fix.get("commit")}
+        # Track the two historical-fix checks independently, not just that a fix was reviewed.
+        reviewed_history = [lead for lead in lead_reviews
+            if lead.get("lead_id") in historical_ids and lead.get("state") == "source_reviewed"]
+        both_checks = sum({"patched_path_bypass", "similar_paths"} <= set(lead.get("checks_completed") or [])
+            for lead in reviewed_history)
         review["coverage"]["historical_fix_review"] = {"state": history.get("state"),
             "matching_commits": history.get("matching_commits"), "truncated": history.get("truncated"),
             "fixes_in_current_source": len(history.get("fixes") or []),
-            "fixes_source_reviewed": len(historical_ids & reviewed_lead_ids)}
+            "fixes_source_reviewed": len(historical_ids & reviewed_lead_ids),
+            "fixes_bypass_checked": sum("patched_path_bypass" in (lead.get("checks_completed") or [])
+                for lead in reviewed_history),
+            "fixes_similar_paths_checked": sum("similar_paths" in (lead.get("checks_completed") or [])
+                for lead in reviewed_history),
+            "fixes_both_checks_complete": both_checks}
+        incomplete = len(reviewed_history) - both_checks
+        if incomplete > 0:
+            review.setdefault("next_actions", []).append(
+                f"{incomplete} prior security fix(es) were reviewed without completing both the patched-path bypass check and the similar-path sweep.")
         if history.get("shallow_history"):
             review.setdefault("next_actions", []).append("The checkout has shallow Git history. Supply a full checkout.")
         if history.get("truncated"):
@@ -537,6 +575,7 @@ def run(args):
     if not budget.reached and not prepared:
         if toolkit:
             state["supply_chain_review"] = toolkit.supply_chain_review()
+            state["scanner_triage"] = toolkit.triage_scanner_findings()
         else:
             rows, unresolved = supply_chain_review.dependencies(base)
             rows, excluded = supply_chain_review.registry_packages(root, rows)

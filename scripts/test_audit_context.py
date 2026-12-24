@@ -118,10 +118,33 @@ class ToolkitTest(unittest.TestCase):
         self.assertIn("error", kit.call("research_public_sources", {"queries": ["q"], "sites": ["not a site"]}))
         self.assertIsNone(self.toolkit(set()).call("research_public_sources", {"queries": ["q"], "sites": []}))
 
+    def test_every_scanner_finding_is_triaged_and_leads_are_prioritized(self):
+        report = {"security_review": {"findings": [
+            {"id": "S-1", "title": "SQLi", "severity": "high", "category": "sast",
+             "location": {"file": "app/orders/db.py", "line": 10}, "evidence": [{"tool": "semgrep", "rule": "sqli"}]},
+            {"id": "S-2", "title": "weak hash", "severity": "low", "category": "sast",
+             "location": {"file": "app/orders/util.py", "line": 3}, "evidence": [{"tool": "semgrep", "rule": "md5"}]},
+            {"id": "S-3", "title": "lodash advisory", "severity": "medium", "category": "sca",
+             "location": {"file": "lodash", "line": 0},
+             "evidence": [{"tool": "npm-audit", "rule": "GHSA-x", "dependency": {"package": "lodash"}}]},
+            {"id": "P-1", "title": "source candidate", "category": "perplexity_source_audit",
+             "location": {"file": "x", "line": 1}}]}}
+        kit = self.toolkit({"decisions"}, report,
+            {"decisions:scanner_triage": {"f0": {"score": 4.0}, "f1": {"score": 0.3}, "f2": {"score": 2.5}}})
+        triage = kit.triage_scanner_findings()
+        # Every imported scanner finding is scored; the source-audit candidate is not a scanner import.
+        self.assertEqual((triage["total"], triage["triaged"], triage["complete"]), (3, 3, True))
+        self.assertEqual(triage["priority_by_id"], {"S-1": 4.0, "S-2": 0.3, "S-3": 2.5})
+        leads = kit.scanner_leads("app/orders")
+        self.assertEqual([lead["title"] for lead in leads], ["SQLi", "lodash advisory", "weak hash"])
+        self.assertEqual(kit.triage_scanner_findings()["triaged"], 3)  # cached, no second pass
+        self.assertEqual(len([c for c in kit.calls if c[1] == "decisions:scanner_triage"]), 1)
+
     def test_decisions_rank_areas_and_screen_candidates(self):
+
         catalog = [{"prefix": "app/pages", "file_count": 1, "sample_paths": ["app/pages/content.py"], "priority_score": 20.0},
                    {"prefix": "app/orders", "file_count": 1, "sample_paths": ["app/orders/views.py"], "priority_score": 10.0}]
-        report = {"security_review": {"findings": [{"title": "Tainted SQL", "severity": "high", "category": "sast",
+        report = {"security_review": {"findings": [{"id": "S-1", "title": "Tainted SQL", "severity": "high", "category": "sast",
             "location": {"file": "app/orders/views.py", "line": 2}}]}}
         kit = self.toolkit({"embeddings", "decisions", "research"}, report,
             {"decisions:screen": {"shown": {"noul": 0.01}, "guarded": {"noul": 0.9}, "severity": {"score": 1.0}}})

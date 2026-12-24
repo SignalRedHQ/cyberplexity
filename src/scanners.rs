@@ -639,7 +639,7 @@ pub fn signals(report: &Value) -> Value {
             }
         }
     }
-    json!({"counts":counts,"public_ids":public_ids.into_iter().take(8).collect::<Vec<_>>(),"unverified":true})
+    json!({"counts":counts,"public_ids":public_ids.into_iter().collect::<Vec<_>>(),"unverified":true})
 }
 
 pub fn handoff(

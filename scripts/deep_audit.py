@@ -63,17 +63,29 @@ CANDIDATE = {"type": "object", "properties": {
 LEAD_REVIEW = {"type": "object", "properties": {
     "lead_id": {"type": "string"},
     "conclusion": {"type": "string", "enum": ["caller_path_supported", "guard_blocks_path", "not_used_in_scope", "unknown"]},
+    # For a historical fix only: which of the two completeness checks were finished.
+    # patched_path_bypass = the repaired path still permits a bypass; similar_paths = other
+    # current paths miss the repaired invariant. Empty for a dependency advisory lead.
+    "checks_completed": {"type": "array", "items": {"type": "string",
+        "enum": ["patched_path_bypass", "similar_paths"]}},
     "reason": {"type": "string"}, "next_check": {"type": "string"},
     "references": {"type": "array", "items": REF}},
-    "required": ["lead_id", "conclusion", "reason", "next_check", "references"], "additionalProperties": False}
+    "required": ["lead_id", "conclusion", "checks_completed", "reason", "next_check", "references"], "additionalProperties": False}
+# One transfer of a vulnerability class known in comparable projects onto this project's code.
+EQUIVALENCE_REVIEW = {"type": "object", "properties": {
+    "pattern": {"type": "string"}, "source": {"type": "string"},
+    "applies": {"type": "string", "enum": ["equivalent_found", "not_applicable", "unknown"]},
+    "reason": {"type": "string"}, "references": {"type": "array", "items": REF}},
+    "required": ["pattern", "source", "applies", "reason", "references"], "additionalProperties": False}
 AREA_SCHEMA = {"type": "object", "properties": {
     "purpose": {"type": "string"}, "actors": {"type": "array", "items": {"type": "string"}},
     "assets": {"type": "array", "items": {"type": "string"}}, "invariants": {"type": "array", "items": {"type": "string"}},
     "entry_points": {"type": "array", "items": {"type": "string"}}, "inputs": {"type": "array", "items": {"type": "string"}},
     "state_changes": {"type": "array", "items": {"type": "string"}}, "guards": {"type": "array", "items": {"type": "string"}},
     "candidates": {"type": "array", "items": CANDIDATE}, "gaps": {"type": "array", "items": {"type": "string"}},
-    "lead_reviews": {"type": "array", "items": LEAD_REVIEW}},
-    "required": ["purpose", "actors", "assets", "invariants", "entry_points", "inputs", "state_changes", "guards", "candidates", "gaps", "lead_reviews"], "additionalProperties": False}
+    "lead_reviews": {"type": "array", "items": LEAD_REVIEW},
+    "equivalence_reviews": {"type": "array", "items": EQUIVALENCE_REVIEW}},
+    "required": ["purpose", "actors", "assets", "invariants", "entry_points", "inputs", "state_changes", "guards", "candidates", "gaps", "lead_reviews", "equivalence_reviews"], "additionalProperties": False}
 # The last value is the opposite of the middle two: the code breaks something the documentation promises.
 DESIGN_INTENT = ("not_documented", "documented_as_intended", "outside_documented_security_model",
     "violates_documented_guarantee")
@@ -838,7 +850,8 @@ def audit(args):
                 f"Previously read paths: {json.dumps(sorted(previously_read)[:60])}; prior open gaps: {json.dumps([gap for row in previous[-2:] for gap in row.get('gaps', [])][:12])}\n"
                 f"Existing static leads (possibly incomplete): {json.dumps(summarize_evidence(report, prefix))}\n"
                 f"Context leads from Embeddings, Semgrep, scanners, dependency advisories and prior security-fix diffs (unverified): {json.dumps(context, ensure_ascii=False)}\n"
-                "For each supplied dependency advisory or historical fix, return a lead_reviews entry keyed by its lead_id. Trace caller, guard and attacker input before concluding a dependency path is reachable; an import alone is not enough. For a historical fix, inspect the patched path for an incomplete repair or bypass, then search for similar current paths that lack the repaired invariant; state which checks you completed. Use unknown and a specific gap if you cannot finish. Quote source lines you actually read and name the next focused check, choosing a language-appropriate verifier such as Miri for Rust undefined behavior. A lead review is not a confirmed vulnerability.\n"
+                "For each supplied dependency advisory or historical fix, return a lead_reviews entry keyed by its lead_id. Trace caller, guard and attacker input before concluding a dependency path is reachable; an import alone is not enough. For a historical fix, do both checks and list the ones you finished in checks_completed: 'patched_path_bypass' (the repaired path still permits a bypass) and 'similar_paths' (other current paths miss the repaired invariant); leave checks_completed empty for a dependency lead. Use unknown and a specific gap if you cannot finish. Quote source lines you actually read and name the next focused check, choosing a language-appropriate verifier such as Miri for Rust undefined behavior. A lead review is not a confirmed vulnerability.\n"
+                "In equivalence_reviews, transfer vulnerability classes reported in comparable projects of this kind onto this code: name the pattern and where it is known (source), then record whether an equivalent path exists here (applies: equivalent_found, not_applicable or unknown) with quoted lines. Use research_public_sources for peer findings when that tool is offered. Record at least the classes most relevant to this area; an empty list means you found none worth transferring.\n"
                 + (f"Relevant code, already read and quotable: {json.dumps(seeded, ensure_ascii=False)}\n" if seeded else ""))
             for row in known_cases:
                 toolkit.remember(row)
@@ -940,16 +953,30 @@ def audit(args):
                 conclusion = raw.get("conclusion", "unknown")
                 sufficient = len(refs) >= (2 if conclusion == "caller_path_supported" else 1)
                 status = "source_reviewed" if sufficient and conclusion != "unknown" else "unresolved"
+                checks = sorted({c for c in (raw.get("checks_completed") or [])
+                    if c in ("patched_path_bypass", "similar_paths")})
                 lead_reviews.append({"lead_id": lead_id, "conclusion": conclusion if status == "source_reviewed" else "unknown",
-                    "state": status, "reason": trimmed(raw.get("reason"), 500),
+                    "state": status, "checks_completed": checks, "reason": trimmed(raw.get("reason"), 500),
                     "next_check": trimmed(raw.get("next_check"), 400), "references": refs})
                 if status != "source_reviewed":
                     open_gaps.append(f"Lead {lead_id}: source path or guard remains unverified")
             for lead_id in sorted(expected_leads - reviewed_leads):
                 lead_reviews.append({"lead_id": lead_id, "conclusion": "unknown", "state": "not_reviewed",
-                    "reason": "No source-backed review returned in this area",
+                    "checks_completed": [], "reason": "No source-backed review returned in this area",
                     "next_check": "Trace the advisory or prior fix through current source", "references": []})
                 open_gaps.append(f"Lead {lead_id}: not reviewed in this area")
+            # Cross-project equivalence: transfers of comparable-project finding classes onto this code.
+            equivalence_reviews = []
+            for raw in combined("equivalence_reviews", 16):
+                if not isinstance(raw, dict) or not str(raw.get("pattern") or "").strip():
+                    continue
+                applies = raw.get("applies") if raw.get("applies") in (
+                    "equivalent_found", "not_applicable", "unknown") else "unknown"
+                erefs = grounded_refs(raw, inspector) if applies == "equivalent_found" else []
+                equivalence_reviews.append({"pattern": trimmed(raw.get("pattern"), 200),
+                    "source": trimmed(raw.get("source"), 200),
+                    "applies": applies if not (applies == "equivalent_found" and not erefs) else "unknown",
+                    "reason": trimmed(raw.get("reason"), 400), "references": erefs})
             open_gaps = open_gaps[:24]
             read_target_met = files_read() >= target
             area_state = ("sampled_with_gaps" if open_gaps or not read_target_met
@@ -963,6 +990,7 @@ def audit(args):
                 "entry_points": combined("entry_points"), "inputs": combined("inputs"),
                 "state_changes": combined("state_changes"), "guards": combined("guards"),
                 "gaps": open_gaps, "lead_reviews": lead_reviews,
+                "equivalence_reviews": equivalence_reviews,
                 "tool_summary": inspector.summary(), "candidate_ids": []}
             if toolkit:
                 area_record.update(model=model, route=route, candidates_by_pass=per_pass,
