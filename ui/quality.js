@@ -41,6 +41,22 @@ function previousEvidence(item){
  return `<small>${esc([item.change,...lines].join(' · '))}</small>`;
 }
 let reviewEdited=false;
+let reviewRevision=0;
+function warnOnExit(event){
+ event.preventDefault();
+ event.returnValue=true;
+}
+function setReviewEdited(value){
+ if(value)reviewRevision++;
+ reviewEdited=value;
+ if(value)window.addEventListener('beforeunload',warnOnExit);
+ else window.removeEventListener('beforeunload',warnOnExit);
+}
+function reviewHistory(item){
+ if(!item.actions.length)return '';
+ const history=item.actions.map(a=>`<small>${esc(a.at)} · ${esc(a.status)}</small>`).join('');
+ return `<details><summary>Review history (${item.actions.length})</summary>${history}</details>`;
+}
 function reviewState(item) {
  return item.actions.at(-1)?.status || 'Open';
 }
@@ -71,12 +87,11 @@ function showQuality(){
  });
  const draw=entries=>table(['Evidence','Priority','Status'],entries.map(row=>{
     const item=q.items[row.index],loc=item.location;
-    const history=item.actions.map(a=>`<small>${esc(a.at)} · ${esc(a.status)}</small>`).join('');
     const manifests=loc.properties?.filter(p=>p.name==='cyberplexity:manifest').map(p=>p.value).join(', ');
     return [
        `<strong>${esc(row.target)}</strong><small>${esc(row.tool)} · ${esc(row.rule)}${item.occurrences>1?' × '+item.occurrences:''}</small><div>${esc(item.message)}</div>`+
        (row.detail?`<small>${esc(row.detail)} · ${esc(manifests)}</small>`:'')+
-       previousEvidence(item)+(history?`<details><summary>Review history (${item.actions.length})</summary>${history}</details>`:''),
+       previousEvidence(item)+`<div class="review-history">${reviewHistory(item)}</div>`,
        badge(item.priority,item.priority==='First')+'<small>'+(item.probability?.toFixed(3)??'Unscored')+'</small>'+scoreDetails(item),
        `<select data-item="${row.index}" aria-label="Review status for ${esc(row.target)}">${['Open','In progress','Deferred','Reviewed'].map(s=>`<option ${s===row.status?'selected':''}>${s}</option>`).join('')}</select>`
     ];
@@ -92,21 +107,49 @@ function showQuality(){
  const priority=filter('priority',metrics.slice(0,3).map(([name])=>name));
  const status=filter('status',['Open','In progress','Deferred','Reviewed']);
  const change=filter('change',[...new Set(rows.map(row=>row.change).filter(Boolean))]);
- list('Review queue',rows,row=>row.tool,draw,null,row=>
+ const refreshRows=list('Review queue',rows,row=>row.tool,draw,null,row=>
    (!priority.value||priority.value===row.priority)&&(!status.value||status.value===row.status)&&(!change.value||change.value===row.change));
  $('.filters').append(priority,status);
  if(q.comparison)$('.filters').append(change);
- $('#list').addEventListener('change',event=>{
+ function changeStatus(event){
     const control=event.target.closest('select[data-item]');
     if(!control)return;
     const row=rows[Number(control.dataset.item)];
+    if(!row||row.status===control.value)return;
+    const fromReader=reader.contains(control);
+    const position=[...document.querySelectorAll('#list select[data-item]')].findIndex(el=>el.dataset.item===control.dataset.item);
     row.status=control.value;
     q.items[row.index].actions.push({status:row.status,at:new Date().toISOString()});
-    reviewEdited=true;
+    setReviewEdited(true);
     $('#changes').textContent='Unsaved changes. Export JSON before closing the page.';
     update();
-    $('.filters input').oninput();
- });
+    refreshRows();
+    // A status filter may have moved this entry out of the visible list.
+    const restoreFocus=()=>{
+     const controls=document.querySelectorAll('#list select[data-item]');
+     const same=$('#list select[data-item="'+row.index+'"]');
+     const next=same||controls[position]||controls[controls.length-1];
+     const target=fromReader?next?.closest('tr')?.querySelector('.inspect'):next;
+     (target||$('.filters input')).focus({preventScroll:true});
+    };
+    if(!fromReader){restoreFocus();return}
+    const history=reader.querySelector('.review-history');
+    if(history){
+     history.innerHTML=reviewHistory(q.items[row.index]);
+     history.querySelector('details').open=true;
+    }
+    let notice=reader.querySelector('.review-notice');
+    if(!notice){
+     notice=document.createElement('small');
+     notice.className='review-notice';
+     notice.setAttribute('role','status');
+     control.after(notice);
+    }
+    notice.textContent=$('#changes').textContent;
+    reader.onclose=()=>{reader.onclose=null;restoreFocus()};
+ }
+ $('#list').addEventListener('change',changeStatus);
+ reader.onchange=changeStatus;
  if(q.sbom){
    const stats=new Map();
    for(const p of packages){

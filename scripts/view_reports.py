@@ -33,6 +33,11 @@ def standard_script() -> bytes:
     return script.encode()
 
 
+def viewer_script() -> bytes:
+    """Install the shared renderer once. Each snapshot gets a fresh function scope."""
+    return b"window.renderCyberplexityReport = function(){\n" + standard_script() + b"\n};\n"
+
+
 def is_report_path(path: Path) -> bool:
     return (path.name.endswith((".json", ".json.gz"))
             and not path.parent.is_symlink() and not path.is_symlink() and path.is_file())
@@ -265,8 +270,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_bytes(result[0], "application/json; charset=utf-8")
         elif route == "/assets/app.js":
-            # A function scope lets the live viewer run the renderer again for a newer report.
-            self.send_bytes(b"(()=>{\n" + standard_script() + b"\n})();\n", "text/javascript; charset=utf-8")
+            self.send_bytes(viewer_script(), "text/javascript; charset=utf-8")
         else:
             assets = {"/assets/projects.js": ("viewer/projects.js", "text/javascript"),
                       "/assets/run.js": ("viewer/run.js", "text/javascript"),

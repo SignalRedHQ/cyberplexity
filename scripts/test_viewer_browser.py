@@ -1,0 +1,180 @@
+"""Optional offline browser checks. Run with Playwright and a locally installed Chromium."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from urllib.parse import urlsplit
+
+import render_report_html
+import view_reports
+
+try:
+    from playwright.sync_api import sync_playwright
+except ModuleNotFoundError:
+    sync_playwright = None
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def example_report():
+    items = [
+        {"location": {"file": f"sample-{i}.txt", "line": i + 1}, "tool": "formatting",
+         "message": f"Spacing note {i}", "rule": "spacing", "priority": "Review", "actions": []}
+        for i in range(126)
+    ]
+    components = [{"name": f"item-{i}", "version": "1", "kind": "locked"} for i in range(130)]
+    return {
+        "schema_version": 8, "project": "Sample", "generated_at": "2025-01-01T00:00:00Z",
+        "mode": "offline", "scope": "Synthetic records", "decision": "no_flags_in_checked_evidence",
+        "summary": {"tests": {"passed": 0, "failed": 0, "skipped": 0}, "source_files_checked": 0},
+        "inventory": {"manifests": [{"manifest": "example.json", "components": components}], "rust_files": 0},
+        "quality": {"items": items, "duplicates": 0, "ignored": 0, "sources": ["Example"]},
+        "matches": [], "unreadable": [], "trace": [], "imported_results": [], "research": {},
+    }
+
+
+@unittest.skipUnless(sync_playwright, "Optional Playwright browser checks")
+class ViewerBrowserTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        playwright = sync_playwright().start()
+        cls.addClassCleanup(playwright.stop)
+        engine = getattr(playwright, os.environ.get("VIEWER_TEST_BROWSER", "chromium"))
+        if not Path(engine.executable_path).is_file():
+            raise unittest.SkipTest("Playwright browser not installed")
+        cls.browser = engine.launch()
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        self.page = self.browser.new_page()
+        self.addCleanup(self.page.close)
+        self.page.set_default_timeout(5000)
+        self.errors = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.report = example_report()
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def standalone(self, section):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "report.html"
+        path.write_text(render_report_html.render(self.report, ROOT), encoding="utf-8")
+        self.page.route("https://**/*", lambda route: route.abort())
+        self.page.route("http://**/*", lambda route: route.abort())
+        self.page.goto(path.as_uri() + "#" + section)
+
+    def viewer(self, section):
+        """Serve only the viewer assets and simulated local records, without a live server."""
+        self.asset_loads = 0
+        self.progress = {"status": "running", "snapshot": "first", "updated": 1, "elapsed": 10,
+                         "tools": [], "wave": 1, "total": 3, "done": 0, "events": 0, "passes": 0, "errors": 0}
+
+        def serve(route):
+            path = urlsplit(route.request.url).path
+            if path == "/api/reports":
+                return route.fulfill(json={"reports": [{"path": "example/report.json", "label": "Test",
+                                                        "watch": True, "project": "example"}]})
+            if path == "/api/progress":
+                return route.fulfill(json=self.progress)
+            if path == "/reports/example/report.json":
+                return route.fulfill(json=self.report)
+            if path == "/assets/app.js":
+                self.asset_loads += 1
+                return route.fulfill(body=view_reports.viewer_script(), content_type="text/javascript")
+            if path == "/":
+                return route.fulfill(path=ROOT / "viewer/index.html")
+            if path.startswith("/assets/"):
+                name = Path(path).name
+                asset = ROOT / "viewer" / name
+                if not asset.is_file():
+                    asset = ROOT / "ui" / ("aws_audit.css" if name == "aws.css" else name)
+                if asset.is_file():
+                    return route.fulfill(path=asset)
+            self.errors.append(f"Unexpected request {path}")
+            route.abort()
+
+        self.page.route("**/*", serve)
+        self.page.goto("https://viewer.example/#" + section)
+        self.page.locator("#counter").wait_for()
+
+    def test_refresh_reuses_renderer_and_preserves_view(self):
+        self.viewer("inventory")
+        page = self.page
+        page.locator(".filters input").fill("item-")
+        page.locator("#more").click()
+        page.locator("#theme").click()
+        self.report["project"] = "New snapshot"
+        self.assertTrue(page.evaluate("refreshReport('example/report.json')"))
+        self.assertEqual(page.locator("#project").inner_text(), "New snapshot")
+        self.assertEqual(page.locator(".filters input").input_value(), "item-")
+        self.assertIn("100 of 130", page.locator("#counter").inner_text())
+        self.assertEqual(page.locator("dialog.report-reader").count(), 1)
+        self.assertEqual(self.asset_loads, 1)
+        self.assertTrue(page.locator("html.dark").count())
+
+    def test_refresh_cannot_discard_an_edit_made_during_download(self):
+        self.viewer("quality")
+        page = self.page
+        requests = []
+        page.route("**/reports/example/report.json", lambda route: requests.append(route))
+        with page.expect_request("**/reports/example/report.json"):
+            page.evaluate("() => { window.inFlight=refreshReport('example/report.json') }")
+        row = page.locator("#list select[data-item]").first
+        row.select_option("Deferred")
+        row.blur()
+        requests[0].fulfill(json=self.report)
+        self.assertFalse(page.evaluate("window.inFlight"))
+        self.assertEqual(row.input_value(), "Deferred")
+        self.assertTrue(page.evaluate("window.cyberplexityApp.edited()"))
+
+    def test_table_and_dialog_edits_reach_the_same_export(self):
+        self.standalone("quality")
+        page = self.page
+        page.locator("#more").click()
+        row = page.locator('#list select[data-item="62"]')
+        row.select_option("Deferred")
+        self.assertEqual(page.locator("#list select[data-item]").count(), 100)
+        self.assertTrue(row.evaluate("(control) => control === document.activeElement"))
+        row.locator("xpath=ancestor::tr").locator(".inspect").click()
+        modal = page.locator("dialog.report-reader")
+        modal.locator("select[data-item]").select_option("Reviewed")
+        self.assertEqual(row.input_value(), "Reviewed")
+        self.assertIn("Review history (2)", modal.inner_text())
+        self.assertTrue(page.evaluate("window.cyberplexityApp.edited()"))
+        page.keyboard.press("Escape")
+        with page.expect_download() as download:
+            page.locator("#save").click()
+        data = json.loads(download.value.path().read_bytes())
+        self.assertEqual([a["status"] for a in data["quality"]["items"][62]["actions"]],
+                         ["Deferred", "Reviewed"])
+        self.assertFalse(page.evaluate("window.cyberplexityApp.edited()"))
+
+    def test_filtered_edit_keeps_an_accessible_control(self):
+        self.standalone("quality")
+        self.page.locator('select[aria-label="Filter status"]').select_option("Open")
+        self.page.locator('#list select[data-item="0"]').select_option("Reviewed")
+        self.assertEqual(self.page.locator('#list select[data-item="0"]').count(), 0)
+        self.assertEqual(self.page.evaluate("document.activeElement.dataset.item"), "1")
+        self.assertIn("125", self.page.locator("#counter").inner_text())
+
+    def test_list_count_separates_rendered_matching_and_total(self):
+        self.page.set_viewport_size({"width": 360, "height": 800})
+        self.standalone("inventory")
+        page = self.page
+        counter = page.locator("#counter")
+        self.assertIn("50 of 130", counter.inner_text())
+        page.locator("#more").click()
+        self.assertIn("100 of 130", counter.inner_text())
+        page.locator(".filters input").fill("item-12")
+        self.assertIn("11 of 11", counter.inner_text())
+        self.assertIn("130 total", counter.inner_text())
+        self.assertTrue(page.locator("#more").is_hidden())
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+
+if __name__ == "__main__":
+    unittest.main()

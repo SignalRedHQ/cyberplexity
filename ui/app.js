@@ -486,19 +486,27 @@ const eventTable=rows=>table(['Item','Check','Status'],rows.map(o=>[o.index==nul
 function list(title,rows,category,draw,onFilter,include=()=>true){
  const values=[...new Set(rows.map(category))].sort();
  $('#content').insertAdjacentHTML('beforeend',panel(title,`<div class="filters"><input type="search" placeholder="Filter ${title.toLowerCase()}…" aria-label="Search entries"><select aria-label="Filter category"><option value="">All categories</option>${values.map(x=>`<option>${esc(x)}</option>`).join('')}</select></div><div class="sub" id="counter" aria-live="polite"></div><br><div id="list"></div><button id="more">Load more ↓</button>`));
- let limit=50;
+ const filters=$('#content').lastElementChild.querySelector('.filters');
+ const input=filters.querySelector('input'),select=filters.querySelector('select');
+ const pageSize=50;
+ let limit=pageSize;
  function update(){
-  const q=$('.filters input').value.toLowerCase(),v=$('.filters select').value;
+  const q=input.value.toLowerCase(),v=select.value;
   const results=rows.filter(o=>include(o)&&(!v||category(o)===v)&&Object.values(o).join(' ').toLowerCase().includes(q));
   if(onFilter)onFilter(results);
   $('#list').innerHTML=draw(results.slice(0,limit));
   formatReportText($('#list'));
-  $('#counter').textContent=results.length+' of '+rows.length+' entries';
-  $('#more').style.display=results.length>limit?'inline-flex':'none';
+  const shown=Math.min(limit,results.length),remaining=results.length-shown;
+  const total=results.length===rows.length?'':` · ${fmt(rows.length)} total`;
+  $('#counter').textContent=`Showing ${fmt(shown)} of ${fmt(results.length)} ${results.length===1?'entry':'entries'}${total}`;
+  $('#more').style.display=remaining?'inline-flex':'none';
+  $('#more').textContent=`Show ${Math.min(remaining,pageSize)} more ↓`;
  }
- $('.filters input').oninput=$('.filters select').onchange=()=>{limit=50;update()};
- $('#more').onclick=()=>{limit+=50;update()};
+ input.oninput=select.onchange=()=>{limit=pageSize;update()};
+ $('#more').onclick=()=>{limit+=pageSize;update()};
+ rememberTable(title,filters,()=>limit,n=>{limit=n;update()});
  update();
+ return update;
 }
 function areaHistory(rows){
  const visits=new Map();
@@ -508,6 +516,22 @@ function areaHistory(rows){
   visits.get(key).push(row);
  }
  return [...visits.values()];
+}
+// Only carry local display choices between snapshots of the same report section.
+// Never replay user actions or copy editable report fields into a new snapshot.
+const tables=new Map();
+function rememberTable(name,filters,limit,redraw){
+ const controls=()=>[...filters.querySelectorAll('input[type=search],select')];
+ tables.set(name,{
+  read:()=>({visible:limit(),values:controls().map(control=>control.value)}),
+  restore:({visible,values})=>{
+   controls().forEach((control,i)=>{
+    const value=values[i];
+    if(value!=null&&(!control.options||[...control.options].some(o=>o.value===value)))control.value=value;
+   });
+   redraw(visible);
+  }
+ });
 }
 function pagedTablePanel(name,intro,headers,items,row,tableClass=''){
  $('#content').insertAdjacentHTML('beforeend',panel(name,`${intro}<div class="filters"><input class="page-search" type="search" placeholder="Filter records…" aria-label="Filter ${esc(name)}"></div><p class="page-count"></p><div class="page-results"></div><button class="page-more" type="button">Show 40 more</button>`));
@@ -522,6 +546,7 @@ function pagedTablePanel(name,intro,headers,items,row,tableClass=''){
   formatReportText(section.querySelector('.page-results'));
   more.hidden=matches.length<=limit;
  }
+ rememberTable(name,section.querySelector('.filters'),()=>limit,n=>{limit=n;render()});
  search.oninput=()=>{limit=40;render()};more.onclick=()=>{limit+=40;render()};render();
 }
 function auditCases(cases){
@@ -539,6 +564,7 @@ function auditCases(cases){
    `<details><summary>${esc(c.invariants.length)} invariants · ${esc(c.attack_ideas.length)} test ideas</summary>${c.invariants.map(i=>`<p>${esc(i.statement)} <small>${esc(i.kind)} · ${esc(i.validation_state)}</small></p>`).join('')}${c.attack_ideas.map(i=>`<p>${esc(i.class)}: ${esc(i.step)}</p>`).join('')}${(c.scanner_leads||[]).map(lead=>`<p>Scanner lead ${esc(lead.finding_id)} · ${esc(lead.association.replaceAll('_',' '))} · unverified</p>`).join('')}${c.unknowns.map(u=>`<p class="note">${esc(u)}</p>`).join('')}</details>`
   ]));
  }
+ rememberTable('Route audit cases',section.querySelector('.filters'),()=>limit,n=>{limit=n;render()});
  input.oninput=select.onchange=()=>{limit=40;render()};more.onclick=()=>{limit+=40;render()};render();
 }
 function agentReferencePanel(research){
@@ -569,7 +595,10 @@ function plan(){
 /*WORKFLOW*/
 /*AWS*/
 function route(){
+ tables.clear();
  if(reader.open)reader.close();
+ reader.onchange=null;
+ reader.onclose=null;
  clearInterval(timer);timer=null;const [hash,step,kind,...findingParts]=location.hash.slice(1).split('/'); const key=Object.hasOwn(nav,hash)?hash:'overview';
  $('nav').innerHTML=Object.entries(nav).map(([k,v])=>`<a href="#${k}" ${k===key?'aria-current="page"':''}>${icon(k)}${v}</a>`).join('');
  $('#section').textContent=nav[key];document.title=nav[key]+' · '+d.project+' · Cyberplexity';
@@ -703,12 +732,12 @@ function route(){
 $('#project').textContent=d.project;
 $('#scope').textContent=d.scope;
 $('#cube').innerHTML=icon('inventory');
-$('#theme').innerHTML=icon('moon');
+$('#theme').innerHTML=icon(document.documentElement.classList.contains('dark')?'sun':'moon');
 $('#theme').onclick=()=>{$('#theme').innerHTML=icon(document.documentElement.classList.toggle('dark')?'sun':'moon')};
 if(!$('#save').querySelector('svg'))$('#save').insertAdjacentHTML('afterbegin',icon('save'));
 $('#save').onclick=()=>{
  downloadJson(d,'cyberplexity-report.json');
- reviewEdited=false;
+ setReviewEdited(false);
  if($('#changes'))$('#changes').textContent='Export requested. Keep the downloaded JSON for the next review.';
 };
 function downloadJson(data,name){
@@ -718,5 +747,14 @@ function downloadJson(data,name){
 };
 window.onhashchange=route;
 // The live viewer re-runs this script with a newer report; it calls teardown first.
-window.cyberplexityApp={edited:()=>reviewEdited,teardown(){clearInterval(timer);timer=null;if(reader.open)reader.close();reader.remove()}};
+window.cyberplexityApp={
+ edited:()=>reviewEdited,revision:()=>reviewRevision,playing:()=>Boolean(timer),
+ view:()=>[...tables].map(([name,table])=>[name,table.read()]),
+ restore:view=>{for(const [name,state] of view)tables.get(name)?.restore(state)},
+ teardown(){
+  setReviewEdited(false);clearInterval(timer);timer=null;
+  if(reader.open)reader.close();
+  reader.remove();
+ }
+};
 route();

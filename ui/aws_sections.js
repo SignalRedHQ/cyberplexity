@@ -46,6 +46,7 @@ function awsFindings(selected){
   list.innerHTML=rows.length?rows.map(item=>awsFindingMarkup(item,item.id===selected)).join(''):'<p class="empty">No findings match the filter.</p>';
   counter.textContent=`Showing ${rows.length} of ${sorted.length} findings`;
  }
+ rememberTable('Saved findings',$('.aws-filter'),()=>null,update);
  input.addEventListener('input',update);select.addEventListener('change',update);update();
  if(selected){const target=[...list.querySelectorAll('.risk-anchor')].find(el=>el.dataset.riskId===selected);if(target)openReader(target.parentElement.querySelector('.inspect'));}
 }
