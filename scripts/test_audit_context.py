@@ -173,6 +173,13 @@ class ToolkitTest(unittest.TestCase):
             self.assertEqual(kit.plan_semgrep("lens", ["python"]), [])
             self.assertIn("error", kit.call("run_semgrep_pattern", {"language": "python", "pattern": "eval(...)", "prefix": ""}))
         self.assertTrue(any("Semgrep plan" in message for message in kit.errors))
+        # The pattern count per lens is configurable and far above the old hard-coded eight; the exact
+        # patterns the scout wrote are recorded for the report even when the local run cannot execute them.
+        self.assertGreater(audit_context.SEMGREP_PLAN_PATTERNS, 8)
+        plan_call = next(b for p, stage, b in kit.calls if stage == "orchestrator:semgrep_plan")
+        self.assertIn(f"up to {audit_context.SEMGREP_PLAN_PATTERNS} Semgrep patterns", plan_call["messages"][0]["content"])
+        self.assertEqual(kit.pattern_plans["lens"], [{"language": "python", "pattern": "eval(...)",
+            "purpose": "dynamic evaluation"}])
 
     def test_seed_covers_every_file_and_names_what_others_recorded(self):
         kit = self.toolkit({"embeddings"})

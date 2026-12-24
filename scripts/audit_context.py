@@ -72,6 +72,19 @@ CONTEXT_USD_PER_URL = 0.001
 SPECIALIST_CHARS = 7000
 SEMGREP_LANGUAGES = ("python", "javascript", "typescript", "go", "java", "rust", "ruby", "php", "csharp", "solidity",
     "cairo")
+
+
+def _env_int(name, default, low, high):
+    try:
+        return max(low, min(high, int(os.environ.get(name, str(default)))))
+    except ValueError:
+        return default
+
+
+# How many Semgrep patterns the scout plans per lens, and the most the runner accepts. Configurable:
+# the old hard-coded eight-per-lens narrowed pattern discovery with no way to widen it.
+SEMGREP_PLAN_PATTERNS = _env_int("CYBERPLEXITY_SEMGREP_PATTERNS_PER_LENS", 24, 1, 60)
+SEMGREP_MAX_RULES = max(SEMGREP_PLAN_PATTERNS + 4, 12)
 # USD per million input and output tokens, for endpoints that report tokens but no cost.
 PRICES = {"anthropic/claude-haiku-5-5": (0.10, 0.50), "anthropic/claude-sonnet-5-5": (2.0, 10.0),
     "anthropic/claude-opus-5-5": (4.0, 20.0), "openai/gpt-6-luna": (0.10, 0.50), "google/gemini-3.7-flash": (0.75, 3.75),
@@ -222,6 +235,7 @@ class Toolkit:
         self.lock = threading.Lock()
         self.setup = threading.RLock()  # one-time, campaign-wide derivations
         self.chunks, self.vectors, self.queries, self.searches, self.plans = [], None, {}, {}, {}
+        self.pattern_plans = {}
         self.doc_chunks, self.doc_vectors, self.security_model, self.known = [], None, "", []
         self.dependencies, self.supply_chain_state, self.known_ids = None, None, set()
         self.scanner_triage = None
@@ -1280,7 +1294,7 @@ class Toolkit:
         label = f"[scanners] Semgrep {phase} #{next(_semgrep_runs)}"
         binary = shutil.which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep")
         rules = []
-        for index, query in enumerate(queries[:10]):
+        for index, query in enumerate(queries[:SEMGREP_MAX_RULES]):
             language, pattern = str(query.get("language") or ""), str(query.get("pattern") or "")
             if language in SEMGREP_LANGUAGES and 3 <= len(pattern) <= 400:
                 rules.append({"id": f"q{index}", "languages": [language], "severity": "INFO",
@@ -1337,17 +1351,18 @@ class Toolkit:
         languages = [language for language in languages if language in SEMGREP_LANGUAGES]
         if "semgrep" not in self.features or not languages or lens in self.plans:
             return self.plans.get(lens, [])
-        prompt = ("Write up to eight Semgrep patterns that enumerate code shapes worth a human security review for this lens: "
+        prompt = (f"Write up to {SEMGREP_PLAN_PATTERNS} Semgrep patterns that enumerate code shapes worth a human security review for this lens: "
             f"{lens}. Languages present: {', '.join(languages)}. Review objective: {self.brief[:400] or 'general security audit'}. "
             "Use plain Semgrep pattern syntax with metavariables ($X) and ellipsis (...), one pattern per query, no YAML. "
+            "Cover the lens broadly: one pattern per distinct risky shape, for every language present. "
             "Prefer shapes that locate entry points, missing-check candidates and dangerous sinks over style issues. "
             "Reply with one query per line and nothing else, as: language ||| pattern ||| purpose in a few words.")
         matches = []
-        parts = [lens, languages, self.brief[:400], self.scout_model]
+        parts = [lens, languages, self.brief[:400], self.scout_model, SEMGREP_PLAN_PATTERNS]
         try:
             queries = self.recall("semgrep_plan", parts)
             if not isinstance(queries, list):
-                result = self.post("orchestrator/v1/chat/completions", {"model": self.scout_model, "max_tokens": 2500,
+                result = self.post("orchestrator/v1/chat/completions", {"model": self.scout_model, "max_tokens": 6000,
                     "messages": [{"role": "user", "content": prompt}]}, "orchestrator:semgrep_plan")
                 text = str(((result.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
                 queries = [dict(zip(("language", "pattern", "purpose"), (part.strip().strip("`") for part in line.split("|||"))))
@@ -1360,8 +1375,12 @@ class Toolkit:
                 self.errors.append("Semgrep plan: " + ran["error"])
         except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
             self.errors.append(f"Semgrep plan unavailable: {exc}")
+            queries = []
         with self.lock:
             self.plans[lens] = matches
+            # Record the exact patterns the scout wrote for this lens, so the report is auditable.
+            self.pattern_plans[lens] = [{"language": q.get("language"), "pattern": q.get("pattern"),
+                "purpose": q.get("purpose")} for q in (queries or []) if isinstance(q, dict)][:SEMGREP_MAX_RULES]
         return matches
 
     def pattern_leads(self, prefix, lens, limit=10):
@@ -1460,7 +1479,7 @@ class Toolkit:
             review_state="check_patched_and_similar_current_paths")
             for index, fix in enumerate(touching_fixes[:20])]
         if "semgrep" in self.features:
-            context["pattern_matches"] = [match for match in self.plans.get(lens, []) if mine(match["path"])][:10]
+            context["pattern_matches"] = [match for match in self.plans.get(lens, []) if mine(match["path"])][:SEMGREP_MAX_RULES]
         if "research" in self.features:
             context["scanner_and_dependency_leads"] = self.scanner_leads(prefix)
             context["public_research"] = self.research_notes(prefix)

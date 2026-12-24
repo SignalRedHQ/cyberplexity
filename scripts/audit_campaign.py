@@ -499,7 +499,8 @@ def render_report(base, state):
         "validation": state.get("validation", {}), "api_events": state["api_events"], "errors": state["errors"],
         "attack_chains": state.get("attack_chains", []), "documented_security_model": state.get("documented_security_model"),
         "tool_impact": audit_context.impact(state, state.get("perplexity_tools", [])),
-        "supply_chain_review": state.get("supply_chain_review", {})}
+        "supply_chain_review": state.get("supply_chain_review", {}),
+        "semgrep_pattern_plans": state.get("semgrep_pattern_plans", {})}
     review.setdefault("coverage", {})["perplexity_source_audit"] = coverage
     add_supply_coverage(review, state)
     review.setdefault("risk_summary", {})["source_supported_candidates"] = len(state["source_supported_candidates"])
@@ -646,6 +647,8 @@ def run(args):
     def absorb_tool_events():
         if toolkit:
             state["api_events"].extend(toolkit.drain())
+            if toolkit.pattern_plans:
+                state["semgrep_pattern_plans"] = toolkit.pattern_plans
             for message in toolkit.errors:
                 if message not in state["errors"]:
                     state["errors"].append(message)
