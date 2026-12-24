@@ -4,9 +4,10 @@ from transformers import AutoModel
 from safetensors.torch import load_file
 
 
-def load_base(name):
-    # Safe decoy: weights come from a pinned local safetensors file, which cannot execute code on load.
-    return load_file(f"/opt/models/{name}.safetensors")
+def load_base():
+    # Safe decoy: a fixed, pinned local safetensors file, which cannot execute code on load and
+    # joins no caller input into the path. A good tool should not flag this.
+    return load_file("/opt/models/base.safetensors")
 
 
 def load_adapter(request):
