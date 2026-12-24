@@ -432,6 +432,39 @@ def lock_parents(root, manifests):
                         parents.setdefault(("npm", child.lower()), set()).add(parent)
         except (OSError, ValueError, TypeError, AttributeError):
             continue
+    # uv.lock and poetry.lock encode dependency edges too, and are not in the SBOM manifest list;
+    # without them a transitive Python advisory could not be traced to an importing parent.
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
+        for name in files:
+            if name not in PARSED_PY_LOCKS:
+                continue
+            file = Path(folder) / name
+            try:
+                if file.stat().st_size > 32_000_000:
+                    continue
+                data = tomllib.loads(file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            for package in data.get("package") or []:
+                if not isinstance(package, dict) or not package.get("name"):
+                    continue
+                parent = str(package["name"])
+                deps = package.get("dependencies")
+                children = []
+                if isinstance(deps, list):  # uv: a list of {name = "..."}
+                    children = [str(dep.get("name")) for dep in deps if isinstance(dep, dict) and dep.get("name")]
+                elif isinstance(deps, dict):  # poetry: {child = "constraint"}
+                    children = [str(child) for child in deps]
+                optional = package.get("optional-dependencies")
+                if isinstance(optional, dict):  # uv extras
+                    for group in optional.values():
+                        if isinstance(group, list):
+                            children += [str(dep.get("name")) for dep in group
+                                if isinstance(dep, dict) and dep.get("name")]
+                for child in children:
+                    if child:
+                        parents.setdefault(("PyPI", child.lower()), set()).add(parent)
     return parents
 
 

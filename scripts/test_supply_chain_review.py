@@ -71,6 +71,20 @@ class SupplyChainReviewTests(unittest.TestCase):
             rows, _ = review.dependencies({"inventory": {"manifests": []}}, root)
             self.assertIn(("lodash", "4.17.21"), {(r["package"], r["version"]) for r in rows})
 
+    def test_lock_parents_builds_python_dependency_edges(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "poetry.lock").write_text(
+                '[[package]]\nname = "parentpkg"\nversion = "1.0.0"\n'
+                '[package.dependencies]\nchildpkg = ">=2.0"\n', encoding="utf-8")
+            (root / "uv.lock").write_text(
+                '[[package]]\nname = "uvparent"\nversion = "1.0.0"\n'
+                '[[package.dependencies]]\nname = "uvchild"\n', encoding="utf-8")
+            parents = review.lock_parents(root, [])
+            # A transitive Python advisory can now be traced up to the package that pulls it in.
+            self.assertEqual(parents[("PyPI", "childpkg")], {"parentpkg"})
+            self.assertEqual(parents[("PyPI", "uvchild")], {"uvparent"})
+
     def test_go_sum_and_pipfile_lock_add_exact_versions(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
