@@ -141,6 +141,14 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual([lead["title"] for lead in leads], ["SQLi", "lodash advisory", "weak hash"])
         self.assertEqual(kit.triage_scanner_findings()["triaged"], 3)  # cached, no second pass
         self.assertEqual(len([c for c in kit.calls if c[1] == "decisions:scanner_triage"]), 1)
+        # list_project_leads pages every lead for the area; nothing is dropped at a cap.
+        with patch.object(audit_context, "SCANNER_PAGE", 2):
+            first = kit.call("list_project_leads", {"kind": "scanner", "prefix": "app/orders", "offset": 0})
+            self.assertEqual(([l["title"] for l in first["leads"]], first["total"], first["next_offset"]),
+                (["SQLi", "lodash advisory"], 3, 2))
+            rest = kit.call("list_project_leads", {"kind": "scanner", "prefix": "app/orders", "offset": 2})
+            self.assertEqual(([l["title"] for l in rest["leads"]], rest["next_offset"]), (["weak hash"], None))
+        self.assertIn("error", kit.call("list_project_leads", {"kind": "nope", "prefix": "app/orders"}))
 
     def test_decisions_rank_areas_and_screen_candidates(self):
 

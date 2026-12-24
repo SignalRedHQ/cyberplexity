@@ -84,11 +84,14 @@ def _env_int(name, default, low, high):
 # How many Semgrep patterns the scout plans per lens, and the most the runner accepts. Configurable:
 # the old hard-coded eight-per-lens narrowed pattern discovery with no way to widen it.
 SEMGREP_PLAN_PATTERNS = _env_int("CYBERPLEXITY_SEMGREP_PATTERNS_PER_LENS", 24, 1, 60)
-SEMGREP_MAX_RULES = max(SEMGREP_PLAN_PATTERNS + 4, 12)
 # Page sizes for paginated tool results; the agent pages past them, so they are not caps on accessible data.
 MATCH_PAGE = 40      # run_semgrep_pattern matches (lightweight)
 CODE_PAGE = 8        # find_related_code results (each carries source)
 DOC_PAGE = 5         # find_project_docs passages
+SCANNER_PAGE = 30    # scanner/dependency leads shown per area
+HIST_PAGE = 6        # prior security-fix diffs shown per area (diff-heavy)
+DEP_PAGE = 8         # dependency advisories shown per area
+PATTERN_PAGE = 40    # Semgrep pattern matches shown per area
 # USD per million input and output tokens, for endpoints that report tokens but no cost.
 PRICES = {"anthropic/claude-haiku-5-5": (0.10, 0.50), "anthropic/claude-sonnet-5-5": (2.0, 10.0),
     "anthropic/claude-opus-5-5": (4.0, 20.0), "openai/gpt-6-luna": (0.10, 0.50), "google/gemini-3.7-flash": (0.75, 3.75),
@@ -199,6 +202,12 @@ TOOL_SCHEMAS = {
         "you consider authoritative for them (vendor docs, advisory databases, the project's own repository); an empty "
         "list searches the open web. Pages are fetched and scored for relevance and authority; you receive the passages.",
         {"queries": STRINGS, "sites": STRINGS}),
+    "leads": _tool("list_project_leads", "Page through the precomputed leads for the area you are auditing. Use it "
+        "when a '*_more' hint in your context shows there are more leads than were shown inline. kind: one of "
+        "dependency_advisories, historical_fixes, pattern_matches, scanner. Pass the area prefix from your task "
+        "(and, for pattern_matches, the lens) and the offset from the hint; you receive leads with total and "
+        "next_offset. Call again with next_offset for the next page. Leads to read, not findings. Read-only.",
+        {"kind": STRING, "prefix": STRING, "lens": STRING, "offset": {"type": "integer"}}),
 }
 
 
@@ -1276,7 +1285,7 @@ class Toolkit:
                 "complete": scored == len(findings), "priority_by_id": verdicts}
             return self.scanner_triage
 
-    def scanner_leads(self, prefix, limit=30):
+    def scanner_leads(self, prefix):
         triage = self.triage_scanner_findings()["priority_by_id"]
         leads = []
         for finding in self.scanner_findings():
@@ -1289,9 +1298,9 @@ class Toolkit:
             leads.append({"title": str(finding.get("title") or "")[:160], "severity": finding.get("severity"),
                 "file": file or None, "line": location.get("line"), "triage_priority": triage.get(finding["id"]),
                 "dependency": dependency.get("package") if isinstance(dependency, dict) else None})
-        # Highest triage priority first, so the most review-worthy findings reach the wave even when capped.
+        # Highest triage priority first; never truncated — the area shows a page and the agent pages the rest.
         leads.sort(key=lambda lead: -(lead["triage_priority"] if lead["triage_priority"] is not None else -1))
-        return leads[:limit] if prefix else leads
+        return leads
 
     # ---- semgrep ---------------------------------------------------------
     def semgrep(self, queries, prefix="", stage="plan"):
@@ -1300,7 +1309,7 @@ class Toolkit:
         label = f"[scanners] Semgrep {phase} #{next(_semgrep_runs)}"
         binary = shutil.which(os.environ.get("CYBERPLEXITY_SEMGREP_BIN") or "semgrep")
         rules = []
-        for index, query in enumerate(queries[:SEMGREP_MAX_RULES]):
+        for index, query in enumerate(queries):
             language, pattern = str(query.get("language") or ""), str(query.get("pattern") or "")
             if language in SEMGREP_LANGUAGES and 3 <= len(pattern) <= 400:
                 rules.append({"id": f"q{index}", "languages": [language], "severity": "INFO",
@@ -1386,7 +1395,7 @@ class Toolkit:
             self.plans[lens] = matches
             # Record the exact patterns the scout wrote for this lens, so the report is auditable.
             self.pattern_plans[lens] = [{"language": q.get("language"), "pattern": q.get("pattern"),
-                "purpose": q.get("purpose")} for q in (queries or []) if isinstance(q, dict)][:SEMGREP_MAX_RULES]
+                "purpose": q.get("purpose")} for q in (queries or []) if isinstance(q, dict)]
         return matches
 
     def pattern_leads(self, prefix, lens, limit=10):
@@ -1459,6 +1468,31 @@ class Toolkit:
                 break
         return cards
 
+    @staticmethod
+    def _page(items, offset, size):
+        page = items[offset:offset + size]
+        nxt = offset + len(page) if offset + len(page) < len(items) else None
+        return page, nxt, len(items)
+
+    def _area_leads(self, kind, mine, lens=""):
+        """The full, priority-ordered lead list of one kind for an area. Never truncated here: area_context
+        shows a page and list_project_leads pages the rest."""
+        if kind == "dependency_advisories":
+            return [lead for lead in self.dependency_leads()
+                if any(mine(site["path"]) for site in lead["possibly_used_at"])]
+        if kind == "historical_fixes":
+            fixes = [fix for fix in self.supply_chain_review()["historical_fix_review"].get("fixes", [])
+                if any(mine(path) for path in fix["changed_paths"])]
+            return [dict(commit=fix["commit"], title=fix["title"], lead_id=fix["commit"],
+                changed_paths=fix["changed_paths"], symbols=fix["symbols"], diff_excerpt=fix["diff_excerpt"],
+                review_state="check_patched_and_similar_current_paths") for fix in fixes]
+        if kind == "pattern_matches":
+            return [match for match in self.plans.get(lens, []) if mine(match["path"])]
+        if kind == "scanner":
+            return [lead for lead in self.scanner_leads("")
+                if (lead.get("file") and mine(lead["file"])) or lead.get("dependency")]
+        return []
+
     def area_context(self, area, lens):
         """What the wave Agent is told before it reads: leads, not conclusions."""
         prefix, context = area["prefix"], {}
@@ -1472,22 +1506,26 @@ class Toolkit:
                 self.disable("embeddings", exc)
         own = set(area.get("all_paths") or [])
         mine = (lambda path: path in own) if own else (lambda path: inside(path, prefix))
-        context["dependency_advisories"] = [lead for lead in self.dependency_leads()
-            if any(mine(site["path"]) for site in lead["possibly_used_at"])]
-        touching_fixes = [fix for fix in self.supply_chain_review()["historical_fix_review"].get("fixes", [])
-            if any(mine(path) for path in fix["changed_paths"])]
-        # Prior fixes touching this area become tracked leads; full diff for the first few, metadata for
-        # the rest. The list is bounded only to keep the prompt sane — completeness is guaranteed by the
-        # coverage report (fixes_in_current_source vs fixes_source_reviewed), which surfaces any left over.
-        context["historical_fixes"] = [dict(commit=fix["commit"], title=fix["title"],
-            lead_id=fix["commit"], changed_paths=fix["changed_paths"], symbols=fix["symbols"],
-            diff_excerpt=fix["diff_excerpt"][:5500] if index < 6 else "",
-            review_state="check_patched_and_similar_current_paths")
-            for index, fix in enumerate(touching_fixes[:20])]
+
+        def shown(show_key, kind, size, trim=None):
+            # First page inline; a '*_more' hint tells the agent to page the rest with list_project_leads.
+            page, nxt, total = self._page(self._area_leads(kind, mine, lens), 0, size)
+            if trim:
+                page = [trim(item) for item in page]
+            if page:
+                context[show_key] = page
+            if nxt is not None:
+                context[show_key + "_more"] = {"total": total, "next_offset": nxt, "kind": kind,
+                    "fetch": f"list_project_leads kind={kind} prefix={prefix}"
+                    + (f" lens={lens}" if kind == "pattern_matches" else "") + f" offset={nxt}"}
+
+        shown("dependency_advisories", "dependency_advisories", DEP_PAGE)
+        shown("historical_fixes", "historical_fixes", HIST_PAGE,
+            trim=lambda fix: dict(fix, diff_excerpt=fix["diff_excerpt"][:5500]))
         if "semgrep" in self.features:
-            context["pattern_matches"] = [match for match in self.plans.get(lens, []) if mine(match["path"])][:SEMGREP_MAX_RULES]
+            shown("pattern_matches", "pattern_matches", PATTERN_PAGE)
         if "research" in self.features:
-            context["scanner_and_dependency_leads"] = self.scanner_leads(prefix)
+            shown("scanner_and_dependency_leads", "scanner", SCANNER_PAGE)
             context["public_research"] = self.research_notes(prefix)
         return {key: value for key, value in context.items() if value}
 
@@ -1496,7 +1534,7 @@ class Toolkit:
         offered = [name for name in ("embeddings", "docs", "semgrep", "search") if name in self.features]
         if "embeddings" in self.features:
             offered.insert(1, "locate")
-        return [TOOL_SCHEMAS[name] for name in offered]
+        return [TOOL_SCHEMAS[name] for name in offered] + [TOOL_SCHEMAS["leads"]]
 
     def instructions(self):
         """Stable system text: the audit rules and the project's documented security model."""
@@ -1573,6 +1611,22 @@ class Toolkit:
                 return found
             if name == "research_public_sources" and "search" in self.features:
                 return self.research(args.get("queries") or [], args.get("sites") or [], by_agent=True)
+            if name == "list_project_leads":
+                kind = str(args.get("kind") or "")
+                sizes = {"dependency_advisories": DEP_PAGE, "historical_fixes": HIST_PAGE,
+                    "pattern_matches": PATTERN_PAGE, "scanner": SCANNER_PAGE}
+                if kind not in sizes:
+                    return {"error": "kind must be one of " + ", ".join(sizes)}
+                try:
+                    lead_offset = max(0, int(args.get("offset") or 0))
+                except (TypeError, ValueError):
+                    lead_offset = 0
+                mine = (lambda path: inside(path, prefix)) if prefix else (lambda path: True)
+                full = self._area_leads(kind, mine, str(args.get("lens") or ""))
+                page, nxt, total = self._page(full, lead_offset, sizes[kind])
+                if kind == "historical_fixes":
+                    page = [dict(fix, diff_excerpt=fix["diff_excerpt"][:5500]) for fix in page]
+                return {"leads": page, "kind": kind, "offset": lead_offset, "total": total, "next_offset": nxt}
         except (RuntimeError, ValueError) as exc:
             return {"error": str(exc)}
         return None
