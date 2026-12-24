@@ -166,6 +166,26 @@ class ViewerBrowserTest(unittest.TestCase):
                          ["Deferred", "Reviewed"])
         self.assertFalse(page.evaluate("window.cyberplexityApp.edited()"))
 
+    def test_saved_record_opens_in_the_combined_dashboard(self):
+        self.report["security_review"] = {
+            "scope": {"source_files_checked": 0, "files_parsed": 0, "unreadable_files": 0},
+            "findings": [], "risk_summary": {},
+            "perplexity_audit": {"source_supported_candidates": [
+                {"id": "R +/1", "severity": "low", "title": "Sample record", "description": "Saved description"}]},
+        }
+        self.standalone("overview")
+        page = self.page
+        link = page.locator(".risk-row")
+        self.assertEqual(link.get_attribute("href"), "#bugs/finding/source/R%20%2B%2F1")
+        link.click()
+        modal = page.locator("dialog.report-reader[open]")
+        self.assertIn("Saved description", modal.inner_text())
+        self.assertEqual(modal.locator("h2").inner_text(), "Sample record")
+        page.keyboard.press("Escape")
+        page.locator('nav a[href="#quality"]').click()
+        page.locator("#list select[data-item]").first.select_option("Reviewed")
+        self.assertTrue(page.evaluate("window.cyberplexityApp.edited()"))
+
     def test_filtered_edit_keeps_an_accessible_control(self):
         self.standalone("quality")
         self.page.locator('select[aria-label="Filter status"]').select_option("Open")

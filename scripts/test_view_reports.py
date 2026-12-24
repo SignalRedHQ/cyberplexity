@@ -2,6 +2,8 @@ import gzip
 import importlib.util
 import json
 import os
+import re
+from collections import Counter
 import tempfile
 import threading
 import unittest
@@ -18,6 +20,13 @@ SPEC.loader.exec_module(viewer)
 
 
 class ViewerTest(unittest.TestCase):
+    def test_dashboard_helpers_do_not_shadow_each_other(self):
+        # The dashboard combines these files in one classic script. A later
+        # function declaration would silently replace the earlier definition.
+        names = re.findall(rb"^(?:async )?function\s+([\w$]+)\s*\(", viewer.standard_script(), re.M)
+        self.assertIn(b"route", names)
+        self.assertEqual([name for name, count in Counter(names).items() if count > 1], [])
+
     def test_catalog_reuses_only_metadata_and_invalidates_changed_files(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

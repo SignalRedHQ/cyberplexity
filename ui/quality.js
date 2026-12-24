@@ -52,11 +52,6 @@ function setReviewEdited(value){
  if(value)window.addEventListener('beforeunload',warnOnExit);
  else window.removeEventListener('beforeunload',warnOnExit);
 }
-function reviewHistory(item){
- if(!item.actions.length)return '';
- const history=item.actions.map(a=>`<small>${esc(a.at)} · ${esc(a.status)}</small>`).join('');
- return `<details><summary>Review history (${item.actions.length})</summary>${history}</details>`;
-}
 function reviewState(item) {
  return item.actions.at(-1)?.status || 'Open';
 }
@@ -67,6 +62,11 @@ function qualitySummary() {
  return panel('Quality & licenses',`<p>${open.length} active · ${open.filter(i=>i.priority==='First').length} prioritized first · ${q.duplicates} duplicates merged</p><small>${esc(q.sources.join(' · '))} · Advisory queue, separate from the local verdict</small>`,'quality');
 }
 function showQuality(){
+ function qualityHistory(item){
+  if(!item.actions.length)return '';
+  const history=item.actions.map(a=>`<small>${esc(a.at)} · ${esc(a.status)}</small>`).join('');
+  return `<details><summary>Review history (${item.actions.length})</summary>${history}</details>`;
+ }
  const q=d.quality, packages=q.sbom?.components||[];
  const get=(pkg,name)=>pkg.properties.find(p=>p.name==='cyberplexity:'+name)?.value;
  const licenses=pkg=>(pkg.licenses||[]).map(l=>l.license.name).join(' / ')||'No declaration';
@@ -91,7 +91,7 @@ function showQuality(){
     return [
        `<strong>${esc(row.target)}</strong><small>${esc(row.tool)} · ${esc(row.rule)}${item.occurrences>1?' × '+item.occurrences:''}</small><div>${esc(item.message)}</div>`+
        (row.detail?`<small>${esc(row.detail)} · ${esc(manifests)}</small>`:'')+
-       previousEvidence(item)+`<div class="review-history">${reviewHistory(item)}</div>`,
+       previousEvidence(item)+`<div class="review-history">${qualityHistory(item)}</div>`,
        badge(item.priority,item.priority==='First')+'<small>'+(item.probability?.toFixed(3)??'Unscored')+'</small>'+scoreDetails(item),
        `<select data-item="${row.index}" aria-label="Review status for ${esc(row.target)}">${['Open','In progress','Deferred','Reviewed'].map(s=>`<option ${s===row.status?'selected':''}>${s}</option>`).join('')}</select>`
     ];
@@ -135,7 +135,7 @@ function showQuality(){
     if(!fromReader){restoreFocus();return}
     const history=reader.querySelector('.review-history');
     if(history){
-     history.innerHTML=reviewHistory(q.items[row.index]);
+     history.innerHTML=qualityHistory(q.items[row.index]);
      history.querySelector('details').open=true;
     }
     let notice=reader.querySelector('.review-notice');
