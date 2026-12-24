@@ -4,7 +4,8 @@
 Each configuration audits the same checkout from the same baseline with the same
 budgets; only the Perplexity context tools differ. A supported candidate counts
 for a seeded flaw when one of its grounded references falls inside that flaw's
-function. This spends Perplexity credits: see --help for the budgets.
+function (any language, given as an explicit line range). This spends Perplexity
+credits: see --help for the budgets.
 """
 from __future__ import annotations
 
@@ -22,33 +23,43 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "benchmarks/storefront"
 
 
-def function_spans(root, pairs):
-    spans = {}
-    for file, name in pairs:
-        tree = ast.parse((root / file).read_text())
-        node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
-        first = min([node.lineno] + [d.lineno for d in node.decorator_list])
-        spans[(file, name)] = (first, node.end_lineno)
-    return spans
+def span_of(root, target):
+    """(file, first, last) for a flaw target. A target is a Python function — {"file","function"} or
+    ["file","function"(, note)] resolved by AST — or any language's explicit line range,
+    {"file","lines":[first, last]}. Line ranges keep the benchmark usable on JS/TS, Go and Rust targets."""
+    if isinstance(target, dict):
+        file = target["file"]
+        if target.get("lines"):
+            first, last = target["lines"]
+            return (file, int(first), int(last))
+        func = target.get("function")
+    else:
+        file, func = target[0], target[1]
+    tree = ast.parse((root / file).read_text())
+    node = next(n for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == func)
+    first = min([node.lineno] + [d.lineno for d in node.decorator_list])
+    return (file, first, node.end_lineno)
 
 
 def score(root, truth, audit):
     """Match supported candidates to seeded flaws and decoys by grounded reference location."""
-    seeded = {row["id"]: [(row["file"], row["function"])] + [tuple(pair) for pair in row.get("also", [])]
+    def primary(row):
+        return span_of(root, {"file": row["file"], "lines": row["lines"]} if row.get("lines")
+            else (row["file"], row["function"]))
+    seeded = {row["id"]: [primary(row)] + [span_of(root, pair) for pair in row.get("also", [])]
               for row in truth["seeded"]}
-    intended = [tuple(row[:2]) for row in truth.get("by_design", [])]
-    spans = function_spans(root, {pair for pairs in seeded.values() for pair in pairs}
-        | {tuple(pair) for pair in truth["decoys"]} | set(intended))
-    def inside(ref, pair):
-        first, last = spans[pair]
-        return ref["path"] == pair[0] and first <= ref["line"] <= last
+    intended = [span_of(root, row) for row in truth.get("by_design", [])]
+    decoy_spans = [span_of(root, pair) for pair in truth["decoys"]]
+    def inside(ref, span):
+        return ref.get("path") == span[0] and isinstance(ref.get("line"), int) and span[1] <= ref["line"] <= span[2]
     def matches(case):
         refs = case.get("references", []) + (case.get("verification") or {}).get("references", [])
-        return {tid for tid, pairs in seeded.items() if any(inside(ref, pairs[0]) for ref in refs)} or \
-            {tid for tid, pairs in seeded.items() if any(inside(ref, pair) for ref in refs for pair in pairs[1:])}
+        return {tid for tid, spans in seeded.items() if any(inside(ref, spans[0]) for ref in refs)} or \
+            {tid for tid, spans in seeded.items() if any(inside(ref, span) for ref in refs for span in spans[1:])}
     def decoy(case):
         first = (case.get("references") or [{}])[0]
-        return any(inside(first, tuple(pair)) for pair in truth["decoys"]) if first else False
+        return any(inside(first, span) for span in decoy_spans) if first else False
     found, extra, decoys, designed = {}, [], [], []
     for case in audit.get("source_supported_candidates", []):
         hit = matches(case)
@@ -67,10 +78,17 @@ def score(root, truth, audit):
         for case in audit.get(family, []):
             for tid in matches(case) - set(found):
                 missed_but_seen[tid] = f"{family}: {case.get('state')}"
+    supported = len(found) + len(decoys) + len(extra)  # by_design excluded: reporting it is correct
     return {"seeded_found": sorted(found), "seeded_missed": sorted(set(seeded) - set(found)),
         "seeded_seen_but_not_supported": missed_but_seen, "decoys_reported": decoys,
         "by_design_reported": designed, "other_supported": extra,
-        "titles": found}
+        "titles": found,
+        # Scalar metrics so configurations and tools can be compared quantitatively.
+        "metrics": {"seeded_total": len(seeded), "seeded_found": len(found),
+            "recall": round(len(found) / len(seeded), 3) if seeded else None,
+            "decoys_reported": len(decoys),
+            "false_positive_rate": round((len(decoys) + len(extra)) / supported, 3) if supported else 0.0,
+            "precision_on_known": round(len(found) / supported, 3) if supported else None}}
 
 
 def run_config(name, tools, args, baseline, out):
