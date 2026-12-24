@@ -186,6 +186,54 @@ class ViewerBrowserTest(unittest.TestCase):
         page.locator("#list select[data-item]").first.select_option("Reviewed")
         self.assertTrue(page.evaluate("window.cyberplexityApp.edited()"))
 
+    def test_reused_ids_link_to_the_correct_saved_records(self):
+        # Sorting by severity puts the second record first in the overview.
+        def run(title, severity):
+            return {"source_supported_candidates": [{"id": "A +/1", "title": title, "severity": severity}]}
+
+        self.report["security_review"] = {
+            "audit_addenda": [run("First record", "low"), run("Second record", "medium")],
+            "breachloom_validation": {"findings": [
+                {"id": "result", "title": "Separate record", "status": "confirmed", "case_ids": ["A +/1"]}]},
+        }
+        self.standalone("overview")
+        page = self.page
+        links = page.locator('.risk-row[href*="/source/"]')
+        base = "#bugs/finding/source/A%20%2B%2F1"
+        self.assertEqual(links.first.get_attribute("href"), base + "?record=2")
+        self.assertEqual(links.last.get_attribute("href"), base + "?record=1")
+        links.first.click()
+        modal = page.locator("dialog.report-reader[open]")
+        self.assertEqual(modal.locator("h2").inner_text(), "Second record")
+        self.assertIn("cannot be assigned", modal.inner_text())
+        page.keyboard.press("Escape")
+        page.goto(page.url.split("#")[0] + base)
+        page.get_by_text("Record selection", exact=True).wait_for()
+        self.assertFalse(modal.count())
+        page.locator('a[href$="?record=1"]').click()
+        self.assertEqual(modal.locator("h2").inner_text(), "First record")
+
+    def test_related_status_belongs_to_its_own_record(self):
+        self.report["security_review"] = {"breachloom_validation": {
+            "audit_id": "current", "related_project_findings": [
+                {"id": "item", "title": "Earlier record", "status": "rejected"},
+                {"id": "item", "title": "Later record", "status": "confirmed", "audit_id": "other"},
+            ]}}
+        self.standalone("overview")
+        page = self.page
+        self.assertEqual(page.locator('.metrics a').first.locator("strong").inner_text(), "1")
+        page.locator('.risk-row').click()
+        modal = page.locator("dialog.report-reader[open]")
+        self.assertEqual(modal.locator("h2").inner_text(), "Later record")
+        self.assertIn("other", modal.inner_text())
+        page.keyboard.press("Escape")
+        page.locator('nav a[href="#security"]').click()
+        page.get_by_role("heading", name="Other same-host assessments", exact=True).wait_for()
+        rows = page.locator('.report-item[data-group="related"]')
+        for title, state in (("Earlier record", "rejected"), ("Later record", "confirmed")):
+            badge = rows.filter(has_text=title).locator(".item-status")
+            self.assertEqual(badge.get_attribute("data-state"), state)
+
     def test_filtered_edit_keeps_an_accessible_control(self):
         self.standalone("quality")
         self.page.locator('select[aria-label="Filter status"]').select_option("Open")

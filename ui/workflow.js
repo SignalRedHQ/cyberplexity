@@ -153,11 +153,11 @@ function workflowSources(f){
 function workflowOutcomes(f){
  const sourceRows=workflowPreview(f.candidates,6,'Additional records',candidate=>{
   const ref=candidate.references?.[0];const loc=ref?.path?`${ref.path}:${ref.line||''}`:'Source location not recorded';
-  const verdict=f.current.find(item=>[...(item.case_ids||[]),...(item.signal_ids||[])].includes(candidate.id));
+  const verdict=!candidate._recordNumber&&f.current.find(item=>[...(item.case_ids||[]),...(item.signal_ids||[])].includes(candidate.id));
   return `<article class="flow-lead"><div><span class="flow-lead-id">${esc(candidate.id)}</span><h3>${esc(candidate.title||'Untitled source lead')}</h3><p>${esc(loc)}</p></div><span class="flow-lead-state">${esc(verdict?`Breachloom: ${verdict.status}`:'Runtime unverified')}</span></article>`;
  });
  const confirmed=f.current.filter(item=>item.status==='confirmed').length,rejected=f.current.filter(item=>item.status==='rejected').length,proposed=f.current.filter(item=>item.status==='proposed').length;
- return panel('Where insights appeared',`<p class="flow-section-intro">The Agent source campaign produced ${fmt(f.candidates.length)} source-supported leads with line references. Breachloom returned ${confirmed} confirmed, ${rejected} rejected and ${proposed} proposed verdicts for this assessment. ${fmt(f.related.length)} confirmed findings in other same-host assessments have separate provenance.</p>${sourceRows||blank('No source-supported lead recorded.')}<a class="more" href="#bugs">Review findings and proof →</a>`);
+ return panel('Where insights appeared',`<p class="flow-section-intro">The Agent source campaign produced ${fmt(f.candidates.length)} source-supported leads with line references. Breachloom returned ${confirmed} confirmed, ${rejected} rejected and ${proposed} proposed verdicts for this assessment. ${fmt(confirmedRelatedCount(f.review))} confirmed findings in other same-host assessments have separate provenance.</p>${sourceRows||blank('No source-supported lead recorded.')}<a class="more" href="#bugs">Review findings and proof →</a>`);
 }
 function perplexityWorkflow(){
  const f=workflowFacts();
@@ -174,17 +174,18 @@ function riskSeverityParts(value){
  return {level:match[1].toLowerCase(),note:match[2].replace(/^\((.*)\)$/,'$1').replace(/^[—–:-]\s*/,'').trim()};
 }
 function riskOverview(review){
- const validation=review.breachloom_validation||{},current=validation.findings||[],related=validation.related_project_findings||[];
+ const validation=review.breachloom_validation||{};
+ const current=numberReportRecords(validation.findings||[]),related=numberReportRecords(validation.related_project_findings||[]);
  const verdictIds=new Set(current.flatMap(item=>[...(item.case_ids||[]),...(item.signal_ids||[])]));
  const rows=[...current.filter(item=>item.status==='confirmed').map(item=>({...item,_scope:'Confirmed · this assessment',_kind:'current'})),
   ...related.filter(item=>item.status==='confirmed').map(item=>({...item,_scope:'Confirmed · other same-host assessment',_kind:'related'})),
   ...current.filter(item=>item.status==='proposed').map(item=>({...item,_scope:'Proposed · this assessment',_kind:'current'})),
-  ...auditRows(review,'source_supported_candidates').filter(item=>!verdictIds.has(item.id)).map(item=>({...item,_scope:'Source lead · runtime unverified',_kind:'source'}))];
+  ...auditRows(review,'source_supported_candidates').filter(item=>item._recordNumber||!verdictIds.has(item.id)).map(item=>({...item,_scope:'Source lead · runtime unverified',_kind:'source'}))];
  const order={critical:0,high:1,medium:2,low:3,info:4};
  rows.sort((a,b)=>(order[riskSeverityParts(a.severity).level]??5)-(order[riskSeverityParts(b.severity).level]??5)||a._scope.localeCompare(b._scope));
  if(!rows.length)return '';
  const visible=rows.slice(0,10);
- const list=visible.map(item=>{const severity=riskSeverityParts(item.severity);return `<a class="risk-row" href="${item.id?'#bugs/finding/'+item._kind+'/'+encodeURIComponent(item.id):'#bugs'}"><span class="risk-sev ${esc(severity.level)}">${esc(severity.level)}</span><span class="issue-heading"><span class="risk-title">${mdTitle(item.title||'Untitled finding')}${severity.note?`<small class="risk-qualifier">${esc(severity.note)}</small>`:''}</span>${priorReportBadge(item)}</span><span class="risk-scope">${esc(item._scope)}</span></a>`}).join('');
+ const list=visible.map(item=>{const severity=riskSeverityParts(item.severity);return `<a class="risk-row" href="${esc(reportRecordLink(item._kind,item))}"><span class="risk-sev ${esc(severity.level)}">${esc(severity.level)}</span><span class="issue-heading"><span class="risk-title">${mdTitle(item.title||'Untitled finding')}${severity.note?`<small class="risk-qualifier">${esc(severity.note)}</small>`:''}</span>${priorReportBadge(item)}</span><span class="risk-scope">${esc(item._scope)}${item._recordNumber?' · '+esc(item._run_label||'record '+item._recordNumber):''}</span></a>`}).join('');
  const rejected=current.filter(item=>item.status==='rejected').length;
  return `<section class="risk-overview"><div class="row"><div><p class="flow-eyebrow">RISK REGISTER</p><h2>Vulnerabilities by risk</h2></div><a class="more" href="#bugs">All evidence →</a></div><p class="sub">Confirmed findings from other same-host assessments are labeled separately. Source leads and proposed verdicts remain unverified. ${rejected} rejected ${rejected===1?'lead':'leads'} excluded.</p><div class="risk-list">${list}</div>${rows.length>visible.length?`<p class="sub">Showing ${visible.length} of ${rows.length}; open Findings & hypotheses for the full registry.</p>`:''}</section>`;
 }

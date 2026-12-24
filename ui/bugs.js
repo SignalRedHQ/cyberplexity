@@ -1,18 +1,55 @@
+// Resolve repeated IDs in saved order, before the register and details sort
+// their rows independently. Keep existing URLs for unambiguous IDs.
+function numberReportRecords(rows){
+ const counts=new Map(),positions=new Map();
+ for(const row of rows){
+  const id=String(row.id??'');
+  counts.set(id,(counts.get(id)||0)+1);
+ }
+ return rows.map(row=>{
+  const id=String(row.id??'');
+  const position=(positions.get(id)||0)+1;
+  positions.set(id,position);
+  return {...row,_recordNumber:id&&counts.get(id)>1?position:null};
+ });
+}
+function reportRecordLink(kind,item){
+ const id=String(item.id??'');
+ if(!id)return '#bugs';
+ return '#bugs/finding/'+kind+'/'+encodeURIComponent(id)+(item._recordNumber?'?record='+item._recordNumber:'');
+}
 function riskMarker(kind,item){
- return item.id?`<span class="risk-anchor" data-risk-kind="${esc(kind)}" data-risk-id="${esc(item.id)}"></span>`:'';
+ const id=String(item.id??'');
+ return id?`<span class="risk-anchor" data-risk-kind="${esc(kind)}" data-risk-id="${esc(id)}" data-record="${esc(item._recordNumber||'')}"></span>`:'';
 }
 function focusRiskFinding(kind,encodedId){
  if(!['current','related','source'].includes(kind)||!encodedId)return;
+ const [raw,query]=encodedId.split('?');
+ const number=new URLSearchParams(query).get('record');
  let id;
- try{id=decodeURIComponent(encodedId)}catch{return}
- const marker=[...document.querySelectorAll('.risk-anchor')].find(node=>node.dataset.riskKind===kind&&node.dataset.riskId===id);
- if(!marker)return;
- const row=marker.closest('.report-item');
- row?.classList.add('risk-target');
- row?.scrollIntoView({block:'center'});
- if(row)openReader(row.querySelector('.inspect'));
+ try{id=decodeURIComponent(raw)}catch{return}
+ const matches=[...document.querySelectorAll('.risk-anchor')].filter(node=>node.dataset.riskKind===kind&&
+  node.dataset.riskId===id&&(number===null||node.dataset.record===number));
+ if(matches.length!==1){
+  const choices=matches.map(marker=>{
+   const title=marker.closest('.report-item').querySelector('.item-title').dataset.title;
+   const link=reportRecordLink(kind,{id,_recordNumber:marker.dataset.record});
+   return `<li><a href="${esc(link)}">${esc(marker.dataset.record)} · ${esc(title)}</a></li>`;
+  });
+  const text=choices.length?`<p>Multiple records use ${esc(id)}. Choose a saved record.</p><ul>${choices.join('')}</ul>`:
+   '<p>This link does not match a record in the displayed report.</p>';
+  $('#content .hero').insertAdjacentHTML('afterend',panel('Record selection',text));
+  return;
+ }
+ const row=matches[0].closest('.report-item');
+ row.classList.add('risk-target');
+ row.scrollIntoView({block:'center'});
+ openReader(row.querySelector('.inspect'));
+ const link=location.hash;
+ reader.addEventListener('close',()=>{
+  if(location.hash===link)history.replaceState(null,'','#bugs');
+ },{once:true});
 }
-
 
 // Display recorded conditions without turning every prerequisite into an owner task.
 function conditionText(item){
@@ -114,18 +151,25 @@ function reportItem(kind,f,state,fields,extra=''){
  const status=`<span class="item-status" data-state="${esc(state)}">${esc(String(state||'Unverified').replaceAll('_',' '))}</span>`;
  return `<div class="report-item" data-group="${esc(kind)}">${riskMarker(kind,f)}<button class="inspect" aria-haspopup="dialog">${tag}<span class="issue-heading"><span class="item-title" data-title="${esc(title)}">${mdTitle(title)}</span>${badge}</span>${status}<span aria-hidden="true">›</span></button><template><div class="reader-meta">${tag}${status}${badge}${esc(meta)}</div>${detail}${reviewHistory(f)}${extra}</template></div>`;
 }
+function confirmedRelatedCount(review){
+ return (review.breachloom_validation?.related_project_findings||[]).filter(item=>item.status==='confirmed').length;
+}
+function relatedHeading(review){
+ return confirmedRelatedCount(review)===review.breachloom_validation?.related_project_findings?.length?
+  'Confirmed in other same-host assessments':'Other same-host assessments';
+}
 function runtimeItems(review,related=false){
  const v=review.breachloom_validation;
  const rank={confirmed:0,proposed:1,duplicate:3,rejected:4};
- const items=[...(related?v.related_project_findings:v.findings)];
+ const items=numberReportRecords((related?v.related_project_findings:v.findings)||[]);
  return items.sort((a,b)=>(rank[a.status]??2)-(rank[b.status]??2)).map(f=>{
-  const manual=review.manual_runtime_review?.finding_id===f.id?review.manual_runtime_review:null;
+  const manual=!related&&!f._recordNumber&&review.manual_runtime_review?.finding_id===f.id?review.manual_runtime_review:null;
   return reportItem(related?'related':'current',f,f.status||'Unverified',[
    ['Classification',manual?.classification||f.classification],['Observed behavior',f.description],
    ['Verdict basis',f.verdict_reason],['Impact',f.impact],['Recommended fix',f.remediation],
    ['Hosts',f.affected_hosts?.join(', ')],['Source references',[...(f.case_ids||[]),...(f.signal_ids||[])].join(', ')],
    ['Manual source correlation',manual?.source_path],['Exposure limits',manual?.exposure_limit],['Link basis',manual?.link_basis?.replaceAll('_',' ')],
-   ['Assessment',[f.audit_id||v.audit_id,f.audit_status||v.audit_status].filter(Boolean).join(' · ')],
+   ['Assessment',[f.audit_id||(!related&&v.audit_id),f.audit_status||(!related&&v.audit_status)].filter(Boolean).join(' · ')],
    ['Evidence',related?'':[(f.proof_present?'Proof text recorded':'No proof in exported detail'),(f.evidence_count||0)+' inline evidence items',(f.retest_count||0)+' retests'].join(' · ')]
   ]);
  }).join('');
@@ -174,17 +218,20 @@ function showSecurityBugs(){
  if(review.breachloom_validation?.findings?.length)
   $('#content').insertAdjacentHTML('beforeend',panel('Runtime findings',runtimeItems(review)));
  if(related)
-  $('#content').insertAdjacentHTML('beforeend',panel('Confirmed in other same-host assessments',runtimeItems(review,true)));
+  $('#content').insertAdjacentHTML('beforeend',panel(relatedHeading(review),runtimeItems(review,true)));
  if(sourceFindings.length){
   const rank=f=>{const words=(String(f.severity||'').toLowerCase().split('(')[0].match(/critical|high|medium|low|info/g)||[]);return Math.min(...words.map(word=>({critical:0,high:1,medium:2,low:3,info:4})[word]),5);};
   const priorityIds=(review.next_actions||[]).map(action=>/^Validate ([A-Za-z0-9-]+):/.exec(action)?.[1]).filter(Boolean);
   const priority=f=>{const index=priorityIds.indexOf(f.id);return index<0?priorityIds.length:index;};
   const rows=sourceFindings.sort((a,b)=>priority(a)-priority(b)||rank(a)-rank(b)||String(a.title||'').localeCompare(String(b.title||''))).map(f=>{
-   const runtime=(review.breachloom_validation?.findings||[]).find(row=>[...(row.case_ids||[]),...(row.signal_ids||[])].includes(f.id));
+   const match=(review.breachloom_validation?.findings||[]).find(row=>[...(row.case_ids||[]),...(row.signal_ids||[])].includes(f.id));
+   const ambiguous=f._recordNumber&&match;
+   const runtime=ambiguous?null:match;
    const entry=candidateEntryPath(f);
    const probe=f.local_validation,observed=readableProbe(typeof probe==='string'?probe:[probe?.static,probe?.dynamic].filter(Boolean).join(' '));
    const probeDetail=observed?`<details><summary>Local source probe</summary><p>${esc(observed)}</p>${probe?.not_run?`<p><b>Not checked:</b> ${esc(probe.not_run)}</p>`:''}</details>`:'';
-   return reportItem('source',f,runtime?.status||'Source only',[
+   return reportItem('source',f,ambiguous?'Ambiguous ID':runtime?.status||'Source only',[
+    ['Runtime association',ambiguous?'Several saved records share this ID. The runtime status cannot be assigned to a specific record.':''],
     ['Source path',entry],['Description',f.description],['Impact',f.impact],
     ['Runtime verdict basis',runtime?.verdict_reason],['Next check',f.validation_step||f.next_test||f.next_validation||'Design a controlled regression test'],
     ['Remediation',f.remediation]],probeDetail);
@@ -323,7 +370,7 @@ function showSecurityBugs(){
 }
 
 function showBugs(step){
- if(d.security_review&&(d.security_review.threat_model||d.security_review.findings?.length||d.security_review.perplexity_audit))return showSecurityBugs();
+ if(hasSecurityReview)return showSecurityBugs();
  const catalog=d.mitigations||{};
  const all=d.matches.map((m,index)=>({index,file:m.file,line:m.line,rule:m.rule,title:catalog[m.rule]?.title||m.rule}));
  const items=all.filter(m=>!d.matches[m.index].triage);

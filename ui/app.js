@@ -57,7 +57,8 @@ function disclosure(label,count,symbol){
  return `<summary class="disclosure"><span class="disclosure-icon">${icon(symbol)}</span><span class="disclosure-title">${esc(label)}</span><span class="disclosure-count">${fmt(count)}</span></summary>`;
 }
 const isAws=Boolean(d.report_kind==='aws'&&d.aws_audit);
-const hasSecurityReview=Boolean(d.security_review?.audit_addenda?.length||d.security_review?.threat_model||d.security_review?.findings?.length||d.security_review?.perplexity_audit);
+const hasSecurityReview=Boolean(d.security_review?.breachloom_validation?.findings?.length||
+ d.security_review?.breachloom_validation?.related_project_findings?.length||d.security_review?.audit_addenda?.length||d.security_review?.threat_model||d.security_review?.findings?.length||d.security_review?.perplexity_audit);
 const hasWorkflow=Boolean(isAws||d.security_review?.audit_addenda?.some(a=>a.api_events?.length)||d.trace?.length||d.security_review?.perplexity_audit?.api_events?.length);
 const nav=isAws?{overview:'Overview',workflow:'Tool workflow',security:'Security review',bugs:'Findings & hypotheses',evidence:'Evidence'}:{overview:'Overview',...(hasWorkflow?{workflow:'Tool workflow'}:{}),...(d.quality?{quality:'Quality & licenses'}:{}),...(hasSecurityReview||d.security_review?.scanner_execution_addenda?.length||d.security_scanners?.reports?.length||d.security_review?.api_specs||d.security_review?.breachloom_validation||d.security_review?.perplexity_audit?{security:'Security review'}:{}),...(hasSecurityReview?{bugs:'Findings & hypotheses'}:d.inventory.rust_files||d.matches.length?{bugs:'Bugs & fixes'}:{}),evidence:'Evidence',inventory:'Inventory',sources:'Sources',plan:'Review plan'};
 symbols.security=symbols.evidence;
@@ -88,9 +89,7 @@ const auditRows=(review,key)=>{
    rows.push({...row,_run_label:`run ${number}`,_revision:label,_outcome:outcome});
   }
  }
- const counts=new Map();
- for(const row of rows)counts.set(row.id,(counts.get(row.id)||0)+1);
- return rows.map(row=>({...row,_display_id:counts.get(row.id)>1?`${row.id} (${row._run_label})`:row.id}));
+ return numberReportRecords(rows).map(row=>({...row,_display_id:row._recordNumber?`${row.id} (${row._run_label})`:row.id}));
 };
 const verdict=d.security_review&&auditRows(d.security_review,'source_supported_candidates').length?'Review required':audit?.state?.startsWith('paused')?'Audit paused':audit?'Audit wave recorded':{review_required:'Review required',incomplete:'Incomplete',no_flags_in_checked_evidence:d.security_review?'Static checks only':d.inventory.rust_files?'No policy flags':'Review complete'}[d.decision];
 const reportState=$('#monitor')?.dataset.status;
@@ -165,7 +164,7 @@ function sourceFindingCard(review){
  const rank=f=>{const words=(String(f.severity||'').toLowerCase().split('(')[0].match(/critical|high|medium|low|info/g)||[]);return Math.min(...words.map(word=>({critical:0,high:1,medium:2,low:3,info:4})[word]),5);};
  const candidates=auditRows(review,'source_supported_candidates');
  const rejectedIds=new Set((review.breachloom_validation?.findings||[]).filter(f=>f.status==='rejected').flatMap(f=>[...(f.case_ids||[]),...(f.signal_ids||[])]));
- const candidatePool=[...candidates,...(review.findings||[]).filter(f=>f.category==='perplexity_source_audit'&&!candidates.some(c=>c.id===f.id))].filter(f=>!rejectedIds.has(f.id));
+ const candidatePool=[...candidates,...(review.findings||[]).filter(f=>f.category==='perplexity_source_audit'&&!candidates.some(c=>c.id===f.id))].filter(f=>f._recordNumber||!rejectedIds.has(f.id));
  const finding=[...candidatePool].sort((a,b)=>rank(a)-rank(b))[0];
  if(!finding)return '';
  const trace=candidateEntryPath(finding);
@@ -189,10 +188,10 @@ function securityPriorities(review){
  const tm=review.threat_model||{},audit=latestSourceAudit(review),c=audit?.coverage||{};
  const errors=tm.engine?.error_count||0,unreadable=review.scope?.unreadable_files||0;
  const actions=[];
- if((review.breachloom_validation?.findings||[]).some(f=>f.status==='confirmed')||(review.breachloom_validation?.related_project_findings||[]).length)
+ if((review.breachloom_validation?.findings||[]).some(f=>f.status==='confirmed')||confirmedRelatedCount(review))
   actions.push(['Address runtime findings','Open the confirmed observations, preserve the proof, and verify each fix.','bugs']);
  const rejectedIds=new Set((review.breachloom_validation?.findings||[]).filter(f=>f.status==='rejected').flatMap(f=>[...(f.case_ids||[]),...(f.signal_ids||[])]));
- const candidates=auditRows(review,'source_supported_candidates').filter(f=>!rejectedIds.has(f.id));
+ const candidates=auditRows(review,'source_supported_candidates').filter(f=>f._recordNumber||!rejectedIds.has(f.id));
  if(candidates.length){
   const rank=f=>Math.min(...(String(f.severity||'').toLowerCase().split('(')[0].match(/critical|high|medium|low|info/g)||[]).map(word=>({critical:0,high:1,medium:2,low:3,info:4})[word]),5);
   const lead=[...candidates].sort((a,b)=>rank(a)-rank(b))[0];
@@ -217,7 +216,7 @@ function securityPriorities(review){
 function securitySummaryText(review){
  const tm=review.threat_model||{};
  const confirmed=(review.breachloom_validation?.findings||[]).filter(f=>f.status==='confirmed').length;
- const related=(review.breachloom_validation?.related_project_findings||[]).length;
+ const related=confirmedRelatedCount(review);
  const proposed=(review.breachloom_validation?.findings||[]).filter(f=>f.status==='proposed').length;
  const rejected=(review.breachloom_validation?.findings||[]).filter(f=>f.status==='rejected').length;
  const candidates=auditRows(review,'source_supported_candidates').length;
@@ -240,7 +239,7 @@ function securityGraphs(review,selectedAudit){
  const order=['confirmed','proposed','rejected','unknown'];
  const entries=[...counts].sort((a,b)=>order.indexOf(a[0])-order.indexOf(b[0]));
  const max=Math.max(1,...entries.map(([,n])=>n));
- const verdictChart=entries.length?`<div class="bars">${entries.map(([status,n])=>`<div class="bar"><span>${esc(status.replaceAll('_',' '))}</span><div><i style="width:${100*n/max}%"></i></div><b>${n}</b></div>`).join('')}</div><p class="sub">Current Breachloom assessment only. ${fmt(review.breachloom_validation?.related_project_findings?.length||0)} confirmed observations from other same-host assessments are shown separately.</p>`:
+ const verdictChart=entries.length?`<div class="bars">${entries.map(([status,n])=>`<div class="bar"><span>${esc(status.replaceAll('_',' '))}</span><div><i style="width:${100*n/max}%"></i></div><b>${n}</b></div>`).join('')}</div><p class="sub">Current Breachloom assessment only. ${fmt(confirmedRelatedCount(review))} confirmed observations from other same-host assessments are shown separately.</p>`:
   blank('No runtime verdicts are attached to this review. Source candidates remain unverified.');
  return `<div class="grid security-charts">${panel('Source area sampling',areaChart,'security')}${panel('Runtime verdicts',verdictChart,'bugs')}</div>`;
 }
@@ -389,7 +388,7 @@ function securityOverview(){
  const areaInvariants=new Set((selectedAudit?.areas||[]).flatMap(area=>(area.invariants||[]).map(invariant=>area.prefix+'\0'+invariant))).size;
  const scannerSignals=(review.findings||[]).filter(f=>f.category!=='perplexity_source_audit').length;
  const dismissedSignals=(review.findings||[]).filter(f=>f.category!=='perplexity_source_audit'&&f.triage?.disposition==='dismissed_after_source_review').length;
- const confirmed=(review.breachloom_validation?.findings||[]).filter(f=>f.status==='confirmed').length+(review.breachloom_validation?.related_project_findings||[]).length;
+ const confirmed=(review.breachloom_validation?.findings||[]).filter(f=>f.status==='confirmed').length+confirmedRelatedCount(review);
  const proposed=(review.breachloom_validation?.findings||[]).filter(f=>f.status==='proposed').length;
  const metrics=[
   ['evidence','Confirmed vulnerabilities',confirmed,review.breachloom_validation?'Reported by Breachloom across same-host assessments':'No runtime validation recorded','bugs'],
@@ -418,9 +417,10 @@ function securityOverview(){
  const earlierAudits=[review.perplexity_audit,...(review.audit_addenda||[])].filter(extra=>extra&&extra!==selectedAudit);
  const addendaLine=earlierAudits.map(extra=>{const c=extra.coverage||{};const touched=c.areas_touched||0,total=knownAreaTotal(c.areas_discovered,touched);const gaps=(extra.uncovered_areas||[]).length+(extra.areas||[]).reduce((n,area)=>n+(area.gaps||[]).length,0);return `<p>Earlier ${auditLabel(extra)}: ${total===null?fmt(touched)+' areas sampled; repository-wide count not enumerated':fmt(touched)+'/'+fmt(total)+' areas sampled'}; ${esc(auditPathText(extra))}; ${fmt(gaps)} open gaps. Coverage is separate.${esc(inventoryContrast(extra,selectedAudit))}</p>`}).join('');
  const scannerPaths=(d.security_scanners?.findings||[]).filter(f=>f.flow_steps?.length).length;
- const checked=review.scope.source_files_checked||0;
+ const checked=review.scope?.source_files_checked;
  const threatCounts=review.threat_model?`${fmt(tm.entry_points?.length||0)} route indicators · ${fmt(tm.inputs?.length||0)} input indicators · ${fmt(tm.sinks?.length||0)} sink indicators · ${fmt(tm.data_flows?.length||0)} bundled threat-query paths`:'Threat mapping not run';
- const coverage=panel('Evidence and limits',`<p>${fmt(checked)} source ${checked===1?'file':'files'} checked · ${fmt(review.scope.files_parsed)} parsed · ${fmt(review.scope.unreadable_files)} incomplete analyses.</p>${campaignLine}${addendaLine}<p>${threatCounts} · ${fmt(scannerPaths)} imported scanner paths.</p><p class="sub">Scanner paths are unverified leads. ${fmt(tm.engine?.error_count||0)} Semgrep parse errors. Runtime validation: ${esc(review.coverage?.runtime?.state?.replaceAll('_',' ')||'pending')}.</p>`,'security');
+ const scopeText=checked==null?'Source coverage was not recorded.':`${fmt(checked)} source ${checked===1?'file':'files'} checked · ${fmt(review.scope.files_parsed)} parsed · ${fmt(review.scope.unreadable_files)} incomplete analyses.`;
+ const coverage=panel('Evidence and limits',`<p>${scopeText}</p>${campaignLine}${addendaLine}<p>${threatCounts} · ${fmt(scannerPaths)} imported scanner paths.</p><p class="sub">Scanner paths are unverified leads. ${fmt(tm.engine?.error_count||0)} Semgrep parse errors. Runtime validation: ${esc(review.coverage?.runtime?.state?.replaceAll('_',' ')||'pending')}.</p>`,'security');
  const warning=selectionWarning(d.section_selection);
  const notice=warning?`<p class="note warn">${esc(warning)} <a href="#evidence">View specialist coverage</a></p>`:'';
  return perplexityOverview()+riskOverview(review)+notice+cards+securityPriorities(review)+securityGraphs(review,selectedAudit)+supplyChainOverview(review)+campaignStatusCard()+summary+unresolvedPanel+hypotheses+coverage;
@@ -613,9 +613,9 @@ function route(){
  if(key==='quality')showQuality();
  if(key.startsWith('section:'))$('#content').insertAdjacentHTML('beforeend',specialistSection(key.slice(8)));
  if(key==='security'){
-  const review=d.security_review, sev=review.risk_summary.unverified_by_reported_severity;
-  const checkedCount=review.scope.source_files_checked||0;
-  $('#content').insertAdjacentHTML('beforeend',panel('Scanner scope and limits',`<p>${esc(securitySummaryText(review))}</p><p>Scanner-reported severity (raw signals): ${Object.entries(sev).sort((a,b)=>(severityOrder[a[0]]??6)-(severityOrder[b[0]]??6)).map(([k,v])=>neutralBadge(k+' '+v)).join(' ')}</p><p>${fmt(checkedCount)} ${checkedCount===1?'file':'files'} checked · ${fmt(review.scope.unreadable_files)} incomplete analyses · ${fmt(review.scope.imported_reports.length)} scanner reports. Scanner ratings do not establish exploitability.</p>`));
+  const review=d.security_review, sev=review.risk_summary?.unverified_by_reported_severity||{};
+  const checkedCount=review.scope?.source_files_checked;
+  if(checkedCount!=null)$('#content').insertAdjacentHTML('beforeend',panel('Scanner scope and limits',`<p>${esc(securitySummaryText(review))}</p><p>Scanner-reported severity (raw signals): ${Object.entries(sev).sort((a,b)=>(severityOrder[a[0]]??6)-(severityOrder[b[0]]??6)).map(([k,v])=>neutralBadge(k+' '+v)).join(' ')}</p><p>${fmt(checkedCount)} ${checkedCount===1?'file':'files'} checked · ${fmt(review.scope.unreadable_files)} incomplete analyses · ${fmt(review.scope.imported_reports?.length)} scanner reports. Scanner ratings do not establish exploitability.</p>`));
   const scannerScopes=review.scanner_execution?.scanner_scopes||[];
   if(scannerScopes.length){
    const rows=scannerScopes.map(s=>[esc(s.tool||'scanner')+(s.tool_version?'<small>'+esc(s.tool_version)+'</small>':''),badge(scannerScopeLabel(s),s.state!=='completed'||Boolean(s.reported_errors)),esc(scannerScope(s.scope)||s.lockfile||s.language||'Run scope not supplied'),esc(scannerScopeDetail(s))+(s.reported_errors?'<small>'+fmt(s.reported_errors)+' scanner errors reported</small>':'')+(s.receipt_origin==='operator_supplied_unverified'?'<small>Operator supplied run receipt</small>':'')]);
@@ -636,8 +636,8 @@ function route(){
    const heading=index===scannerRuns.length-1?'Latest pinned scanner run':`Earlier pinned scanner run · ${index+1}`;
    $('#content').insertAdjacentHTML('beforeend',panel(heading,`<p>${fmt(valid)}/${fmt(scopes.length)} scopes produced valid reports. ${esc(importText)}</p>${table(['Tool','Scope','Execution','Detail'],rows.slice(0,8))}${rest}`));
   }
-  const sourceCount=review.coverage.source.checked||0;
-  $('#content').insertAdjacentHTML('beforeend',panel('Coverage and limits',`<p>Source: ${fmt(sourceCount)} ${sourceCount===1?'file':'files'} checked, ${fmt(review.coverage.source.parsed)} parsed, ${fmt(review.coverage.source.unreadable)} incomplete analyses. Runtime: ${esc(review.coverage.runtime.state.replaceAll('_',' '))}.</p><p>${esc(review.limitations.join(' '))}</p>`));
+  const sourceCount=review.coverage?.source?.checked;
+  if(sourceCount!=null)$('#content').insertAdjacentHTML('beforeend',panel('Coverage and limits',`<p>Source: ${fmt(sourceCount)} ${sourceCount===1?'file':'files'} checked, ${fmt(review.coverage.source.parsed)} parsed, ${fmt(review.coverage.source.unreadable)} incomplete analyses. Runtime: ${esc(review.coverage.runtime?.state?.replaceAll('_',' ')||'not recorded')}.</p><p>${esc((review.limitations||[]).join(' '))}</p>`));
   const campaigns=[review.perplexity_audit,...(review.audit_addenda||[])].filter(Boolean);
   const latestAudit=campaigns.at(-1);
   for(const [index,a] of [...campaigns.entries()].reverse()){
@@ -703,15 +703,15 @@ function route(){
   if(review.breachloom_validation){
    const v=review.breachloom_validation;
    const limits=v.audit_limitations?.length?`<details>${disclosure('Audit limitations',v.audit_limitations.length,'flag')}<ul>${v.audit_limitations.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></details>`:'';
-   const note=`<p>Breachloom audit ${esc(v.audit_id)} · ${esc(v.audit_status)}${v.audit_outcome?' · '+esc(v.audit_outcome.replaceAll('_',' ')):''} · ${esc(v.findings.length)} imported findings${v.partial?' · partial export':''}. Statuses are reported by Breachloom; source IDs are linked through exact finding attributes or the verified import receipt.</p>${limits}`;
+   const note=`<p>Breachloom audit ${esc(v.audit_id)} · ${esc(v.audit_status)}${v.audit_outcome?' · '+esc(v.audit_outcome.replaceAll('_',' ')):''} · ${fmt(v.findings?.length)} imported findings${v.partial?' · partial export':''}. Statuses are reported by Breachloom; source IDs are linked through exact finding attributes or the verified import receipt.</p>${limits}`;
    $('#content').insertAdjacentHTML('beforeend',panel('Breachloom validation',note+runtimeItems(review)));
    if(v.related_project_findings?.length){
     const relatedTable=runtimeItems(review,true);
-    $('#content').insertAdjacentHTML('beforeend',panel('Confirmed in other same-host assessments',`<p class="sub">These findings belong to other assessments in the same Breachloom project. Assessment outcome and evidence may differ; inspect each before remediation.</p>${relatedTable}`));
+    $('#content').insertAdjacentHTML('beforeend',panel(relatedHeading(review),`<p class="sub">These findings belong to other assessments in the same Breachloom project. Assessment outcome and evidence may differ; inspect each before remediation.</p>${relatedTable}`));
    }
   }
-  if(review.research.local_sources){const local=review.research.local_sources;$('#content').insertAdjacentHTML('beforeend',panel('Local report research',`<p>Query: ${esc(local.query)} · ${esc(local.hits.length)} retrieved passages. These are reference material, not evidence of a finding.</p>`+table(['Source','Score','Passage'],local.hits.map(h=>[esc(h.source)+(h.page?'<small>Page '+esc(h.page)+'</small>':''),esc(h.score),esc(h.text)]))));}
-  list('Findings to validate',review.findings.filter(f=>f.triage?.disposition!=='dismissed_after_source_review').sort((a,b)=>(b.category==='perplexity_source_audit')-(a.category==='perplexity_source_audit')),o=>o.category,rows=>table(['Finding','Reported severity','Evidence and next step'],rows.map(o=>[esc(o.id)+' · '+esc(plainScannerMessage(o.title))+'<small>'+esc(o.category==='sca'?'Package '+(o.evidence?.[0]?.dependency?.package||o.location?.package||'unknown'):o.location?.file||'Location not recorded')+(o.category!=='sca'&&o.location?.line?':'+o.location.line:'')+'</small>',badge(o.severity,true)+'<small>'+esc(o.category==='perplexity_source_audit'?'Source candidate':(o.evidence?.[0]?.tool||'Scanner')+' signal')+' · '+esc(o.reported_severity)+'</small>',`<details><summary>${esc(o.validation.state.replaceAll('_',' '))} · ${esc(o.reachability.replaceAll('_',' '))}</summary><p>${esc(o.evidence.map(e=>e.id+' · '+e.tool+' '+e.rule+': '+plainScannerMessage(e.message)).join('; '))}</p>${o.evidence.some(e=>e.flow_steps?.length)?'<p>Static path: '+esc(o.evidence.flatMap(e=>e.flow_steps||[]).map(x=>x.file+':'+x.line).join(' → '))+'</p>':''}<p>${esc(o.validation_step)}</p><p>Impact: ${esc(o.impact)}</p></details>`])));
+  if(review.research?.local_sources){const local=review.research.local_sources;$('#content').insertAdjacentHTML('beforeend',panel('Local report research',`<p>Query: ${esc(local.query)} · ${esc(local.hits.length)} retrieved passages. These are reference material, not evidence of a finding.</p>`+table(['Source','Score','Passage'],local.hits.map(h=>[esc(h.source)+(h.page?'<small>Page '+esc(h.page)+'</small>':''),esc(h.score),esc(h.text)]))));}
+  if(review.findings?.length)list('Findings to validate',review.findings.filter(f=>f.triage?.disposition!=='dismissed_after_source_review').sort((a,b)=>(b.category==='perplexity_source_audit')-(a.category==='perplexity_source_audit')),o=>o.category,rows=>table(['Finding','Reported severity','Evidence and next step'],rows.map(o=>[esc(o.id)+' · '+esc(plainScannerMessage(o.title))+'<small>'+esc(o.category==='sca'?'Package '+(o.evidence?.[0]?.dependency?.package||o.location?.package||'unknown'):o.location?.file||'Location not recorded')+(o.category!=='sca'&&o.location?.line?':'+o.location.line:'')+'</small>',badge(o.severity,true)+'<small>'+esc(o.category==='perplexity_source_audit'?'Source candidate':(o.evidence?.[0]?.tool||'Scanner')+' signal')+' · '+esc(o.reported_severity)+'</small>',`<details><summary>${esc(o.validation.state.replaceAll('_',' '))} · ${esc(o.reachability.replaceAll('_',' '))}</summary><p>${esc(o.evidence.map(e=>e.id+' · '+e.tool+' '+e.rule+': '+plainScannerMessage(e.message)).join('; '))}</p>${o.evidence.some(e=>e.flow_steps?.length)?'<p>Static path: '+esc(o.evidence.flatMap(e=>e.flow_steps||[]).map(x=>x.file+':'+x.line).join(' → '))+'</p>':''}<p>${esc(o.validation_step)}</p><p>Impact: ${esc(o.impact)}</p></details>`])));
  }
  if(key==='bugs')showBugs(step);
  if(key==='run')transcript(Number(step));
