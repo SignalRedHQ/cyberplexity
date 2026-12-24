@@ -103,6 +103,13 @@ class SupplyChainReviewTests(unittest.TestCase):
             self.assertEqual(parents[("npm", "ms")], {"debug"})
             self.assertEqual(parents[("npm", "@scope/helper")], {"debug"})
 
+    def test_yarn_berry_dependency_edges_use_colon_form(self):
+        # Berry writes deps as `name: "range"` (colon), classic as `name "range"`; both must yield edges.
+        berry = ('"@scope/ui@npm:^1.0.0":\n  version: 1.2.3\n  dependencies:\n'
+            '    lodash: "npm:^4.17.0"\n    "@babel/core": "npm:^7.0.0"\n')
+        self.assertEqual(sorted(review._yarn_edges(berry)),
+            [("@scope/ui", "@babel/core"), ("@scope/ui", "lodash")])
+
     def test_go_sum_and_pipfile_lock_add_exact_versions(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

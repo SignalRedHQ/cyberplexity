@@ -135,7 +135,8 @@ def _yarn_edges(text):
             if indent <= dep_indent:
                 dep_indent = None
             else:
-                child = line.strip().split()[0].strip('"')
+                # classic yarn writes `name "range"`, berry writes `name: "range"`: drop a trailing colon too.
+                child = line.strip().split()[0].strip('":')
                 if NPM_NAME.match(child):
                     edges.append((parent, child))
     return edges
