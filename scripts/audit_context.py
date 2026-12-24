@@ -85,8 +85,8 @@ def _env_int(name, default, low, high):
 # the old hard-coded eight-per-lens narrowed pattern discovery with no way to widen it.
 SEMGREP_PLAN_PATTERNS = _env_int("CYBERPLEXITY_SEMGREP_PATTERNS_PER_LENS", 24, 1, 60)
 SEMGREP_MAX_RULES = max(SEMGREP_PLAN_PATTERNS + 4, 12)
-# Areas the decider ranks on a very large checkout; the rest keep their static priority. Configurable.
-DECISION_RANK_AREAS = _env_int("CYBERPLEXITY_DECISION_RANK_AREAS", 480, 80, 4000)
+# Page size for paginated tool results (the agent pages past it); not a cap on accessible data.
+MATCH_PAGE = 40
 # USD per million input and output tokens, for endpoints that report tokens but no cost.
 PRICES = {"anthropic/claude-haiku-5-5": (0.10, 0.50), "anthropic/claude-sonnet-5-5": (2.0, 10.0),
     "anthropic/claude-opus-5-5": (4.0, 20.0), "openai/gpt-6-luna": (0.10, 0.50), "google/gemini-3.7-flash": (0.75, 3.75),
@@ -183,8 +183,9 @@ TOOL_SCHEMAS = {
         {"question": STRING, "prefix": STRING}),
     "semgrep": _tool("run_semgrep_pattern", "Run one Semgrep pattern locally to list every match of a code shape, for "
         "example '$DB.query(f\"...\")'. Languages: " + ", ".join(SEMGREP_LANGUAGES) + ". Empty prefix scans the project. "
+        "Returns a page of matches with total_matches and next_offset; call again with that offset for the rest. "
         "Matches are leads to read, not findings. Read-only.",
-        {"language": STRING, "pattern": STRING, "prefix": STRING}),
+        {"language": STRING, "pattern": STRING, "prefix": STRING, "offset": {"type": "integer"}}),
     "docs": _tool("find_project_docs", "Semantic search over the project's own documentation (README, SECURITY, docs). "
         "Ask what the documentation says about a behavior, trust assumption or deployment requirement. Returns passages "
         "with their file paths.", {"question": STRING}),
@@ -1424,7 +1425,7 @@ class Toolkit:
                 + 6 * min(card["pattern_leads"], 8) + 12 * min(card["scanner_leads"], 5)
                 + 15 * min(card["dependency_leads"], 3)
                 + 12 * min(card["historical_fix_leads"], 3), 1)
-        ordered = sorted(cards, key=lambda card: -card["priority_score"])[:DECISION_RANK_AREAS]
+        ordered = sorted(cards, key=lambda card: -card["priority_score"])
         for start in range(0, len(ordered) if "decisions" in self.features and len(cards) > 1 else 0, 80):
             shortlist = ordered[start:start + 80]
             state = {"review_lens": lens, "objective": self.brief[:600], "areas": {f"a{index}": {
@@ -1547,8 +1548,15 @@ class Toolkit:
             if name == "run_semgrep_pattern" and "semgrep" in self.features:
                 found = self.semgrep([{"language": args.get("language"), "pattern": args.get("pattern"),
                     "purpose": "agent pattern"}], prefix, "agent")
-                if found.get("matches"):
-                    found["matches"] = [{k: m[k] for k in ("path", "line", "snippet")} for m in found["matches"][:25]]
+                matches = found.get("matches") or []
+                try:
+                    offset = max(0, int(args.get("offset") or 0))
+                except (TypeError, ValueError):
+                    offset = 0
+                page = matches[offset:offset + MATCH_PAGE]
+                found["matches"] = [{k: m[k] for k in ("path", "line", "snippet")} for m in page]
+                found["total_matches"], found["offset"] = len(matches), offset
+                found["next_offset"] = offset + len(page) if offset + len(page) < len(matches) else None
                 return found
             if name == "research_public_sources" and "search" in self.features:
                 return self.research(args.get("queries") or [], args.get("sites") or [], by_agent=True)

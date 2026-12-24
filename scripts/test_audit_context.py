@@ -181,7 +181,20 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(kit.pattern_plans["lens"], [{"language": "python", "pattern": "eval(...)",
             "purpose": "dynamic evaluation"}])
 
+    def test_run_semgrep_pattern_paginates_without_a_cap(self):
+        kit = self.toolkit({"semgrep"})
+        many = [{"path": f"f{i}.py", "line": i, "snippet": "x"} for i in range(95)]
+        with patch.object(kit, "semgrep", side_effect=lambda *a, **k: {"matches": list(many)}):
+            first = kit.call("run_semgrep_pattern",
+                {"language": "python", "pattern": "eval(...)", "prefix": "", "offset": 0})
+            self.assertEqual((first["total_matches"], len(first["matches"]), first["next_offset"]),
+                (95, audit_context.MATCH_PAGE, audit_context.MATCH_PAGE))
+            last = kit.call("run_semgrep_pattern",
+                {"language": "python", "pattern": "eval(...)", "prefix": "", "offset": 80})
+            self.assertEqual((len(last["matches"]), last["next_offset"]), (15, None))
+
     def test_seed_covers_every_file_and_names_what_others_recorded(self):
+
         kit = self.toolkit({"embeddings"})
         inspector = deep_audit.Inspector(self.root, self.paths, 8, extra=kit.call)
         area = {"prefix": "app", "all_paths": self.paths}

@@ -9,17 +9,6 @@ import deep_audit
 
 
 class AuditEvidenceTests(unittest.TestCase):
-    def test_per_area_candidate_cap_is_generous_and_configurable(self):
-        # The old hard cap of six silently dropped findings from a candidate-rich area.
-        self.assertGreaterEqual(deep_audit.CANDIDATES_PER_AREA, 24)
-        self.assertEqual(deep_audit._env_int("CYBERPLEXITY_CANDIDATES_PER_AREA", 24, 1, 100), 24)
-        import os
-        from unittest.mock import patch
-        with patch.dict(os.environ, {"CYBERPLEXITY_CANDIDATES_PER_AREA": "40"}):
-            self.assertEqual(deep_audit._env_int("CYBERPLEXITY_CANDIDATES_PER_AREA", 24, 1, 100), 40)
-        with patch.dict(os.environ, {"CYBERPLEXITY_CANDIDATES_PER_AREA": "999"}):
-            self.assertEqual(deep_audit._env_int("CYBERPLEXITY_CANDIDATES_PER_AREA", 24, 1, 100), 100)
-
     def test_agent_json_fence_with_trailing_prose_is_recovered(self):
         response = {"output": [{"type": "message", "content": [{"type": "output_text",
             "text": '```json\n{"candidates":[],"gaps":["Guard unread"]}\n```\nFurther prose.'}]}]}

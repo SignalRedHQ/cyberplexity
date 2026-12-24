@@ -41,17 +41,6 @@ class BudgetStop(Exception):
 AREA_FILES = 40
 REFERENCE_DRIFT = 6
 
-
-def _env_int(name, default, low, high):
-    try:
-        return max(low, min(high, int(os.environ.get(name, str(default)))))
-    except ValueError:
-        return default
-
-
-# How many candidates one area review may keep. The old hard cap of six silently dropped findings
-# from a candidate-rich area; raise it and make it configurable. Downstream triage and challenge bound cost.
-CANDIDATES_PER_AREA = _env_int("CYBERPLEXITY_CANDIDATES_PER_AREA", 24, 1, 100)
 SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__"}
 EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".php", ".cs", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".proto", ".graphql",
     ".sol", ".vy", ".move", ".cairo"}
@@ -969,7 +958,8 @@ def audit(args):
             if not passes:
                 raise ValueError("Area review produced no usable answer")
             result = passes[-1]
-            def combined(field, limit=16):
+            def combined(field):
+                # Deduplicate the agent's output across passes; never truncate it with a hardcoded cap.
                 values, seen = [], set()
                 for item in passes:
                     for value in item.get(field, []):
@@ -977,12 +967,12 @@ def audit(args):
                         if key not in seen:
                             values.append(value)
                             seen.add(key)
-                return values[:limit]
-            open_gaps = combined("gaps", 24)
+                return values
+            open_gaps = combined("gaps")
             expected_leads = {row.get("lead_id") for key in ("dependency_advisories", "historical_fixes")
                 for row in context.get(key, []) if isinstance(row, dict) and row.get("lead_id")}
             lead_reviews, reviewed_leads = [], set()
-            for raw in combined("lead_reviews", 64):
+            for raw in combined("lead_reviews"):
                 if not isinstance(raw, dict) or raw.get("lead_id") not in expected_leads:
                     continue
                 lead_id = raw["lead_id"]
@@ -1007,7 +997,7 @@ def audit(args):
                 open_gaps.append(f"Lead {lead_id}: not reviewed in this area")
             # Cross-project equivalence: transfers of comparable-project finding classes onto this code.
             equivalence_reviews = []
-            for raw in combined("equivalence_reviews", 16):
+            for raw in combined("equivalence_reviews"):
                 if not isinstance(raw, dict) or not str(raw.get("pattern") or "").strip():
                     continue
                 applies = raw.get("applies") if raw.get("applies") in (
@@ -1017,7 +1007,6 @@ def audit(args):
                     "source": trimmed(raw.get("source"), 200),
                     "applies": applies if not (applies == "equivalent_found" and not erefs) else "unknown",
                     "reason": trimmed(raw.get("reason"), 400), "references": erefs})
-            open_gaps = open_gaps[:24]
             read_target_met = files_read() >= target
             area_state = ("sampled_with_gaps" if open_gaps or not read_target_met
                 else "read_target_met_no_recorded_gaps")
@@ -1036,7 +1025,7 @@ def audit(args):
                 area_record.update(model=model, route=route, candidates_by_pass=per_pass,
                     context_leads={key: len(value) for key, value in context.items()})
             pending, seen_ids = [], set()
-            for raw in combined("candidates", CANDIDATES_PER_AREA):
+            for raw in combined("candidates"):
                 refs = grounded_refs(raw, inspector)
                 case = enrich_case(raw, prefix, inspector, refs)
                 if case["id"] in judged_ids or case["id"] in seen_ids:
