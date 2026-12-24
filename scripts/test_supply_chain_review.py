@@ -123,6 +123,21 @@ class SupplyChainReviewTests(unittest.TestCase):
         self.assertEqual(sorted(review._yarn_edges(berry)),
             [("@scope/ui", "@babel/core"), ("@scope/ui", "lodash")])
 
+    def test_osv_query_sends_go_version_without_v_prefix(self):
+        captured = {}
+
+        def opener(req, timeout):
+            captured["body"] = json.loads(req.data.decode())
+            return io.BytesIO(json.dumps({"results": [{} for _ in captured["body"]["queries"]]}).encode())
+
+        rows = [{"ecosystem": "Go", "package": "golang.org/x/net", "version": "0.0.0-20211209124913-491a49abca63"},
+                {"ecosystem": "Go", "package": "github.com/gin-gonic/gin", "version": "1.9.0"}]
+        review.query_osv(rows, opener=opener)
+        sent = {q["version"] for q in captured["body"]["queries"]}
+        # OSV's Go ecosystem expects the bare version, the way osv-scanner queries it; a leading v never matches.
+        self.assertEqual(sent, {"0.0.0-20211209124913-491a49abca63", "1.9.0"})
+        self.assertFalse(any(version.startswith("v") for version in sent))
+
     def test_go_sum_and_pipfile_lock_add_exact_versions(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
