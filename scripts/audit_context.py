@@ -980,6 +980,8 @@ class Toolkit:
                     cards = {f"d{i}": {"package": lead["package"], "ecosystem": lead["ecosystem"],
                         "version": lead["version"], "advisory_count": len(lead["advisory_ids"]),
                         "advisory_summaries": [item["summary"] for item in lead.get("advisory_details", [])[:3]],
+                        "fixed_versions": sorted({version for item in lead.get("advisory_details", [])
+                            for version in item.get("fixed_versions") or []})[:4],
                         "source_imports": [hit["path"] for hit in lead["possibly_used_at"]],
                         "dependency_chains": [hit.get("dependency_chain") for hit in lead["possibly_used_at"]
                             if hit.get("dependency_chain")][:4],
@@ -988,7 +990,8 @@ class Toolkit:
                     questions = {key: {"type": "score", "instructions":
                         "Prioritize investigation of this dependency advisory lead from the recorded source-use evidence. "
                         "An import does not establish an attacker-reachable vulnerable function. Do not infer a clean result "
-                        "when no import was found; a transitive dependency may still execute.",
+                        "when no import was found; a transitive dependency may still execute. A pinned version well below a "
+                        "listed fixed release is a stronger lead than one at or above it.",
                         "criteria": ["No source use located; investigate transitive callers or runtime inclusion",
                             "Only test, build or development use is visible",
                             "Production source imports the package but no external path is established",
