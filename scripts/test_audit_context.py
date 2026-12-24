@@ -235,6 +235,17 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(opened.call_count, 0)  # no request, no 6.5s pacing sleep
         self.assertTrue(any("time budget" in message for message in kit.errors))
 
+    def test_tracker_bug_leads_surfaces_a_422_instead_of_swallowing(self):
+        kit = self.toolkit({"search"})
+        kit.forge = "octo/widget"
+        rejected = error.HTTPError("https://api.github.com", 422, "Validation Failed", {}, None)
+        with patch.dict(audit_context.os.environ, {"GITHUB_TOKEN": "t"}), \
+                patch.object(audit_context.request, "urlopen", side_effect=rejected):
+            leads = kit.tracker_bug_leads()
+        self.assertEqual(leads, [])
+        self.assertTrue(any("rejected as invalid" in message for message in kit.errors))
+        self.assertIsNone(kit.bug_leads)  # a total failure is not cached, so a corrected retry is possible
+
     def test_tracker_bug_leads_pages_past_the_first_hundred(self):
         kit = self.toolkit({"search"})
         kit.forge = "octo/widget"
