@@ -110,6 +110,20 @@ class SupplyChainReviewTests(unittest.TestCase):
         self.assertEqual(detail["omitted_ids"], ["C"])
         self.assertIn("option X", detail["records"]["A"]["details"])
 
+    def test_advisory_details_extract_fixed_versions(self):
+        record = {"id": "GHSA-x", "summary": "RCE", "details": "",
+            "affected": [{"package": {"ecosystem": "PyPI", "name": "widget"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.3.1"}]}]}]}
+
+        def opener(req, timeout):
+            return io.BytesIO(json.dumps(record).encode())
+
+        detail = review.advisory_details([{"advisory_ids": ["GHSA-x"]}], opener=opener)
+        rec = detail["records"]["GHSA-x"]
+        # The fixed release makes the lead actionable: "you are pinned below 2.3.1".
+        self.assertEqual(rec["fixed_versions"], ["2.3.1"])
+        self.assertEqual(rec["affected_packages"], ["widget"])
+
     def test_source_import_is_usage_not_proven_reachability(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

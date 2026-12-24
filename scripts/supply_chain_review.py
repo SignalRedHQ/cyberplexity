@@ -292,8 +292,22 @@ def advisory_details(matches, limit=120, opener=request.urlopen):
             row = json.load(response)
         if not isinstance(row, dict) or row.get("id") != identifier:
             raise ValueError("OSV advisory ID mismatch")
+        fixed, affected_pkgs = [], []
+        for affected in row.get("affected") or []:
+            if not isinstance(affected, dict):
+                continue
+            name = str((affected.get("package") or {}).get("name") or "")
+            if name and name not in affected_pkgs:
+                affected_pkgs.append(name)
+            for span in affected.get("ranges") or []:
+                for event in (span.get("events") or []) if isinstance(span, dict) else []:
+                    version = isinstance(event, dict) and str(event.get("fixed") or "")
+                    if version and version not in fixed:
+                        fixed.append(version)
         return {"id": identifier, "summary": str(row.get("summary") or "")[:500],
             "details": str(row.get("details") or "")[:900],
+            # The release that resolves the advisory: the lead becomes "you are pinned below the fix".
+            "fixed_versions": fixed[:8], "affected_packages": affected_pkgs[:8],
             "references": [ref.get("url") for ref in row.get("references") or []
                 if isinstance(ref, dict) and str(ref.get("url") or "").startswith("https://")][:6]}
     with ThreadPoolExecutor(max_workers=8) as pool:
