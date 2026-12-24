@@ -26,10 +26,15 @@ EXACT = re.compile(r"^v?\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$")
 SECURITY = re.compile(r"security|vulnerab|CVE-[0-9]|GHSA-|RUSTSEC-|auth(orization)? bypass|"
     r"out.of.bounds|overflow|injection|information disclosure|path traversal", re.I)
 DEFINITION = re.compile(r"\b(?:fn|func|def|function|class|struct|impl)\s+([A-Za-z_][A-Za-z_0-9]*)")
-UNPARSED_LOCKS = {"pnpm-lock.yaml", "yarn.lock", "Pipfile.lock",
-    "Gemfile.lock", "composer.lock", "gradle.lockfile", "packages.lock.json"}
+UNPARSED_LOCKS = {"Pipfile.lock", "Gemfile.lock", "composer.lock", "gradle.lockfile",
+    "packages.lock.json"}
 # Python lockfiles we parse for exact resolved versions; both are TOML with [[package]] name/version.
 PARSED_PY_LOCKS = ("uv.lock", "poetry.lock")
+# npm lockfiles parsed best-effort for exact name@version pairs (a misparse just finds no advisory).
+PARSED_JS_LOCKS = ("yarn.lock", "pnpm-lock.yaml")
+PNPM_PACKAGE = re.compile(r"""\s+['"]?/?(@?[\w.-]+(?:/[\w.-]+)?)@([0-9][^:'"()\s]*)""")
+YARN_SPEC = re.compile(r'(@?[^@\s]+?)@')
+YARN_VERSION = re.compile(r'\s+version:?\s+"?([0-9][^"\s]*)"?')
 SKIP_DIRS = {".git", "node_modules", "target", "vendor", ".venv", "dist", "build", ".cache"}
 
 
@@ -84,6 +89,64 @@ def python_lock_rows(root, limit=5000):
     return rows
 
 
+def _yarn_pairs(text):
+    """Best-effort (name, version) pairs from a yarn.lock (classic and berry)."""
+    pairs, current = [], None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            current = None
+        elif not line[:1].isspace() and line.rstrip().endswith(":"):
+            spec = line.split(",")[0].strip().strip('"')
+            match = YARN_SPEC.match(spec)
+            current = match.group(1) if match else None
+        elif current:
+            match = YARN_VERSION.match(line)
+            if match and EXACT.fullmatch(match.group(1)):
+                pairs.append((current, match.group(1)))
+                current = None
+    return pairs
+
+
+def _pnpm_pairs(text):
+    """Best-effort (name, version) pairs from a pnpm-lock.yaml package/snapshot keys (v6-v9)."""
+    pairs = []
+    for line in text.splitlines():
+        match = PNPM_PACKAGE.match(line)
+        if match and EXACT.fullmatch(match.group(2)):
+            pairs.append((match.group(1), match.group(2)))
+    return pairs
+
+
+def js_lock_rows(root, limit=10000):
+    """Exact resolved npm packages from yarn.lock and pnpm-lock.yaml, which the SBOM does not enumerate.
+
+    The JS/TS ecosystem is where a single shared library spans hundreds of projects, so a pinned,
+    often transitive version here is the most common path to a known advisory.
+    """
+    root = Path(root)
+    rows = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
+        for name in files:
+            if name not in PARSED_JS_LOCKS:
+                continue
+            file = Path(folder) / name
+            try:
+                text = file.read_text(encoding="utf-8")
+                relative = str(file.relative_to(root))
+            except OSError:
+                continue
+            seen = set()
+            for pkg, version in (_yarn_pairs(text) if name == "yarn.lock" else _pnpm_pairs(text)):
+                if (pkg, version) in seen:
+                    continue
+                seen.add((pkg, version))
+                rows.append({"ecosystem": "npm", "package": pkg, "version": version, "manifest": relative})
+                if len(rows) >= limit:
+                    return rows
+    return rows
+
+
 def dependencies(report, root=None):
     """Inventory every exact version; do not mistake a semver constraint for a resolved version."""
     found, unresolved = {}, []
@@ -122,8 +185,8 @@ def dependencies(report, root=None):
                 row["manifests"].append(path)
             if kind not in row["kinds"]:
                 row["kinds"].append(kind)
-    # Fold in uv.lock / poetry.lock exact versions, which the SBOM inventory does not enumerate.
-    for lock in python_lock_rows(root) if root else []:
+    # Fold in lockfile exact versions (uv/poetry and yarn/pnpm), which the SBOM inventory does not enumerate.
+    for lock in (python_lock_rows(root) + js_lock_rows(root)) if root else []:
         key = (lock["ecosystem"], lock["package"].lower(), lock["version"])
         row = found.setdefault(key, {"ecosystem": lock["ecosystem"], "package": lock["package"],
             "version": lock["version"], "manifests": [], "kinds": []})

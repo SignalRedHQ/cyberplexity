@@ -52,6 +52,25 @@ class SupplyChainReviewTests(unittest.TestCase):
             # Without a root the behaviour is unchanged (inventory only).
             self.assertEqual([r["package"] for r in review.dependencies(report)[0]], [])
 
+    def test_yarn_and_pnpm_locks_add_exact_npm_versions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "yarn.lock").write_text(
+                '# yarn lockfile v1\n\n'
+                '"@scope/ui@^1.0.0", "@scope/ui@^1.1.0":\n  version "1.2.3"\n\n'
+                'lodash@^4.17.0:\n  version "4.17.21"\n\n'
+                'left-pad@npm:1.3.0:\n  version "1.3.0"\n', encoding="utf-8")
+            (root / "pnpm-lock.yaml").write_text(
+                "lockfileVersion: '6.0'\n\npackages:\n\n"
+                "  /@babel/core@7.20.0:\n    resolution: {integrity: sha512-x}\n\n"
+                "  /debug@4.3.4(supports-color@8.1.1):\n    resolution: {integrity: sha512-y}\n", encoding="utf-8")
+            js = {(row["package"], row["version"]) for row in review.js_lock_rows(root)}
+            self.assertEqual(js, {("@scope/ui", "1.2.3"), ("lodash", "4.17.21"),
+                ("left-pad", "1.3.0"), ("@babel/core", "7.20.0"), ("debug", "4.3.4")})
+            self.assertTrue(all(row["ecosystem"] == "npm" for row in review.js_lock_rows(root)))
+            rows, _ = review.dependencies({"inventory": {"manifests": []}}, root)
+            self.assertIn(("lodash", "4.17.21"), {(r["package"], r["version"]) for r in rows})
+
     def test_osv_checks_all_versions_and_follows_per_package_pagination(self):
         sent = []
         def opener(req, timeout):
@@ -116,10 +135,11 @@ class SupplyChainReviewTests(unittest.TestCase):
     def test_unparsed_lockfiles_are_visible_as_gaps(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n")
+            (root / "Pipfile.lock").write_text("{}\n")
+            (root / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n")  # now parsed, not a gap
             (root / "node_modules").mkdir()
-            (root / "node_modules/yarn.lock").write_text("ignored\n")
-            self.assertEqual(review.unparsed_lockfiles(root), (["pnpm-lock.yaml"], False))
+            (root / "node_modules/Gemfile.lock").write_text("ignored\n")  # skipped directory
+            self.assertEqual(review.unparsed_lockfiles(root), (["Pipfile.lock"], False))
 
     def test_workspace_lock_entry_is_not_sent_as_registry_package(self):
         with tempfile.TemporaryDirectory() as temp:
