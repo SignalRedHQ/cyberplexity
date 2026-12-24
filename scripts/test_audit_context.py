@@ -188,6 +188,18 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual((first["total"], first["next_offset"], [lead["number"] for lead in first["leads"]]),
             (2, 1, [7]))
 
+    def test_tracker_items_stops_at_the_time_budget(self):
+        kit = self.toolkit({"search"})
+        kit.forge = "octo/widget"
+        kit.deadline = audit_context.time.monotonic() - 1  # already past the budget
+        case = {"references": [{"path": "app/orders/views.py", "line": 1}]}
+        with patch.object(audit_context.request, "urlopen", side_effect=AssertionError("must not fetch")) as opened:
+            items = kit.tracker_items(case)
+        self.assertEqual(items, [])
+        self.assertEqual(opened.call_count, 0)  # no novelty fetch, no pacing sleep past the budget
+        # Unfetched names leave novelty unestablished, which tracker_complete must report.
+        self.assertFalse(kit.tracker_complete(case))
+
     def test_tracker_bug_leads_stops_at_the_time_budget(self):
         kit = self.toolkit({"search"})
         kit.forge = "octo/widget"

@@ -1177,6 +1177,8 @@ class Toolkit:
             with self.lock:
                 cached = self.tracker.get(name)
             if cached is None:
+                if self.deadline and time.monotonic() >= self.deadline:
+                    break  # out of time budget: return the novelty hits gathered so far
                 if "Authorization" not in headers:
                     # Anonymous search allows about ten requests a minute: space them instead of failing.
                     with self.forge_pace:
