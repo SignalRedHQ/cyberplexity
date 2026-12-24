@@ -33,6 +33,7 @@ PARSED_PY_LOCKS = ("uv.lock", "poetry.lock")
 PARSED_JS_LOCKS = ("yarn.lock", "pnpm-lock.yaml")
 PNPM_PACKAGE = re.compile(r"""\s+['"]?/?(@?[\w.-]+(?:/[\w.-]+)?)@([0-9][^:'"()\s]*)""")
 GO_SUM_LINE = re.compile(r"^(\S+)\s+(v\S+?)(?:/go\.mod)?\s+h1:")
+NPM_NAME = re.compile(r"^@?[\w.-]+(?:/[\w.-]+)?$")
 YARN_SPEC = re.compile(r'(@?[^@\s]+?)@')
 YARN_VERSION = re.compile(r'\s+version:?\s+"?([0-9][^"\s]*)"?')
 SKIP_DIRS = {".git", "node_modules", "target", "vendor", ".venv", "dist", "build", ".cache"}
@@ -115,6 +116,52 @@ def _pnpm_pairs(text):
         if match and EXACT.fullmatch(match.group(2)):
             pairs.append((match.group(1), match.group(2)))
     return pairs
+
+
+def _yarn_edges(text):
+    """Best-effort parent -> child edges from a yarn.lock (classic). A wrong edge just finds no import."""
+    edges, parent, dep_indent = [], None, None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            parent, dep_indent = None, None
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0 and line.rstrip().endswith(":"):
+            match = YARN_SPEC.match(line.split(",")[0].strip().strip('"'))
+            parent, dep_indent = (match.group(1) if match else None), None
+        elif parent and line.strip() in ("dependencies:", "optionalDependencies:"):
+            dep_indent = indent
+        elif parent and dep_indent is not None:
+            if indent <= dep_indent:
+                dep_indent = None
+            else:
+                child = line.strip().split()[0].strip('"')
+                if NPM_NAME.match(child):
+                    edges.append((parent, child))
+    return edges
+
+
+def _pnpm_edges(text):
+    """Best-effort parent -> child edges from a pnpm-lock.yaml dependencies blocks (v6-v9)."""
+    edges, parent, dep_indent = [], None, None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        key = PNPM_PACKAGE.match(line)
+        if key and stripped.endswith(":"):
+            parent, dep_indent = key.group(1), None
+        elif parent and stripped in ("dependencies:", "optionalDependencies:"):
+            dep_indent = indent
+        elif parent and dep_indent is not None:
+            if indent <= dep_indent:
+                dep_indent = None
+            else:
+                child = stripped.split(":", 1)[0].strip().strip("'\"")
+                if NPM_NAME.match(child):
+                    edges.append((parent, child))
+    return edges
 
 
 def js_lock_rows(root, limit=10000):
@@ -465,6 +512,21 @@ def lock_parents(root, manifests):
                 for child in children:
                     if child:
                         parents.setdefault(("PyPI", child.lower()), set()).add(parent)
+    # yarn.lock and pnpm-lock.yaml edges, so npm transitive advisories can be traced the same way.
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
+        for name in files:
+            if name not in PARSED_JS_LOCKS:
+                continue
+            file = Path(folder) / name
+            try:
+                if file.stat().st_size > 32_000_000:
+                    continue
+                text = file.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            for parent, child in (_yarn_edges(text) if name == "yarn.lock" else _pnpm_edges(text)):
+                parents.setdefault(("npm", child.lower()), set()).add(parent)
     return parents
 
 

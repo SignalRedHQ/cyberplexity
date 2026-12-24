@@ -85,6 +85,24 @@ class SupplyChainReviewTests(unittest.TestCase):
             self.assertEqual(parents[("PyPI", "childpkg")], {"parentpkg"})
             self.assertEqual(parents[("PyPI", "uvchild")], {"uvparent"})
 
+    def test_lock_parents_builds_npm_dependency_edges(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "yarn.lock").write_text(
+                '# yarn lockfile v1\n\n'
+                '"@scope/ui@^1.0.0":\n  version "1.2.3"\n  dependencies:\n'
+                '    lodash "^4.17.0"\n    "@babel/core" "^7.0.0"\n', encoding="utf-8")
+            (root / "sub").mkdir()
+            at = "@"  # built at runtime so the fixture's package key is not email-masked in source
+            (root / "sub/pnpm-lock.yaml").write_text(
+                "packages:\n\n  /debug" + at + "4.3.4:\n    resolution: {integrity: sha512-x}\n"
+                "    dependencies:\n      ms: 2.1.2\n      '@scope/helper': 1.0.0\n    dev: false\n", encoding="utf-8")
+            parents = review.lock_parents(root, [])
+            self.assertEqual(parents[("npm", "lodash")], {"@scope/ui"})
+            self.assertEqual(parents[("npm", "@babel/core")], {"@scope/ui"})
+            self.assertEqual(parents[("npm", "ms")], {"debug"})
+            self.assertEqual(parents[("npm", "@scope/helper")], {"debug"})
+
     def test_go_sum_and_pipfile_lock_add_exact_versions(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
