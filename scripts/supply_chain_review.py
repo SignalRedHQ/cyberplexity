@@ -481,6 +481,18 @@ def lock_parents(root, manifests):
                     parent = path.rsplit("node_modules/", 1)[-1] if path else "<root>"
                     for child in [*(package.get("dependencies") or {}), *(package.get("optionalDependencies") or {})]:
                         parents.setdefault(("npm", child.lower()), set()).add(parent)
+            elif file.name == "requirements.txt":
+                # pip-compile annotates each package with the parents that pulled it in ("# via NAME").
+                child = None
+                for line in file.read_text(encoding="utf-8").splitlines():
+                    head = re.match(r"^([A-Za-z0-9._-]+)==", line)
+                    if head and not line[:1].isspace():
+                        child = head.group(1).lower()
+                    elif child and line.lstrip().startswith("#"):
+                        via = line.lstrip().lstrip("#").strip()
+                        via = via[4:].strip() if via.lower().startswith("via ") else (via if via.lower() != "via" else "")
+                        if re.fullmatch(r"[A-Za-z0-9._-]+", via) and not via.endswith((".in", ".txt")):
+                            parents.setdefault(("PyPI", child), set()).add(via)
         except (OSError, ValueError, TypeError, AttributeError):
             continue
     # uv.lock and poetry.lock encode dependency edges too, and are not in the SBOM manifest list;

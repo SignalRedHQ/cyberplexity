@@ -85,6 +85,19 @@ class SupplyChainReviewTests(unittest.TestCase):
             self.assertEqual(parents[("PyPI", "childpkg")], {"parentpkg"})
             self.assertEqual(parents[("PyPI", "uvchild")], {"uvparent"})
 
+    def test_lock_parents_reads_pip_compile_via_edges(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "requirements.txt").write_text(
+                "aiohttp==3.8.0\n    # via\n    #   fastapi\n    #   my-app\n"
+                "fastapi==0.95.0\n    # via -r requirements.in\n"
+                "starlette==0.27.0\n    # via fastapi\n", encoding="utf-8")
+            parents = review.lock_parents(root, [{"manifest": "requirements.txt"}])
+            # Both block and inline "# via" forms give edges; the "-r requirements.in" file reference is skipped.
+            self.assertEqual(parents[("PyPI", "aiohttp")], {"fastapi", "my-app"})
+            self.assertEqual(parents[("PyPI", "starlette")], {"fastapi"})
+            self.assertNotIn(("PyPI", "fastapi"), parents)
+
     def test_lock_parents_builds_npm_dependency_edges(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
