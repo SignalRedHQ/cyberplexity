@@ -52,3 +52,20 @@ test('unscored lookups retain references and low scores never promise novelty',(
  assert.match(ui.priorReportBadge(issue(.12)),/Prior report<b>12%/);
  assert.match(ui.publicExposure(issue(.12)),/does not establish/);
 });
+
+test('duplicate records are archived separately from unresolved rows',()=>{
+ const ui=renderer();
+ const {open,duplicates}=ui.unresolvedGroups({unresolved_hypotheses:[
+  {id:'A',state:'duplicate_candidate',duplicate_of:'X'},{id:'B'}]});
+ assert.equal(open.length,1);
+ assert.equal(open[0].id,'B');
+ assert.equal(duplicates[0].duplicate_of,'X');
+});
+
+test('workflow reports estimates only when the denominator was recorded',()=>{
+ const ui=renderer();
+ ui.fmt=String;
+ assert.equal(ui.priorReportNote({supported_candidates:2}),'');
+ assert.equal(ui.priorReportNote({supported_candidates:3,supported_without_public_estimate:2}),
+  '1/3 leads with a prior-report estimate');
+});

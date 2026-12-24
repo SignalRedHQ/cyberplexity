@@ -53,6 +53,14 @@ The finding dialog and technical report show **Holds if** from `holds_if` or exi
 
 **Review history** shows the recorded source challenge and final review separately. Across runs, records must match on both ID and title. Run numbers follow report order. Matching ledger hashes or inventory response IDs identify repeated imports. Revision labels distinguish commits and snapshots when available. Separate runs do not establish reviewer independence. Rejections after a supported challenge retain both reasons in a separate section. Partner JSON retains the original records.
 
-## Public exposure
+## Prior reports and comparison coverage
 
-A source-supported candidate the challenge supported carries a **Public exposure** block: the `triage.publicly_known` score as a percentage, plus links to the `public_sources` (web) and `tracker_items` (the project's own issues and pull requests) the lookup matched. It appears in the finding dialog and the technical report. A high score means the lookup found matching public material, so the candidate is probably already reported — verify against the linked source before treating it as new. Candidates that were never looked up (not supported by the challenge, or a run without search) show nothing.
+The coverage view in `scripts/report_query.py` includes `comparison_evidence` for the primary run and separately for each source addendum. It counts only saved evidence.
+
+- **Earlier fixes.** History collection and source checks are separate. A check of one diff cannot establish patch completeness.
+- **Issue tracker.** Recorded requests, successful responses and supported candidates with tracker references are separate counts. A public estimate alone does not establish a tracker lookup or a confirmed duplicate.
+- **Comparable projects.** The view counts structured `analog_hypotheses` and `analogy_leads` separately. Zero means no entries in those fields. A mention in free text is not counted. Neither field proves equivalence.
+
+The dashboard and technical report show estimates only for completed public checks with a numeric score in range. The two legacy impact counters for public matches split scored records at 0.5. Both are estimates. Missing, invalid or partial results now count under `supported_without_public_estimate`. Older summaries may have counted missing results as low scores.
+
+Records already marked `duplicate_candidate` stay in the snapshot, the dashboard archive and individual record queries. They do not count toward the open queue. A public match score alone never removes an item.

@@ -56,6 +56,40 @@ class ReportQueryTests(unittest.TestCase):
         self.assertEqual(view["coverage"]["additional_source_audits"][0]["open_gap_records"], 2)
         self.assertIn("Earlier Computer run:", report_query.markdown(view))
 
+    def test_duplicate_records_are_retrievable_but_omitted_from_open_counts(self):
+        data = self.sample()
+        run = data["security_review"]["perplexity_audit"]
+        run["unresolved_hypotheses"] = [{"id": "D1", "title": "Repeated entry",
+            "state": "duplicate_candidate", "duplicate_of": "P-1"}]
+        args = (data, "cyberplexity-report", "hash")
+        result = report_query.summary(*args, 8)
+        self.assertEqual(result["counts"]["duplicate_candidates"], 1)
+        self.assertEqual(result["counts"]["unresolved_hypotheses"], 0)
+        self.assertEqual(result["open_ideas"], [])
+        self.assertNotIn("Repeated entry", str(report_query.query(*args, "priorities", limit=8)))
+        self.assertEqual(report_query.query(*args, "record", "hypothesis:D1")["duplicate_of"], "P-1")
+
+    def test_comparison_evidence_distinguishes_collected_material_from_conclusions(self):
+        data = self.sample()
+        review = data["security_review"]
+        review["coverage"] = {"historical_fix_review": {"state": "complete",
+            "fixes_in_current_source": 2, "fixes_source_reviewed": 1}}
+        review["analog_hypotheses"] = [{"id": "A1"}]
+        review["audit_addenda"] = [{"analogy_leads": [{"title": "Example"}]}]
+        review["perplexity_audit"]["api_events"] = [{"stage": "tracker:search", "status": code}
+            for code in (200, 429)]
+        cov = report_query.query(data, "cyberplexity-report", "hash", "coverage")
+        evidence = cov["comparison_evidence"]
+        self.assertEqual(evidence["patches"]["with_source_check"], 1)
+        self.assertEqual(evidence["patches"]["patch_completeness"], "not_established")
+        self.assertEqual(evidence["tracker"]["successful_requests"], 1)
+        self.assertEqual(evidence["tracker"]["recorded_requests"], 2)
+        self.assertEqual(evidence["comparable_projects"]["recorded_hypotheses"], 1)
+        self.assertEqual(evidence["comparable_projects"]["equivalence"], "not_established")
+        extra = cov["additional_source_audits"][0]["comparison_evidence"]
+        self.assertEqual(extra["comparable_projects"]["recorded_references"], 1)
+        self.assertIsNone(extra["patches"]["diffs"])
+
     def sample(self):
         return {"schema_version": 8, "security_review": {
             "snapshot": {"project": "demo"}, "findings": [

@@ -441,6 +441,15 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(audit_context.attack_chains(kit, supported[:1]), [])
         self.assertEqual(audit_context.attack_chains(None, supported), [])
 
+    def test_prior_report_counts_separate_missing_and_incomplete_lookups(self):
+        cases = [{"triage": {"public_checked": checked, "publicly_known": score}}
+            for checked, score in [(True, 0), (True, 0.8), (False, 0.9), (True, None),
+                                   (True, True), (True, 1.3), (True, "0.3")]]
+        result = audit_context.impact({"source_supported_candidates": cases + [{}]}, [])
+        self.assertEqual(result["supported_and_already_in_tracker_or_public"], 1)
+        self.assertEqual(result["supported_and_not_publicly_known"], 1)
+        self.assertEqual(result["supported_without_public_estimate"], 6)
+
     def test_impact_summary(self):
         events = [{"stage": "audit:app/orders", "usage": {"input_tokens": 1000, "cost": {"total_cost": 0.5},
                    "input_tokens_details": {"cache_read_input_tokens": 600}}},

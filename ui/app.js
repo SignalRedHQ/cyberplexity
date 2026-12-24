@@ -371,7 +371,7 @@ function securityOverview(){
  const review=d.security_review,tm=review.threat_model||{},analysis=tm.agent_analysis||{};
  const selectedAudit=latestSourceAudit(review);
  const ideas=analysis.attack_ideas||[],triage=review.hypothesis_triage||[];
- const unresolved=auditRows(review,'unresolved_hypotheses');
+ const {open:unresolved}=unresolvedGroups(review);
  const sourceCandidates=auditRows(review,'source_supported_candidates').length;
  const areaInvariants=new Set((selectedAudit?.areas||[]).flatMap(area=>(area.invariants||[]).map(invariant=>area.prefix+'\0'+invariant))).size;
  const scannerSignals=(review.findings||[]).filter(f=>f.category!=='perplexity_source_audit').length;

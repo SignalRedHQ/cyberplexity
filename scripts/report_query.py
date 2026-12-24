@@ -174,13 +174,18 @@ def card(row, category):
             or row.get("validation_step") or row.get("remediation"), 320)}
 
 
+def open_idea(row):
+    return (row.get("state") != "duplicate_candidate"
+            and not str(row.get("status") or row.get("state") or "").startswith("source_supported"))
+
+
 def priorities(runtime, source, scanner, unresolved, limit):
     confirmed = [card(row, "runtime_confirmed") for row in runtime if row.get("status") == "confirmed"]
     proposed = [card(row, "runtime_proposed") for row in runtime if row.get("status") == "proposed"]
     candidates = [card(row, "source_candidate") for row in source]
     signals = [card(row, "scanner_signal") for row in scanner
         if (row.get("triage") or {}).get("disposition") != "dismissed_after_source_review"]
-    ideas = [card(row, "hypothesis") for row in unresolved]
+    ideas = [card(row, "hypothesis") for row in unresolved if open_idea(row)]
     groups = (confirmed, candidates, proposed, signals, ideas)
     for group in groups:
         group.sort(key=severity_rank)
@@ -213,6 +218,32 @@ def static_analysis(review, data=None):
         "api_contract_files": len(spec_files) - len(inferred_files),
         "api_inferred_route_files": len(inferred_files),
         "api_operations": len(specs.get("operations") or [])}
+
+
+def comparison_evidence(run, review=None):
+    """Count saved receipts for one run without inferring completion from a lead."""
+    review = review or {}
+    def rows(items):
+        return [row for row in items if isinstance(row, dict)] if isinstance(items, list) else []
+
+    history = (review.get("coverage") or {}).get("historical_fix_review") or {}
+    log = (run.get("supply_chain_review") or {}).get("historical_fix_review") or {}
+    cases = run.get("source_supported_candidates")
+    if cases is None and isinstance(run.get("findings"), dict):
+        cases = run["findings"].get("source_supported_candidates")
+    events = [e for e in rows(run.get("api_events")) if e.get("stage") == "tracker:search"]
+    tracker_ok = sum(e.get("status") == 200 for e in events)
+    return {
+        "patches": {"collection": history.get("state") or log.get("state") or "unrecorded",
+            "diffs": history.get("fixes_in_current_source", len(rows(log["fixes"])) if isinstance(log.get("fixes"), list) else None),
+            "with_source_check": history.get("fixes_source_reviewed"),
+            "patch_completeness": "not_established"},
+        "tracker": {"recorded_requests": len(events), "successful_requests": tracker_ok,
+            "candidates_with_tracker_references": sum(bool(rows((case.get("triage") or {}).get("tracker_items")))
+                for case in rows(cases))},
+        "comparable_projects": {"recorded_hypotheses": len(rows(review.get("analog_hypotheses"))),
+            "recorded_references": len(rows(run.get("analogy_leads"))),
+            "equivalence": "not_established"}}
 
 
 def coverage(review, audit, kind, data=None):
@@ -270,6 +301,7 @@ def coverage(review, audit, kind, data=None):
             "resolved_gap_records": len(audit.get("resolved_coverage_gaps") or []),
             "untouched_areas_count": None,
             "runtime_validation": (audit.get("budgets") or {}).get("runtime_validation", "not_run"),
+            "comparison_evidence": comparison_evidence(audit),
             "audit_state": "bounded_task_completed", "wave": len(waves)}
     raw = audit.get("coverage") or {}
     source = review.get("scope") or {}
@@ -348,6 +380,7 @@ def coverage(review, audit, kind, data=None):
             for path in area.get("source_paths_mentioned_in_sandbox") or []
             if isinstance(path, str)}
         addenda.append({"execution_environment": row.get("execution_environment"),
+            "comparison_evidence": comparison_evidence(row),
             "source_commit": row.get("commit"),
             "areas_discovered": extra_coverage.get("areas_discovered"),
             "areas_touched": len(touched_prefixes) if agent_run else extra_coverage.get("areas_touched"),
@@ -394,6 +427,7 @@ def coverage(review, audit, kind, data=None):
         "runtime_validation": raw.get("runtime_validation") or (review.get("coverage") or {}).get("runtime", {}).get("state") or "not_run",
         "audit_state": audit.get("state") or audit.get("status") or "not_run",
         "wave": audit.get("wave", 0), "additional_source_audits": addenda,
+        "comparison_evidence": comparison_evidence(audit, review),
         "latest_source_audit": latest_source_audit}
 
 
@@ -476,8 +510,7 @@ def next_actions(review, runtime, source, scanner, audit, cov, limit):
 
 def summary(data, kind, digest, limit):
     review, audit, runtime, source, scanner, unresolved = records(data, kind)
-    open_unresolved = [row for row in unresolved
-        if not str(row.get("status") or row.get("state") or "").startswith("source_supported")]
+    open_unresolved = [row for row in unresolved if open_idea(row)]
     cov = coverage(review, audit, kind, data)
     project = (review.get("snapshot") or {}).get("project") or data.get("repo") or \
         (data.get("target") or {}).get("repo") or data.get("project") or "project"
@@ -510,6 +543,7 @@ def summary(data, kind, digest, limit):
             "external_scanner_raw_alerts": external_raw_alerts,
             "scanner_dismissed": dismissed_scanner,
             "scanner_pending": raw_scanner - dismissed_scanner,
+            "duplicate_candidates": sum(row.get("state") == "duplicate_candidate" for row in unresolved),
             "unresolved_hypotheses": len(open_unresolved)},
         "priorities": priorities(runtime, source, scanner, open_unresolved, limit),
         "open_ideas": open_ideas, "open_ideas_total": len(open_unresolved),

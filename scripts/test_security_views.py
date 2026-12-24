@@ -26,7 +26,7 @@ class SecurityViewsTest(unittest.TestCase):
             "tracker_items": [{"kind": "pull request", "number": 52888, "title": "validate grants",
                                "url": "https://github.com/x/y/pull/52888"}]}}
         notes = "\n".join(public_exposure(case))
-        self.assertIn("**Public exposure** 100% likely already reported", notes)
+        self.assertIn("**Public exposure** &gt;99% estimated likelihood of a prior report", notes)
         self.assertIn("(https://github.com/x/y/issues/35535)", notes)
         self.assertIn("pull request #52888: validate grants", notes)
         # No lookup, or no signal: nothing is emitted.

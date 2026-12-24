@@ -1,3 +1,8 @@
+function priorReportNote(impact){
+ const {supported_candidates:total,supported_without_public_estimate:unscored}=impact;
+ if(!Number.isInteger(total)||!Number.isInteger(unscored)||!total)return '';
+ return `${fmt(total-unscored)}/${fmt(total)} leads with a prior-report estimate`;
+}
 function workflowFacts(){
  const trace=d.trace||[],review=d.security_review||{},source=latestSourceAudit(review);
  const auditEvents=[review.perplexity_audit,...(review.audit_addenda||[])].filter(Boolean).flatMap(run=>run.api_events||[]);
@@ -52,7 +57,7 @@ function workflowCards(f){
  };
  const cards=[
   {id:'local',owner:'Cyberplexity',name:'Local harness',calls:null,metric:total===null?`${fmt(sampled||0)} areas`:`${fmt(sampled||0)}/${fmt(total)} areas`,result:'Source paths sampled',note:'Local execution'},
-  {id:'search',owner:'Perplexity',name:'Search',calls:f.search.length,result:!f.sourceCount&&f.auditBy.Search?'Advisory and candidate lookups':`${f.sourceCount} ${f.sourceCount===1?'source':'sources'} retained`,note:waveNote('Search',i=>`${fmt(i.supported_and_already_in_tracker_or_public??0)} supported leads found already public`)},
+  {id:'search',owner:'Perplexity',name:'Search',calls:f.search.length,result:!f.sourceCount&&f.auditBy.Search?'Advisory and candidate lookups':`${f.sourceCount} ${f.sourceCount===1?'source':'sources'} retained`,note:waveNote('Search',priorReportNote)},
   {id:'context',owner:'Perplexity',name:'Context',calls:f.context.length,result:f.contextAccepted==null?(f.auditBy.Context?'Public pages read for candidates':'Acceptance unknown'):`${f.contextAccepted} passages accepted`,note:waveNote('Context',i=>`${fmt(i.supported_using_public_research??0)} supported leads used public research`)},
   {id:'embeddings',owner:'Perplexity',name:'Embeddings',calls:f.embeddings.length,result:f.indexed==null?(f.auditBy.Embeddings?'Code and docs indexed for retrieval':'Index size unknown'):`${fmt(f.indexed)} code windows`,note:waveNote('Embeddings',i=>`${fmt(i.supported_using_semantic_search??0)} supported leads used semantic search`)},
   {id:'decisions',owner:'Perplexity',name:'Decisions',calls:f.decisions.length,result:`${fmt(f.decisions.length)} ranking and triage decisions`,note:waveNote('Decisions',i=>`${fmt(i.candidates_screened_by_decisions??0)} candidates screened out`)},

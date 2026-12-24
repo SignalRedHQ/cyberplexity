@@ -1662,6 +1662,13 @@ def impact(state, features):
     everything = supported + state.get("unresolved_hypotheses", []) + state.get("rejected_candidates", [])
     def used(case, tool):
         return bool(((case.get("source_reads") or {}).get("tool_counts") or {}).get(tool))
+    # Keep an unavailable or partial prior-report lookup out of both scored buckets.
+    scores = []
+    for case in supported:
+        triage = case.get("triage") or {}
+        score = triage.get("publicly_known")
+        if triage.get("public_checked") is True and type(score) in (int, float) and 0 <= score <= 1:
+            scores.append(score)
     screened = [case for case in everything if (case.get("triage") or {}).get("screened_out")]
     challenges = spend.get("agent_challenge", {"requests": 0, "usd": 0.0})
     challenged = sum(1 for case in everything if case.get("verification") and not (case.get("triage") or {}).get("screened_out"))
@@ -1683,8 +1690,9 @@ def impact(state, features):
         "overturned_on_final_review": sum(case.get("state") == "rejected_on_final_review" for case in everything),
         "candidates_screened_by_decisions": len(screened),
         "screened_as_documented_by_design": sum((case.get("triage") or {}).get("reason") == "documented_by_design" for case in screened),
-        "supported_and_already_in_tracker_or_public": sum(((case.get("triage") or {}).get("publicly_known") or 0) >= 0.5 for case in supported),
-        "supported_and_not_publicly_known": sum(((case.get("triage") or {}).get("publicly_known") or 0) < 0.5 for case in supported),
+        "supported_and_already_in_tracker_or_public": sum(score >= 0.5 for score in scores),
+        "supported_and_not_publicly_known": sum(score < 0.5 for score in scores),
+        "supported_without_public_estimate": len(supported) - len(scores),
         "rejected_as_by_design_in_challenge": sum((case.get("verification") or {}).get("design_intent") in
             ("documented_as_intended", "outside_documented_security_model") for case in everything),
         "supported_violating_documented_guarantee": sum((case.get("verification") or {}).get("design_intent") ==

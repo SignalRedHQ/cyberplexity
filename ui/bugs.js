@@ -92,8 +92,8 @@ function publicExposure(f){
  const match=priorReport(f);
  if(!match&&!sources.length&&!tracker.length)return '';
  const lead=match?
-  `The percentage estimates whether public sources or the project tracker already describe this issue. ${match.likely?'Check the references before treating it as a duplicate.':'A low estimate does not establish that the issue is new.'}`:
-  'A public and tracker lookup ran without a recorded estimate.';
+  `The percentage estimates whether the available references already describe this issue. ${match.likely?'Check the references before treating it as a duplicate.':'A low estimate does not establish that the issue is new.'}`:
+  'References were recorded without a usable estimate.';
  const list=rows=>rows.length?`<ul>${rows.join('')}</ul>`:'';
  const web=list(sources.map(s=>`<li>${referenceLink(s.url,s.title||s.url||'source')}</li>`));
  const trk=list(tracker.map(i=>{
@@ -130,10 +130,15 @@ function runtimeItems(review,related=false){
   ]);
  }).join('');
 }
+function unresolvedGroups(review){
+ const rows=auditRows(review,'unresolved_hypotheses');
+ return {open:rows.filter(row=>row.state!=='duplicate_candidate'),
+  duplicates:rows.filter(row=>row.state==='duplicate_candidate')};
+}
 function showSecurityBugs(){
  const review=d.security_review,tm=review.threat_model||{},analysis=tm.agent_analysis||{};
  const ideas=analysis.attack_ideas||[],invariants=analysis.invariants||[],findings=review.findings||[];
- const unresolved=auditRows(review,'unresolved_hypotheses');
+ const {open:unresolved,duplicates}=unresolvedGroups(review);
  const sourceFindings=auditRows(review,'source_supported_candidates');
  for(const candidate of findings.filter(f=>f.category==='perplexity_source_audit')){
   if(!sourceFindings.some(f=>f.id===candidate.id))sourceFindings.push({...candidate});
@@ -195,6 +200,11 @@ function showSecurityBugs(){
    const target=buttons[Number(ref.dataset.ownerIndex)];
    if(target)openReader(target);
   };
+ }
+ if(duplicates.length){
+  const rows=duplicates.map(item=>reportItem('duplicate',item,'Duplicate',[
+   ['Recorded duplicate of',item.duplicate_of||'Original ID unavailable']]));
+  $('#content').insertAdjacentHTML('beforeend',`<details class="panel">${disclosure('Duplicates in this review',rows.length,'archive')}${rows.join('')}</details>`);
  }
  const changed=rejectedCases.filter(f=>f.verification?.verdict==='supported'&&f.final_review?.verdict==='rejected');
  if(changed.length){

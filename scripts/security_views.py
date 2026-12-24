@@ -65,14 +65,19 @@ def source_link(item):
 def public_exposure(case):
     """One line on whether the challenge-stage lookup already found this candidate in public, with links."""
     triage = case.get("triage") or {}
-    if not triage.get("public_checked"):
+    if triage.get("public_checked") is not True:
         return []
     sources = triage.get("public_sources") if isinstance(triage.get("public_sources"), list) else []
     tracker = triage.get("tracker_items") if isinstance(triage.get("tracker_items"), list) else []
     known = triage.get("publicly_known")
-    if not isinstance(known, (int, float)) and not sources and not tracker:
+    if type(known) in (int, float) and 0 <= known <= 1:
+        rounded = int(known * 100 + 0.5)
+        pct = "&lt;1%" if known > 0 and rounded == 0 else "&gt;99%" if known < 1 and rounded == 100 else f"{rounded}%"
+        lead = f"{pct} estimated likelihood of a prior report"
+    elif sources or tracker:
+        lead = "public lookup ran without a usable estimate"
+    else:
         return []
-    lead = f"{round(known * 100)}% likely already reported" if isinstance(known, (int, float)) else "public lookup ran"
     lines = [f"  - **Public exposure** {lead}"]
     for item in sources[:3]:
         lines.append("    - web: " + source_link(item))
@@ -128,7 +133,8 @@ def repeated_reviews(runs):
             for case in run.get(family) or []:
                 if case.get("id") and case.get("title"):
                     key = (case["id"], case["title"])
-                    groups.setdefault(key, []).append((index, status, case))
+                    label = "duplicate" if case.get("state") == "duplicate_candidate" else status
+                    groups.setdefault(key, []).append((index, label, case))
     lines = []
     for (identifier, title), records in groups.items():
         if len({index for index, _, _ in records}) < 2:
@@ -188,7 +194,7 @@ def render(review, audience):
     records = [dict(case, _run=index, _unresolved=key == "unresolved_hypotheses")
                for index, run in enumerate(runs, 1)
                for key in ("source_supported_candidates", "unresolved_hypotheses")
-               for case in run.get(key) or []]
+               for case in run.get(key) or [] if case.get("state") != "duplicate_candidate"]
     counts = Counter(case.get("id") for case in records)
     source_cases, seen = [], set()
     for case in records:
