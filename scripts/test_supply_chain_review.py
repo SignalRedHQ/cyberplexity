@@ -120,9 +120,14 @@ class SupplyChainReviewTests(unittest.TestCase):
             (root / "Pipfile.lock").write_text(json.dumps({
                 "default": {"requests": {"version": "==2.25.1"}, "loose": {"version": ">=1"}},
                 "develop": {"pytest": {"version": "==7.4.0"}}}), encoding="utf-8")
+            (root / "esc").mkdir()
+            (root / "esc/go.sum").write_text(
+                "github.com/!burnt!sushi/toml v1.2.0 h1:zzz=\n", encoding="utf-8")
             go = {(row["package"], row["version"]) for row in review.go_sum_rows(root)}
             self.assertEqual(go, {("github.com/gin-gonic/gin", "1.9.0"),
-                ("golang.org/x/net", "0.0.0-20210101000000-abcdef123456")})
+                ("golang.org/x/net", "0.0.0-20210101000000-abcdef123456"),
+                # !-escaped uppercase decoded to the real module path OSV expects.
+                ("github.com/BurntSushi/toml", "1.2.0")})
             self.assertTrue(all(row["ecosystem"] == "Go" for row in review.go_sum_rows(root)))
             pip = {(row["package"], row["version"]) for row in review.pipfile_rows(root)}
             # Exact pins from both groups; a non-exact constraint ("loose") is skipped.

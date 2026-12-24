@@ -214,7 +214,10 @@ def go_sum_rows(root, limit=10000):
             match = GO_SUM_LINE.match(line)
             if not match:
                 continue
-            module, version = match.group(1), match.group(2).removeprefix("v")
+            # go.sum encodes each uppercase letter in a module path as "!" + its lowercase; OSV uses the
+            # real casing, so decode it or the advisory never matches (e.g. !burnt!sushi -> BurntSushi).
+            module = re.sub(r"!([a-z])", lambda m: m.group(1).upper(), match.group(1))
+            version = match.group(2).removeprefix("v")
             key = (module.lower(), version)
             if EXACT.fullmatch(version) and key not in globally_seen:
                 globally_seen.add(key)
