@@ -595,16 +595,40 @@ function plan(){
 const activity=savedActivity(d);
 if(!isAws&&(d.trace?.length||activity.count||d.billing?.known_usd>0||d.billing?.unpriced_requests>0))nav.cost="Cost & impact";
 /*AWS*/
+// Preserve keyboard focus across route changes. The narrow layout uses the
+// same set of sections in a native picker, including custom report sections.
+const sectionsNav=$('nav');
+const sectionPicker=document.createElement('select');
+sectionPicker.id='section-picker';
+sectionPicker.setAttribute('aria-label','Review section');
+sectionPicker.onchange=()=>{location.hash=sectionPicker.value};
+sectionsNav.replaceChildren();
+for(const [key,label] of Object.entries(nav)){
+ const link=document.createElement('a');
+ link.href='#'+key;
+ link.innerHTML=icon(key);
+ link.append(String(label));
+ sectionsNav.append(link);
+ sectionPicker.add(new Option(label,key));
+}
+function selectSection(key){
+ sectionPicker.value=key;
+ const active=sectionsNav.querySelector('a[aria-current]');
+ const next=sectionsNav.querySelector(`a[href="#${key}"]`);
+ if(active===next)return;
+ active?.removeAttribute('aria-current');
+ next.setAttribute('aria-current','page');
+}
 function route(){
  tables.clear();
  if(reader.open)reader.close();
  reader.onchange=null;
  reader.onclose=null;
  clearInterval(timer);timer=null;const [hash,step,kind,...findingParts]=location.hash.slice(1).split('/'); const key=Object.hasOwn(nav,hash)?hash:'overview';
- $('nav').innerHTML=Object.entries(nav).map(([k,v])=>`<a href="#${k}" ${k===key?'aria-current="page"':''}>${icon(k)}${v}</a>`).join('');
+ selectSection(key);
  $('#section').textContent=nav[key];document.title=nav[key]+' · '+d.project+' · Cyberplexity';
  const requestLabel=activityLabel(activity,d.billing);
- const hero=`<div class="hero">${key==='overview'&&!isAws?wave():''}${badge(isAws?'Read-only configuration audit':displayVerdict,isAws||d.decision!=='no_flags_in_checked_evidence'||Boolean(audit))}<h1>${key==='overview'&&hasWorkflow?'Perplexity-Powered Security Workflow':key==='overview'?'Review overview':nav[key]}</h1><p>${esc(date)} &nbsp; · &nbsp; ${isAws?'AWS configuration review':mode+' review'} &nbsp; · &nbsp; ${isAws?esc(aws.findings.length)+' findings recorded':esc(requestLabel)}</p></div>`;
+ const hero=`<div class="hero">${key==='overview'&&!isAws?wave():''}${badge(isAws?'Read-only configuration audit':displayVerdict,isAws||d.decision!=='no_flags_in_checked_evidence'||Boolean(audit))}<h1>${key==='overview'&&hasWorkflow?'Perplexity-Powered Security Workflow':key==='overview'?'Review overview':esc(nav[key])}</h1><p>${esc(date)} &nbsp; · &nbsp; ${isAws?'AWS configuration review':mode+' review'} &nbsp; · &nbsp; ${isAws?esc(aws.findings.length)+' findings recorded':esc(requestLabel)}</p></div>`;
  $('#content').innerHTML=hero;
  if(isAws){$('#content').insertAdjacentHTML('beforeend',awsPage(key,step));formatReportText($('#content'));window.scrollTo(0,0);return;}
  if(['overview','plan','sources'].includes(key))$('#content').insertAdjacentHTML('beforeend',adviceNotice(key));
@@ -743,6 +767,7 @@ function downloadJson(data,name){
  link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
  link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
+$('#section').after(sectionPicker);
 document.body.append(reader);
 window.onhashchange=route;
 // The live viewer re-runs this script with a newer report; it calls teardown first.
@@ -758,6 +783,7 @@ window.cyberplexityApp={
   setReviewEdited(false);clearInterval(timer);timer=null;
   if(reader.open)reader.close();
   reader.remove();
+  sectionPicker.remove();
   window.onhashchange=null;
   $('#content').onclick=$('#save').onclick=$('#theme').onclick=null;
  }

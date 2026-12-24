@@ -170,6 +170,54 @@ class ViewerBrowserTest(unittest.TestCase):
         self.assertTrue(page.locator("#save").is_visible())
         self.assertEqual(page.locator("dialog.report-reader").count(), 1)
 
+    def test_compact_navigation_fits_and_tracks_browser_history(self):
+        self.report["project"] = "Example " * 24
+        self.report["special_sections"] = [{"id": "formats", "title": "Formats <A> & <B>"}]
+        self.viewer("inventory")
+        page = self.page
+        picker = page.locator("#section-picker")
+        for width in (1280, 1024, 921, 920, 768, 390, 320):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 760})
+                self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+                self.assertEqual(picker.is_visible(), width <= 920)
+                self.assertEqual(page.locator("nav").is_visible(), width > 920)
+                self.assertEqual(picker.input_value(), "inventory")
+        self.assertLess(page.locator("#content").bounding_box()["y"], 600)
+        picker.select_option("section:formats")
+        page.locator(".hero h1").filter(has_text="Formats <A> & <B>").wait_for()
+        self.assertEqual(page.locator("nav a[aria-current]").text_content(), "Formats <A> & <B>")
+        self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), 320)
+        page.go_back()
+        page.locator("#counter").wait_for()
+        self.assertEqual(picker.input_value(), "inventory")
+        page.go_forward()
+        page.locator(".hero h1").filter(has_text="Formats <A> & <B>").wait_for()
+        self.assertEqual(picker.input_value(), "section:formats")
+        picker.select_option("inventory")
+        page.locator("#counter").wait_for()
+        self.assertTrue(page.evaluate("refreshReport('example/report.json',true)"))
+        self.assertEqual(picker.count(), 1)
+        self.assertEqual(picker.input_value(), "inventory")
+
+    def test_standalone_navigation_keeps_keyboard_focus(self):
+        self.standalone("inventory")
+        page = self.page
+        link = page.locator('nav a[href="#quality"]')
+        link.focus()
+        page.keyboard.press("Enter")
+        page.locator("#activity").wait_for()
+        self.assertTrue(link.evaluate("link => document.activeElement === link"))
+        self.assertEqual(link.get_attribute("aria-current"), "page")
+        page.set_viewport_size({"width": 320, "height": 740})
+        picker = page.get_by_role("combobox", name="Review section")
+        self.assertEqual(picker.input_value(), "quality")
+        picker.select_option("inventory")
+        page.locator(".hero h1").filter(has_text="Inventory").wait_for()
+        self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), 320)
+        brand = page.locator(".brand").bounding_box()
+        self.assertLessEqual(brand["x"] + brand["width"], page.locator("#theme").bounding_box()["x"])
+
     def test_refresh_reuses_renderer_and_preserves_view(self):
         self.viewer("inventory")
         page = self.page
@@ -361,7 +409,7 @@ class ViewerBrowserTest(unittest.TestCase):
         self.assertIn("$0.1500", usage.inner_text())
         self.assertIn("includes estimates", usage.inner_text())
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
-        page.locator('nav a[href="#cost"]').click()
+        page.get_by_role("combobox", name="Review section").select_option("cost")
         self.assertIn("1 unpriced call", page.locator(".costMetrics").inner_text())
         text = page.locator("#content").inner_text()
         self.assertNotIn("undefined", text)
