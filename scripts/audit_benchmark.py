@@ -127,6 +127,18 @@ def run_config(name, tools, args, baseline, out):
     return result
 
 
+def summarize(results):
+    """Rank scored configurations so 'measurably better' is a direct read: highest seeded recall first,
+    ties broken by lower spend. Only configurations scored against ground truth are ranked."""
+    scored = [row for row in results if isinstance(row.get("metrics"), dict)]
+    ranked = sorted(scored, key=lambda row: (-(row["metrics"].get("recall") or 0.0), row.get("usd") or 0.0))
+    return {"ranked": [{"config": row["config"], "recall": row["metrics"].get("recall"),
+        "precision_on_known": row["metrics"].get("precision_on_known"),
+        "false_positive_rate": row["metrics"].get("false_positive_rate"),
+        "usd": row.get("usd")} for row in ranked],
+        "best": ranked[0]["config"] if ranked else None}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=FIXTURE)
@@ -172,6 +184,14 @@ def main():
         print(f"{row['config']:<12}{str(len(row.get('seeded_found', []))) + '/' + str(total):>8}{row['supported']:>10}"
               f"{len(row.get('decoys_reported', [])):>8}{len(row.get('by_design_reported', [])):>8}{len(row.get('other_supported', [])):>7}{row['usd']:>9.3f}"
               f"{(row.get('usd_per_seeded_finding') or 0):>10.3f}{row['requests']:>9}{row['input_tokens']:>10}{row['seconds']:>6}")
+    summary = summarize(results)
+    (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    if summary["ranked"]:
+        print(f"\n{'config':<12}{'recall':>8}{'precision':>11}{'fp-rate':>9}{'USD':>9}")
+        for row in summary["ranked"]:
+            print(f"{row['config']:<12}{(row['recall'] or 0):>8.3f}{(row['precision_on_known'] or 0):>11.3f}"
+                  f"{(row['false_positive_rate'] or 0):>9.3f}{(row['usd'] or 0):>9.3f}")
+        print(f"Best by recall (ties to lower cost): {summary['best']}")
     print(f"\nDetails: {out / 'results.json'}")
 
 

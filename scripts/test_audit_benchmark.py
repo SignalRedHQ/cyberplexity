@@ -36,6 +36,20 @@ class BenchmarkScoreTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["seeded_total"], 2)
             self.assertEqual(result["metrics"]["precision_on_known"], round(2 / 3, 3))
 
+    def test_summarize_ranks_by_recall_then_cost(self):
+        results = [
+            {"config": "small", "usd": 0.5, "metrics": {"recall": 0.8, "precision_on_known": 0.7,
+                "false_positive_rate": 0.3}},
+            {"config": "large", "usd": 2.0, "metrics": {"recall": 0.8, "precision_on_known": 0.6,
+                "false_positive_rate": 0.4}},
+            {"config": "best", "usd": 1.0, "metrics": {"recall": 0.9, "precision_on_known": 0.8,
+                "false_positive_rate": 0.2}},
+            {"config": "legacy", "usd": 0.1}]  # no ground-truth metrics: excluded from the ranking
+        summary = audit_benchmark.summarize(results)
+        # Highest recall wins; equal recall breaks to the cheaper config; unscored configs drop out.
+        self.assertEqual([row["config"] for row in summary["ranked"]], ["best", "small", "large"])
+        self.assertEqual(summary["best"], "best")
+
     def test_span_of_accepts_line_range_without_parsing(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
