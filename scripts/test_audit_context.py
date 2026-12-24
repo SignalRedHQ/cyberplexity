@@ -1,10 +1,12 @@
 import base64
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib import error, parse, request
 
 import audit_context
 import deep_audit
@@ -201,6 +203,20 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(opened.call_count, 0)  # no novelty fetch, no pacing sleep past the budget
         # Unfetched names leave novelty unestablished, which tracker_complete must report.
         self.assertFalse(kit.tracker_complete(case))
+
+    @unittest.skipUnless(os.environ.get("CYBERPLEXITY_LIVE_TESTS"), "live network test; set CYBERPLEXITY_LIVE_TESTS=1")
+    def test_grouped_issue_query_is_accepted_by_github_live(self):
+        # Opt-in: confirm against real GitHub that a term group stays within the five-operator limit.
+        # A flat OR of every term returns HTTP 422 "More than five AND / OR / NOT operators were used".
+        group = list(audit_context.BUG_ISSUE_TERMS)[:audit_context.ISSUE_TERMS_PER_QUERY]
+        terms = " OR ".join(f'"{term}"' if " " in term else term for term in group)
+        url = ("https://api.github.com/search/issues?per_page=1&q="
+            + parse.quote(f"repo:octocat/Hello-World ({terms})"))
+        try:
+            with request.urlopen(request.Request(url, headers={"User-Agent": "cyberplexity-test"}), timeout=30) as resp:
+                self.assertEqual(resp.status, 200)  # accepted (even with zero results) means the query is valid
+        except error.HTTPError as exc:
+            self.fail(f"grouped issue query of {len(group)} terms rejected by GitHub: HTTP {exc.code}")
 
     def test_bug_issue_terms_fill_whole_query_groups(self):
         # A clean multiple means no forge request is spent on a near-empty trailing group.
