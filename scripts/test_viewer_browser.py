@@ -256,6 +256,45 @@ class ViewerBrowserTest(unittest.TestCase):
         self.assertEqual(row.input_value(), "Deferred")
         self.assertIn("Unsaved changes", page.locator("#changes").inner_text())
 
+    def test_optional_metadata_does_not_prevent_reading_saved_sections(self):
+        self.report["research"] = {
+            "selection": {"scores": {"sample": 0}},
+            "index": {"indexed": 3},
+            "context": {"accepted": 0, "pages": [{"url": "https://example.org/guide"}]},
+            "references": [{"title": "Guide", "url": "https://example.org/guide"}],
+        }
+        self.report["quality"] = {
+            "items": [{"message": "Saved note", "tool": "Formatting", "priority": "Review"}],
+            "comparison": {"generated_at": "2025-01-01"},
+            "coverage": {"questions": 0},
+            "sbom": {"components": [{"name": "Example", "licenses": [{"license": {"id": "MIT"}}]}]},
+        }
+        self.standalone("inventory")
+        page = self.page
+        for section in ("overview", "plan", "sources", "quality"):
+            with self.subTest(section=section):
+                page.locator(f'nav a[href="#{section}"]').click()
+                page.locator(f'nav a[href="#{section}"][aria-current]').wait_for()
+                content = page.locator("#content").inner_text()
+                self.assertNotRegex(content, r"Section unavailable|undefined|NaN|Invalid Date")
+                if section == "plan":
+                    self.assertIn("3 windows indexed", content)
+                    self.assertIn("Match details were not recorded", content)
+                    self.assertIn("0 included", content)
+                    self.assertIn("Unrecorded", content)
+                if section == "quality":
+                    self.assertIn("earlier item list was not recorded", content)
+                    self.assertIn("0 questions", content)
+                    self.assertIn("Saved note", content)
+                    self.assertIn("MIT", page.locator("#content").text_content())
+        page.locator("#list select[data-item]").first.select_option("Reviewed")
+        with page.expect_download() as download:
+            page.locator("#save").click()
+        data = json.loads(download.value.path().read_bytes())
+        self.assertEqual(data["quality"]["items"][0]["actions"][-1]["status"], "Reviewed")
+        self.assertEqual(data["research"], self.report["research"])
+        self.assertEqual(data["quality"]["sbom"], self.report["quality"]["sbom"])
+
     def test_refresh_reuses_renderer_and_preserves_view(self):
         self.viewer("inventory")
         page = self.page

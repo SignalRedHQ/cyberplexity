@@ -46,18 +46,18 @@ function contextPanel(ctx,title){
  if(!ctx)return '';
  const scores=p=>['relevant','authority','verification'].map(k=>k+' '+(p.scores?.[k]?.toFixed(2)??'—')).join(' · ');
  const rows=(ctx.pages||[]).map(p=>{
-   const title=p.title||p.url;
+   const title=p.title||p.url||p.source_url||'Untitled page';
    const url=p.source_url||p.url;
    const label=p.reference?'['+p.reference+'] ':'';
-   const version=p.package?p.package+' '+p.version:'General reference';
+   const version=p.package?[p.package,p.version].filter(Boolean).join(' '):'General reference';
    const details=p.passage?`<details class="passage"><summary>Read passage</summary><div class="prose">${esc(p.passage)}</div></details>`:'';
    return [
-     `${referenceLink(url,label+title)}<small>${esc(version)} · Query ${p.batch}</small>${details}`,
+     `${referenceLink(url,label+title)}<small>${esc(version)} · Query ${savedCount(p.batch)}</small>${details}`,
      badge(p.accepted?'Included':(p.status||'unknown').replaceAll('_',' '),!p.accepted)+'<small>'+esc(scores(p))+'</small>',
      esc(p.local_cache?'Local cache':p.origin||'—')+'<small>'+esc(p.fetched_at?new Date(p.fetched_at).toLocaleString():'')+'</small>'
    ];
  });
- return panel(title,`<p class="sub">${ctx.accepted} included · ${ctx.candidates??rows.length} reviewed · ${ctx.requested} fetched · ${ctx.cache_hits} reused locally · ${ctx.limit} page limit</p>`+
+ return panel(title,`<p class="sub">${savedCount(ctx.accepted)} included · ${savedCount(ctx.candidates??ctx.pages?.length)} reviewed · ${savedCount(ctx.requested)} fetched · ${savedCount(ctx.cache_hits)} reused locally · ${savedCount(ctx.limit)} page limit</p>`+
    (ctx.cache_write_failed?blank('The local cache could not be written.'):'')+
    '<br>'+table(['Reference','Page scores','Retrieved'],rows)+blank('Relevance and authority must both reach 0.50. Verification measures whether a page gives concrete examples or expected behavior.'));
 }

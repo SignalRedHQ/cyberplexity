@@ -324,7 +324,7 @@ const table=(heads,rows,className='')=>{
  if(!rows.length)return blank('No entries to display.');
  const roles=heads.map(tableColumnRole);
  const inspect=rows.some(row=>row.some(c=>String(c).length>95))&&!rows.some(row=>row.some(c=>String(c).includes('<button')));
- const cell=(c,i)=>`<td class="col-${roles[i]||'detail'}" data-label="${esc(heads[i]||'Detail')}"><div class="cell-value">${c}</div></td>`;
+ const cell=(c,i)=>`<td class="col-${roles[i]||'detail'}" data-label="${esc(heads[i]||'Detail')}"><div class="cell-value">${c??'—'}</div></td>`;
  return `<div class="table-scroll${inspect?' inspectable':''}"><table${className?` class="${esc(className)}"`:''}><thead><tr>${heads.map((h,i)=>`<th class="col-${roles[i]}">${esc(h)}</th>`).join('')}${inspect?'<th aria-label="Details"></th>':''}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(cell).join('')}${inspect?'<td class="inspect-action"><button class="inspect" aria-label="View row details">›</button></td>':''}</tr>`).join('')}</tbody></table></div>`;
 };
 const reader=document.createElement('dialog');
@@ -478,6 +478,10 @@ function sectionSelectionPanel(){
  });
  return panel('Specialist section selection',intro+table(['Section','Activation','Signals','Reason'],rows));
 }
+function savedCount(value){
+ if(typeof value==='string'&&/^\d+$/.test(value))return value;
+ return Number.isSafeInteger(value)&&value>=0?fmt(value):'—';
+}
 function overview(){
  if(hasSecurityReview)return securityOverview();
  const metrics=[
@@ -498,7 +502,7 @@ function overview(){
  const batchTable=table(['Search query','Received','New sources'],batches.map(b=>[esc(b.query),b.failed?'Failed':b.received,b.added]));
  const stack=table(['Manifest','Entries','Locked'],d.inventory.manifests.map(m=>[esc(m.manifest),m.components.length,m.components.filter(c=>c.kind==='locked').length]));
  const issues=events.filter(e=>!['passed','filtered'].includes(e.status));
- return perplexityOverview()+cards+languageCoverage()+(r.context?panel('Documentation evidence',`<p>${r.context.accepted} passages supplied to Agent · ${r.context.cache_hits} reused locally</p><small>${advice.checks.length} suggested checks in Review plan</small>`,'plan'):'')+qualitySummary()+runSummary()+(issues.length?panel('Needs attention',eventTable(issues.slice(0,5)),'evidence'):'')+`<div class="grid">${panel('Test results',tests.length?donut:blank("No test evidence supplied for this run."),'evidence')}${panel('Top source domains',bars,'sources')}</div>`+
+ return perplexityOverview()+cards+languageCoverage()+(r.context?panel('Documentation evidence',`<p>${savedCount(r.context.accepted)} passages supplied to Agent · ${savedCount(r.context.cache_hits)} reused locally</p><small>${advice.checks.length} suggested checks in Review plan</small>`,'plan'):'')+qualitySummary()+runSummary()+(issues.length?panel('Needs attention',eventTable(issues.slice(0,5)),'evidence'):'')+`<div class="grid">${panel('Test results',tests.length?donut:blank("No test evidence supplied for this run."),'evidence')}${panel('Top source domains',bars,'sources')}</div>`+
  (batches.length?panel('Search activity',batchTable,'sources'):'')+panel('Project inventory',stack,'inventory');
 }
 const events=[...d.matches.map((m,index)=>({index,name:m.file+' · line '+m.line,kind:m.rule,status:m.triage?'filtered':'matched'})),
@@ -598,9 +602,29 @@ function agentReferencePanel(research){
 function plan(){
  const prose=text=>`<div class="prose">${esc(text)}</div>`;
  let out=panel('Local review scope',prose(d.scope));
- if(r.selection)out+=panel('Additional checks',table(['Check','Relevance','Applied'],Object.entries(r.selection.applied).map(([name,yes])=>[esc(name.replaceAll('_',' ')),r.selection.scores[name]?.toFixed(3)??'Unavailable',yes?'Yes':'No']))+blank('See Evidence for the checks applied to each language. Additional observations appear in Evidence.'));
+ if(r.selection){
+  const {applied,scores}=r.selection;
+  const names=new Set([...Object.keys(applied||{}),...Object.keys(scores||{})]);
+  const rows=[...names].map(name=>[esc(name.replaceAll('_',' ')),
+   Number.isFinite(scores?.[name])?scores[name].toFixed(3):'Unavailable',
+   typeof applied?.[name]==='boolean'?(applied[name]?'Yes':'No'):'Unrecorded']);
+  out+=panel('Additional checks',rows.length?table(['Check','Relevance','Applied'],rows)+
+   blank('See Evidence for the checks applied to each language. Additional observations appear in Evidence.'):
+   blank('Check details were not recorded.'));
+ }
  if(r.triage&&d.inventory.rust_files)out+=panel('Review queue',prose(r.triage.active+' active · '+r.triage.suppressed+' filtered. All raw matches count toward the local verdict.')+(r.triage.test_unwrap_probability!=null?blank('Estimated false positive probability for test-only unwrap and expect calls is '+r.triage.test_unwrap_probability.toFixed(3)+'. Filtering starts at 0.95.'):''));
- if(r.index)out+=panel('Related code',prose(r.index.indexed+' windows indexed by '+r.index.mode+' · '+r.index.omitted+' omitted')+table(['Region','Location','Search query','Cosine'],r.index.matches.map(m=>['#'+m.id,esc(m.file)+' · '+m.first+'–'+m.last+'<small>'+esc(m.features)+'</small>',esc(r.queries[m.query-1]),m.cosine.toFixed(3)])));
+ if(r.index){
+  const {indexed,mode,omitted,matches}=r.index;
+  const summary=savedCount(indexed)+' windows indexed'+(mode?' by '+mode:'')+' · '+savedCount(omitted)+' omitted';
+  const rows=Array.isArray(matches)?matches.map(m=>[
+   m.id==null?'—':'#'+esc(m.id),esc(m.file||'Location unavailable')+
+    (m.first!=null?' · '+esc(m.first)+(m.last!=null?'–'+esc(m.last):''):'')+
+    (m.features?'<small>'+esc(m.features)+'</small>':''),
+   esc(r.queries?.[m.query-1]||'Unrecorded'),Number.isFinite(m.cosine)?m.cosine.toFixed(3):'—'
+  ]):null;
+  out+=panel('Related code',prose(summary)+(rows?table(['Region','Location','Search query','Cosine'],rows):
+   blank('Match details were not recorded.')));
+ }
  if(r.orchestrator_model)out+=panel('Orchestrator route',prose([r.orchestrator_model,r.routing?.outcome,r.routing?.route].filter(Boolean).join(' · ')));
  for(const [label,text] of [['Stack analysis',r.stack_analysis],['Agent recommendations',advice.withheld.length?'':r.suggested_plan],['Orchestrator methodology',r.methodology]]){
   if(text)out+=panel(label,prose(text.replaceAll('**','').replace(/^#+ +/gm,'')));
@@ -770,7 +794,7 @@ function route(){
  if(key==='evidence')list('Checks and tests',events,o=>o.status==="matched"?o.kind:o.status,eventTable);
  if(key==='inventory')list('Components',components,o=>o.kind,rows=>table(['Component','Version','Type'],rows.map(o=>[esc(o.name)+'<small>'+esc(o.manifest)+'</small>',esc(o.version)||'—',esc(o.kind)])));
  if(key==='sources'&&(r.context||r.targeted_refreshes?.length))$('#content').insertAdjacentHTML('beforeend',documentation());
- if(key==='sources')list('Sources',refs,o=>o.source_kind||(referenceURL(o.url)?.hostname||'Unavailable'),rows=>table(['Reference','Type','Domain','Batch'],rows.map(o=>[`${referenceLink(o.url,o.title||o.url)}`,esc((o.source_kind||'documentation').replaceAll('_',' ')),esc((referenceURL(o.url)?.hostname||'Unavailable')),o.batch])));
+ if(key==='sources')list('Sources',refs,o=>o.source_kind||(referenceURL(o.url)?.hostname||'Unavailable'),rows=>table(['Reference','Type','Domain','Batch'],rows.map(o=>[`${referenceLink(o.url,o.title||o.url)}`,esc((o.source_kind||'documentation').replaceAll('_',' ')),esc((referenceURL(o.url)?.hostname||'Unavailable')),savedCount(o.batch)])));
  formatReportText($('#content'));
  window.scrollTo(0,0);
  if(key==='bugs'&&step==='finding')focusRiskFinding(kind,findingParts.join('/'));

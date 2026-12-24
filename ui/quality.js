@@ -1,21 +1,29 @@
 function qualityLocation(loc){
- return loc?.file ? loc.file+':'+loc.line+(loc.column?':'+loc.column:'') : `${loc?.ecosystem||''} · ${loc?.package||''} ${loc?.version||''}`;
+ if(loc?.file)return [loc.file,loc.line,loc.column].filter(v=>v!=null).join(':');
+ const name=[loc?.package,loc?.version].filter(Boolean).join(' ');
+ return [loc?.ecosystem,name].filter(Boolean).join(' · ')||'Location unavailable';
 }
 function comparisonPanel(q){
  const c=q.comparison;
  if(!c)return '';
+ const previous=Array.isArray(c.absent)?c.absent:[];
  const stats=new Map();
- for(const item of [...q.items,...c.absent])stats.set(item.change,1+(stats.get(item.change)||0));
+ for(const item of [...q.items,...previous]){
+  const label=item.change||'Change unrecorded';
+  stats.set(label,1+(stats.get(label)||0));
+ }
  const counts=[...stats].map(([label,n])=>badge(n+' '+label.toLowerCase(),['New','Changed','Not rechecked','Policy changed','Possible move'].includes(label))).join(' ');
- const prior=c.generated_at?'Compared with '+new Date(c.generated_at).toLocaleString():'Compared with the previous report';
+ const date=Date.parse(c.generated_at);
+ const prior=Number.isFinite(date)?'Compared with '+new Date(date).toLocaleString():'Compared with the previous report';
  const warning=c.license_policy_changed?'<p class="note warn">The license allowlist changed. Review affected declarations again.</p>':'';
- const absent=c.absent.length?`<details id="priorItems">${disclosure('Previous items outside this queue',c.absent.length,'history')}
+ const absent=previous.length?`<details id="priorItems">${disclosure('Previous items outside this queue',previous.length,'history')}
   <p class="sub">A missing item can reflect a change in scope or settings. Check the original evidence before closing it.</p>
-  ${table(['Previous evidence','Last status','Change'],c.absent.map(i=>[
+  ${table(['Previous evidence','Last status','Change'],previous.map(i=>[
     esc(qualityLocation(i.location))+'<small>'+esc(i.tool)+' · '+esc(i.rule)+'</small>'+esc(i.message),
     esc(reviewState(i)),esc(i.change)
   ]))}</details>`:'';
- return panel('Since the previous run',`<p class="sub">${esc(prior)}</p><div class="changeCounts">${counts||'No items in either report'}</div>${warning}${absent}`);
+ const missing=Array.isArray(c.absent)?'':blank('The earlier item list was not recorded.');
+ return panel('Since the previous run',`<p class="sub">${esc(prior)}</p><div class="changeCounts">${counts||(!missing?'No items in either report':'')}</div>${missing}${warning}${absent}`);
 }
 function scoreDetails(item){
  const facts=item.signals;
@@ -57,40 +65,41 @@ function setReviewEdited(value){
  else window.removeEventListener('beforeunload',warnOnExit);
 }
 function reviewState(item) {
- return item.actions.at(-1)?.status || 'Open';
+ return item.actions?.at(-1)?.status || item.status || 'Open';
 }
 function qualitySummary() {
  const q=d.quality;
  if(!q)return '';
  const open=q.items.filter(i=>['Open','In progress'].includes(reviewState(i)));
- return panel('Quality & licenses',`<p>${open.length} active · ${open.filter(i=>i.priority==='First').length} prioritized first · ${q.duplicates} duplicates merged</p><small>${esc(q.sources.join(' · '))} · Advisory queue, separate from the local verdict</small>`,'quality');
+ return panel('Quality & licenses',`<p>${open.length} active · ${open.filter(i=>i.priority==='First').length} prioritized first · ${savedCount(q.duplicates)} duplicates merged</p><small>${esc(q.sources?.join(' · ')||'Sources not recorded')} · Advisory queue, separate from the local verdict</small>`,'quality');
 }
 function showQuality(){
  function qualityHistory(item){
-  if(!item.actions.length)return '';
+  if(!item.actions?.length)return '';
   const history=item.actions.map(a=>`<small>${esc(a.at)} · ${esc(a.status)}</small>`).join('');
   return `<details><summary>Review history (${item.actions.length})</summary>${history}</details>`;
  }
  const q=d.quality, packages=q.sbom?.components||[];
- const get=(pkg,name)=>pkg.properties.find(p=>p.name==='cyberplexity:'+name)?.value;
- const licenses=pkg=>(pkg.licenses||[]).map(l=>l.license.name).join(' / ')||'No declaration';
+ const get=(pkg,name)=>pkg.properties?.find(p=>p.name==='cyberplexity:'+name)?.value;
+ const licenses=pkg=>(pkg.licenses||[]).map(l=>l.license?.name||l.license?.id||l.expression)
+  .filter(Boolean).join(' / ')||'No declaration';
  const coverage=q.coverage;
- const scored=coverage ? `${coverage.scored} of ${q.items.length} scored · ${coverage.questions} questions · ${coverage.over_budget} outside budget` : 'Local review · no remote scores';
+ const scored=coverage ? `${savedCount(coverage.scored)} of ${q.items.length} scored · ${savedCount(coverage.questions)} questions · ${savedCount(coverage.over_budget)} outside budget` : 'Local review · no remote scores';
  const count=priority=>q.items.filter(i=>i.priority===priority).length;
  const metrics=[['First',count('First'),'Score ≥ 0.75'],['Review',count('Review'),'Includes unscored items'],['Later',count('Later'),'Score < 0.35'],['Components',packages.length,q.sbom?'In bill of materials':'No bill supplied']];
  $('#content').insertAdjacentHTML('beforeend',`<div class="metrics">${metrics.map(([label,value,hint],i)=>`<a href="#quality" data-bucket="${i}"><span>${esc(label)}</span><strong>${value}</strong><small>${esc(hint)}</small></a>`).join('')}</div>`+
- comparisonPanel(q)+panel('Review activity',`<p id="activity" aria-live="polite"></p><small>${q.duplicates} duplicates merged · ${q.ignored} unsupported diagnostics skipped · ${esc(scored)}</small><p class="sub" id="changes">${reviewEdited?unsavedNotice:'Use Export JSON to save review actions for the next run.'}</p>`));
+ comparisonPanel(q)+panel('Review activity',`<p id="activity" aria-live="polite"></p><small>${savedCount(q.duplicates)} duplicates merged · ${savedCount(q.ignored)} unsupported diagnostics skipped · ${esc(scored)}</small><p class="sub" id="changes">${reviewEdited?unsavedNotice:'Use Export JSON to save review actions for the next run.'}</p>`));
  const update=()=>{
    $('#activity').textContent=['Open','In progress','Deferred','Reviewed'].map(s=>q.items.filter(i=>reviewState(i)===s).length+' '+s.toLowerCase()).join(' · ');
  };
  update();
  const rows=q.items.map((item,index)=>{
-   const loc=item.location;
+   const loc=item.location||{};
    const target=qualityLocation(loc);
-   return {index,target,change:item.change,detail:loc.file?'':licenses(loc),rule:item.rule,tool:item.tool,priority:item.priority,message:item.message,status:reviewState(item)};
+   return {index,target,change:item.change,detail:loc.file||!item.location?'':licenses(loc),rule:item.rule,tool:item.tool,priority:item.priority,message:item.message,status:reviewState(item)};
  });
  const draw=entries=>table(['Evidence','Priority','Status'],entries.map(row=>{
-    const item=q.items[row.index],loc=item.location;
+    const item=q.items[row.index],loc=item.location||{};
     const manifests=loc.properties?.filter(p=>p.name==='cyberplexity:manifest').map(p=>p.value).join(', ');
     return [
        `<strong>${esc(row.target)}</strong><small>${esc(row.tool)} · ${esc(row.rule)}${item.occurrences>1?' × '+item.occurrences:''}</small><div>${esc(item.message)}</div>`+
@@ -123,7 +132,7 @@ function showQuality(){
     const fromReader=reader.contains(control);
     const position=[...document.querySelectorAll('#list select[data-item]')].findIndex(el=>el.dataset.item===control.dataset.item);
     row.status=control.value;
-    q.items[row.index].actions.push({status:row.status,at:new Date().toISOString()});
+    (q.items[row.index].actions??=[]).push({status:row.status,at:new Date().toISOString()});
     setReviewEdited(true);
     update();
     refreshRows();
@@ -156,11 +165,11 @@ function showQuality(){
  if(q.sbom){
    const stats=new Map();
    for(const p of packages){
-      const key=get(p,'license-status');
+      const key=get(p,'license-status')||'Unrecorded';
       stats.set(key,(stats.get(key)||0)+1);
    }
-   const policy=q.allowed.length?'Exact declarations on the allowlist · '+q.allowed.join(' · '):'No allowlist supplied. Declarations are recorded without approval.';
-   $('#content').insertAdjacentHTML('beforeend',panel('Bill of materials',`<div id="licenseSummary" class="row"><p>${esc([...stats].map(([k,v])=>v+' '+k).join(' · '))}</p><button id="downloadBill">Export CycloneDX ↓</button></div><p class="sub">${esc(policy)}</p><details>${disclosure('Components',packages.length,'inventory')}${table(['Component','Declaration','Status'],packages.map(p=>[esc(p.name)+'<small>'+esc(get(p,'ecosystem'))+' · '+esc(p.version||get(p,'requirement')||'Unresolved')+'</small>',esc(licenses(p)),esc(get(p,'license-status'))]))}</details>`));
+   const policy=q.allowed?.length?'Exact declarations on the allowlist · '+q.allowed.join(' · '):'No allowlist supplied. Declarations are recorded without approval.';
+   $('#content').insertAdjacentHTML('beforeend',panel('Bill of materials',`<div id="licenseSummary" class="row"><p>${esc([...stats].map(([k,v])=>v+' '+k).join(' · '))}</p><button id="downloadBill">Export CycloneDX ↓</button></div><p class="sub">${esc(policy)}</p><details>${disclosure('Components',packages.length,'inventory')}${table(['Component','Declaration','Status'],packages.map(p=>[esc(p.name)+'<small>'+esc(get(p,'ecosystem'))+' · '+esc(p.version||get(p,'requirement')||'Unresolved')+'</small>',esc(licenses(p)),esc(get(p,'license-status')||'Unrecorded')]))}</details>`));
    $('#downloadBill').onclick=()=>downloadJson(q.sbom,'bom.cdx.json');
  }
  document.querySelectorAll('[data-bucket]').forEach(link=>link.onclick=event=>{
