@@ -26,19 +26,46 @@ function projectView(catalog,params,picker,content){
   finally{submit.disabled=false}
  };
  const projects=catalog.projects||[],rows=catalog.reports||[];
- const selected=params.get('project')||(!params.has('report')&&!rows.length?projects[0]?.name:null);
+ const selected=params.get('project')??(!rows.length?projects[0]?.name:null);
  const group=document.createElement('optgroup');
  group.label='Projects';
- for(const project of projects)group.append(new Option(project.name,'project:'+project.name));
+ for(const project of projects){
+  const option=new Option(project.name,'project:'+project.name);
+  option.dataset.project=project.name;
+  group.append(option);
+ }
  if(projects.length)picker.append(group);
- picker.addEventListener('change',()=>{
-  const value=picker.value;
-  location.href=value.startsWith('project:')?'/?project='+encodeURIComponent(value.slice(8)):'/?report='+encodeURIComponent(value);
- });
- const current=projects.find(item=>item.name===selected);
- if(!current&&rows.length)return false;
- for(const row of rows)picker.append(new Option(row.project+' · '+row.label,row.path));
+ const byProject=new Map();
+ for(const row of rows){
+  if(!byProject.has(row.project))byProject.set(row.project,[]);
+  byProject.get(row.project).push(row);
+ }
+ for(const [project,items] of byProject){
+  const reports=document.createElement('optgroup');
+  reports.label=project;
+  // The friendly name drops punctuation and extensions. Fall back to the
+  // actual filename when it cannot distinguish files in this folder.
+  const counts=new Map();
+  for(const item of items)counts.set(item.label,(counts.get(item.label)||0)+1);
+  for(const item of items){
+   if(!item.label?.trim()||counts.get(item.label)>1)item.label=item.path.split('/').pop();
+   reports.append(new Option(project+' · '+item.label,item.path));
+  }
+  picker.append(reports);
+ }
  picker.disabled=!picker.options.length;
+ picker.addEventListener('change',()=>{
+  const project=picker.selectedOptions[0]?.dataset.project;
+  const destination=project?'/?project='+encodeURIComponent(project):'/?report='+encodeURIComponent(picker.value);
+  // If navigation is cancelled (for example, to keep unsaved changes),
+  // the picker must still identify the visible document.
+  picker.value=picker.dataset.current||'';
+  location.href=destination;
+ });
+ // Keep explicit requests, even when the library has no readable reports.
+ if(params.has('report'))return false;
+ const current=projects.find(item=>item.name===selected);
+ if(!current&&(params.has('project')||rows.length))return false;
  get('save').hidden=get('theme').hidden=true;
  get('project').textContent=current?.name||'Projects';
  get('section').textContent='Reports';
@@ -53,7 +80,7 @@ function projectView(catalog,params,picker,content){
   add('button','New project').onclick=()=>get('new-project').click();
   return true;
  }
- picker.value='project:'+current.name;
+ picker.value=picker.dataset.current='project:'+current.name;
  const reports=rows.filter(row=>row.project===current.name&&!row.run);
  if(current.order==='alphabetical')reports.sort((a,b)=>a.label.localeCompare(b.label));
  add('h1',current.name);

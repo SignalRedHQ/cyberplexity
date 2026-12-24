@@ -67,19 +67,26 @@ class ViewerBrowserTest(unittest.TestCase):
         self.page.route("http://**/*", lambda route: route.abort())
         self.page.goto(path.as_uri() + "#" + section)
 
-    def viewer(self, section):
+    def viewer(self, section, *, catalog=None, query="", wait_for="#counter"):
         """Serve only the viewer assets and simulated local records, without a live server."""
         self.asset_loads = 0
+        self.report_requests = []
+        if catalog is None:
+            catalog = {"reports": [{"path": "example/report.json", "label": "Test",
+                                    "watch": True, "project": "example"}]}
         self.progress = {"status": "running", "snapshot": "first", "updated": 1, "elapsed": 10,
                          "tools": [], "wave": 1, "total": 3, "done": 0, "events": 0, "passes": 0, "errors": 0}
 
         def serve(route):
             path = urlsplit(route.request.url).path
             if path == "/api/reports":
-                return route.fulfill(json={"reports": [{"path": "example/report.json", "label": "Test",
-                                                        "watch": True, "project": "example"}]})
+                return route.fulfill(json=catalog)
+            if path == "/api/runs":
+                return route.fulfill(json={"runs": []})
             if path == "/api/progress":
                 return route.fulfill(json=self.progress)
+            if path.startswith("/reports/"):
+                self.report_requests.append(path)
             if path == "/reports/example/report.json":
                 return route.fulfill(json=self.report)
             if path == "/assets/app.js":
@@ -98,8 +105,70 @@ class ViewerBrowserTest(unittest.TestCase):
             route.abort()
 
         self.page.route("**/*", serve)
-        self.page.goto("https://viewer.example/#" + section)
-        self.page.locator("#counter").wait_for()
+        self.page.goto("https://viewer.example/" + query + "#" + section)
+        self.page.locator(wait_for).wait_for()
+
+    def test_stale_library_links_do_not_open_an_unrelated_report(self):
+        self.viewer("inventory", query="?project=missing", wait_for='#content h1:text-is("Report unavailable")')
+        page = self.page
+        self.assertIn("project", page.locator("#content").inner_text())
+        self.assertEqual(self.report_requests, [])
+        self.assertTrue(page.locator("#save").is_hidden())
+        picker = page.locator("#report-picker")
+        self.assertEqual(picker.input_value(), "")
+        picker.select_option("example/report.json")
+        page.locator("#project").filter(has_text="Sample").wait_for()
+        self.assertEqual(self.report_requests, ["/reports/example/report.json"])
+
+    def test_link_to_only_oversized_report_explains_the_limit(self):
+        catalog = {"reports": [], "oversized": ["example/report.json"], "size_limit_bytes": 8388608}
+        self.viewer("overview", catalog=catalog, query="?report=example%2Freport.json",
+                    wait_for='#content h1:text-is("Report unavailable")')
+        self.assertIn("8 MiB", self.page.locator("#content").inner_text())
+        self.assertTrue(self.page.locator("#report-picker").is_disabled())
+        self.assertFalse(self.report_requests)
+
+    def test_duplicate_labels_do_not_hide_which_file_is_selected(self):
+        catalog = {"reports": [
+            {"project": "example", "label": "Report", "path": "example/report.json"},
+            {"project": "example", "label": "Report", "path": "example/report.json.gz"},
+            {"project": "other", "label": "Report", "path": "other/report.json"},
+        ]}
+        self.viewer("inventory", catalog=catalog)
+        options = self.page.locator("#report-picker option").all_text_contents()
+        self.assertEqual(options, ["example · report.json", "example · report.json.gz", "other · Report"])
+        self.assertEqual(self.page.locator("#report-picker").input_value(), "example/report.json")
+
+    def test_project_library_opens_the_exact_file_and_rejects_conflicting_links(self):
+        catalog = {"projects": [{"name": "example", "repository": "Demo"}], "reports": [
+            {"project": "example", "label": "Report", "path": "example/report.json"},
+            {"project": "example", "label": "Report", "path": "example/report.json.gz"},
+        ]}
+        self.viewer("overview", catalog=catalog, query="?project=example", wait_for=".project-home")
+        page = self.page
+        self.assertFalse(self.report_requests)
+        self.assertEqual(page.locator("#report-picker").input_value(), "project:example")
+        self.assertEqual(page.locator(".project-home a").all_text_contents(),
+                         ["report.json ↗", "report.json.gz ↗"])
+        page.locator(".project-home a").first.click()
+        page.locator("#project").filter(has_text="Sample").wait_for()
+        self.assertEqual(self.report_requests, ["/reports/example/report.json"])
+        page.goto("https://viewer.example/?project=other&report=example%2Freport.json")
+        page.get_by_role("heading", name="Report unavailable").wait_for()
+        self.assertEqual(self.report_requests, ["/reports/example/report.json"])
+
+    def test_unrenderable_initial_snapshot_can_recover(self):
+        self.report["quality"]["items"] = [None]
+        self.viewer("quality", wait_for='#content h1:text-is("Report unavailable")')
+        page = self.page
+        self.assertFalse(page.locator("dialog.report-reader").count())
+        self.assertTrue(page.locator("#save").is_hidden())
+        self.assertFalse(page.locator("nav a").count())
+        self.report = example_report()
+        page.locator("#live-refresh").click()
+        page.locator("#counter").wait_for()
+        self.assertTrue(page.locator("#save").is_visible())
+        self.assertEqual(page.locator("dialog.report-reader").count(), 1)
 
     def test_refresh_reuses_renderer_and_preserves_view(self):
         self.viewer("inventory")

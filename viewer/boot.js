@@ -4,7 +4,20 @@
  const content=document.getElementById('content');
  const params=new URLSearchParams(location.search);
  const requested=params.get('report');
- const fail=message=>{content.innerHTML='';const box=document.createElement('div');box.className='hero';const heading=document.createElement('h1');heading.textContent='Report unavailable';const detail=document.createElement('p');detail.textContent=message;box.append(heading,detail);content.append(box);};
+ const fail=message=>{
+  document.getElementById('save').hidden=document.getElementById('theme').hidden=true;
+  document.getElementById('project').textContent='Report library';
+  document.getElementById('section').textContent='Unavailable';
+  document.getElementById('scope').textContent='';
+  document.querySelector('nav').replaceChildren();
+  document.title='Report unavailable · Cyberplexity';
+  const box=document.createElement('div'),heading=document.createElement('h1'),detail=document.createElement('p');
+  box.className='hero';
+  heading.textContent='Report unavailable';
+  detail.textContent=message;
+  box.append(heading,detail);
+  content.replaceChildren(box);
+ };
  try{
   const catalogResponse=await fetch('/api/reports',{cache:'no-store'});
   if(!catalogResponse.ok)throw new Error('Could not load the report list.');
@@ -24,22 +37,21 @@
   }
   runView(catalog,params);
   if(projectView(catalog,params,picker,content))return;
-  const byProject=new Map();
-  for(const row of rows){
-   if(!byProject.has(row.project))byProject.set(row.project,[]);
-   byProject.get(row.project).push(row);
+  const project=params.get('project');
+  const selected=requested===null?(project===null?rows[0]:null):
+   rows.find(row=>row.path===requested&&(project===null||row.project===project));
+  if(!selected){
+   const available=picker.options.length>0;
+   const missing=new Option(available?'Choose a report or project':'No reports available','',true,true);
+   missing.disabled=true;
+   picker.prepend(missing);
+   picker.value='';
+   if(catalog.oversized?.includes(requested))throw new Error(sizeNotice(catalog.size_limit_bytes));
+   const subject=requested===null?'project':'report';
+   throw new Error(`The requested ${subject} is unavailable. `+
+    (available?'Choose another entry above.':'Check the link or refresh the library.'));
   }
-  for(const [project,items] of byProject){
-   const group=document.createElement('optgroup');group.label=project;
-   for(const item of items){const option=document.createElement('option');option.value=item.path;option.textContent=`${project} · ${item.label}`;group.append(option);}
-   picker.append(group);
-  }
-  const selected=requested?rows.find(row=>row.path===requested):rows[0];
-  if(!selected){const missing=new Option('Select an available report','',true,true);missing.disabled=true;picker.prepend(missing);}
-  else picker.value=selected.path;
-
-  if(catalog.oversized?.includes(requested)&&!selected)throw new Error(sizeNotice(catalog.size_limit_bytes));
-  if(!selected)throw new Error('The requested report is unavailable. Select another report above.');
+  picker.value=picker.dataset.current=selected.path;
   if(selected.watch)await monitor(selected.path);
   const response=await fetch('/reports/'+selected.path.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
   // A live run's report stays empty until its first checkpoint, so an empty body means "not yet".
