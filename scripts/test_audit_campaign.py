@@ -199,6 +199,20 @@ class CampaignTests(unittest.TestCase):
         # No scanner/historical/equivalence dimension appears when those reviews did not run.
         self.assertNotIn("scanner_findings", ledger["dimensions"])
 
+    def test_tracker_issue_leads_are_covered_and_in_the_ledger(self):
+        state = {"scanner_triage": {}, "areas": [
+            {"prefix": "app", "lead_reviews": [
+                {"lead_id": "issue-7", "state": "source_reviewed"},
+                {"lead_id": "issue-3", "state": "unknown"}]}],
+            "tracker_issue_leads": [{"lead_id": "issue-7"}, {"lead_id": "issue-3"}, {"lead_id": "issue-9"}]}
+        review = {"coverage": {}}
+        audit_campaign.add_supply_coverage(review, state)
+        cover = review["coverage"]["tracker_issue_leads"]
+        self.assertEqual((cover["surfaced"], cover["reviewed"]), (3, 1))  # issue-7 reviewed; 3 and 9 not
+        self.assertTrue(any("2 reported tracker issue" in action for action in review["next_actions"]))
+        review["coverage"]["perplexity_source_audit"] = {"areas_discovered": 1, "untouched_areas": []}
+        self.assertEqual(audit_campaign.completeness_ledger(review)["dimensions"]["tracker_issue_leads"], "partial")
+
     def test_scanner_equivalence_and_historical_check_coverage(self):
         state = {
             "scanner_triage": {"total": 5, "triaged": 4, "complete": False,

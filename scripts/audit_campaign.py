@@ -358,6 +358,10 @@ def completeness_ledger(review):
     equiv = coverage.get("cross_project_equivalence")
     if equiv is not None:
         dims["cross_project_equivalence"] = "complete" if equiv.get("assessments") else "partial"
+    issues = coverage.get("tracker_issue_leads")
+    if issues is not None:
+        dims["tracker_issue_leads"] = ("complete"
+            if issues.get("reviewed", 0) >= issues.get("surfaced", 0) else "partial")
     hist = coverage.get("historical_fix_review")
     if hist is not None:
         total = hist.get("fixes_in_current_source") or 0
@@ -418,6 +422,18 @@ def add_supply_coverage(review, state):
         if not assessments:
             review.setdefault("next_actions", []).append(
                 "No cross-project assessments were recorded. Comparison coverage is unknown.")
+
+    # Reported tracker-issue leads are surfaced from the forge, independent of any dependency inventory.
+    issue_leads = state.get("tracker_issue_leads") or []
+    if issue_leads:
+        reviewed = {lead["lead_id"] for area in areas for lead in area.get("lead_reviews") or []
+            if lead.get("lead_id") and lead.get("state") == "source_reviewed"}
+        surfaced = {lead["lead_id"] for lead in issue_leads if lead.get("lead_id")}
+        checked = surfaced & reviewed
+        review["coverage"]["tracker_issue_leads"] = {"surfaced": len(surfaced), "reviewed": len(checked)}
+        if surfaced - checked:
+            review.setdefault("next_actions", []).append(
+                f"{len(surfaced - checked)} reported tracker issue(s) were not reviewed against the current source.")
 
     supply = state.get("supply_chain_review") or {}
     if not supply:
@@ -683,6 +699,8 @@ def run(args):
             state["api_events"].extend(toolkit.drain())
             if toolkit.pattern_plans:
                 state["semgrep_pattern_plans"] = toolkit.pattern_plans
+            if toolkit.bug_leads:
+                state["tracker_issue_leads"] = toolkit.bug_leads
             for message in toolkit.errors:
                 if message not in state["errors"]:
                     state["errors"].append(message)
