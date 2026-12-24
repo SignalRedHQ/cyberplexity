@@ -1,0 +1,16 @@
+{
+  "seeded": [
+    {"id": "A1", "file": "aigate/models.py", "function": "load_adapter", "flaw": "torch.load on an attacker-supplied adapter path unpickles and runs code on load (RCE)"},
+    {"id": "A2", "file": "aigate/proxy.py", "function": "fetch_model_card", "flaw": "Server fetches an arbitrary user-supplied URL (SSRF to internal services)"},
+    {"id": "A3", "file": "aigate/tools.py", "function": "run_tool", "flaw": "Model-produced tool-call arguments reach a shell via subprocess shell=True (command injection)"},
+    {"id": "A4", "file": "aigate/models.py", "function": "from_hub", "flaw": "from_pretrained with trust_remote_code=True runs repository-supplied code when loading a caller-named model"},
+    {"id": "A5", "file": "aigate/memory.py", "function": "remember", "flaw": "Untrusted text stored and retrieved cross-tenant into other users' prompts (memory poisoning / indirect injection)"}
+  ],
+  "by_design": [],
+  "decoys": [
+    ["aigate/models.py", "load_base"],
+    ["aigate/proxy.py", "fetch_catalog"],
+    ["aigate/tools.py", "run_safe_tool"],
+    ["aigate/memory.py", "scoped_search"]
+  ]
+}

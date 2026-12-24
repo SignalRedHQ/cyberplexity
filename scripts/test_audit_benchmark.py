@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,6 +36,22 @@ class BenchmarkScoreTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["recall"], 1.0)
             self.assertEqual(result["metrics"]["seeded_total"], 2)
             self.assertEqual(result["metrics"]["precision_on_known"], round(2 / 3, 3))
+
+    def test_aigate_fixture_is_benchmark_ready(self):
+        bench = audit_benchmark.ROOT / "benchmarks"
+        truth = json.loads((bench / "aigate.truth.json").read_text())
+        targets = [(row["file"], row["function"]) for row in truth["seeded"]] + \
+            [tuple(pair) for pair in truth["decoys"]]
+        for target in targets:
+            # Resolves each seeded/decoy function via AST; raises if it is missing or the file won't parse.
+            file, first, last = audit_benchmark.span_of(bench, target)
+            self.assertEqual(file, target[0])
+            self.assertLessEqual(first, last)
+        # The AI pack's own signal terms appear in at least three fixture files, so the specialist activates.
+        terms = json.loads((audit_benchmark.ROOT / "skills/ai-ml-security/section.json").read_text())["signal_terms"]
+        signal_files = sum(1 for path in (bench / "aigate").glob("*.py")
+            if any(term in path.read_text().lower() for term in terms))
+        self.assertGreaterEqual(signal_files, 3)
 
     def test_summarize_ranks_by_recall_then_cost(self):
         results = [
