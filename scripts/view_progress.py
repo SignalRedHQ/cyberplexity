@@ -1,6 +1,5 @@
 """Read-only local viewer attachment to an existing report writer."""
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -8,17 +7,23 @@ import subprocess
 import tempfile
 import time
 
+from spend import billing_summary
+
 
 def wave_progress(log, areas):
-    wave = total = 0
+    wave = total = offset = 0
     for line in log.splitlines():
         match = re.match(r"^Wave (\d+): (\d+) areas?\b", line)
         if match:
             wave, total = map(int, match.groups())
+            marker = re.search(r"; pass offset: (\d+)$", line)
+            offset = int(marker[1]) if marker else 0
     latest = max((row.get("wave", 0) for row in areas), default=0)
     if latest > wave:
-        wave, total = latest, 0
-    attempts = [row for row in areas if row.get("wave") == wave]
+        wave, total, offset = latest, 0, 0
+    attempts = [row for row in areas[offset:] if row.get("wave") == wave]
+    if len(attempts) > total:
+        total = 0  # Older logs may combine attempts without a recorded start offset.
     return dict(wave=wave, total=total, done=len(attempts),
                 failed=sum(row.get("state") == "failed" for row in attempts))
 
@@ -30,22 +35,43 @@ def output_paths(pid):
 
 
 def recorded_spend(baseline, events):
-    """Add reported campaign charges once to the pre-campaign baseline."""
-    billing = baseline.get("billing", {}) if isinstance(baseline, dict) else {}
-    base = billing.get("reported_usd", 0)
-    base = base if isinstance(base, (int, float)) and math.isfinite(base) and base >= 0 else 0
-    total = float(base)
-    unpriced = billing.get("unpriced_requests", 0)
-    unpriced = unpriced if isinstance(unpriced, int) and unpriced >= 0 else 0
-    for event in events:
-        usage = event.get("usage") or {}
-        cost = usage.get("cost") or {}
-        value = cost.get("total_cost") if isinstance(cost, dict) else None
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
-            total += value
-        else:
-            unpriced += 1
-    return round(total, 6), unpriced
+    """Compatibility interface for consumers of the original progress counters."""
+    totals = billing_fields(baseline, {"api_events": events})
+    return round(totals["reported_usd"], 6), totals["unpriced_requests"]
+
+
+def billing_fields(baseline, state):
+    """Use the same price sources, estimates and resume accounting as the final report."""
+    billing = baseline.get("billing") if isinstance(baseline, dict) else None
+    billing = billing if isinstance(billing, dict) else {}
+    missing = billing.get("unpriced_requests", 0)
+    if type(missing) is not int or missing < 0:
+        billing = {**billing, "unpriced_requests": 0}
+    totals = billing_summary({"billing": billing}, state)
+    return {key: totals[key] for key in ("reported_usd", "estimated_usd", "known_usd", "unpriced_requests")}
+
+
+def read_checkpoint(path):
+    """Retry incomplete or missing files on the next poll."""
+    if not path or path.is_symlink() or not path.is_file():
+        return None
+    try:
+        with path.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size > 64 * 1024 * 1024:
+                return None
+            data = json.loads(stream.read(64 * 1024 * 1024))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_billing(path):
+    """Only retain the billing section of the report."""
+    data = read_checkpoint(path)
+    if data is None:
+        return None
+    billing = data.get("billing")
+    return {"billing": billing if isinstance(billing, dict) else {}}
 
 
 class Watch:
@@ -70,7 +96,8 @@ class Watch:
                 raise
             self.start = ended = time.time()  # it exited before the first look
         self.baseline = self.report = self.state = None
-        self.baseline_billing = {}
+        self.baseline_billing = None
+        self.output_billing = None
         self.finished = ended
         self.discover()
 
@@ -87,16 +114,15 @@ class Watch:
         """The --audit-resume ledger of this process, when it continues an earlier campaign."""
         try:
             line = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(self.pid)],
-                                  capture_output=True, text=True, timeout=2).stdout.split()
+                                  capture_output=True, text=True, timeout=2).stdout
         except (OSError, subprocess.SubprocessError):
             return None
-        for index, word in enumerate(line):
-            value = (word.partition("=")[2] if word.startswith("--audit-resume=")
-                     else line[index + 1] if word == "--audit-resume" and index + 1 < len(line) else None)
-            if value:
-                state = Path(value)
-                if state.name.endswith("-state.json") and state.parent.name.startswith("cyberplexity-"):
-                    return state
+        # ps prints a flat command line, including unquoted spaces in paths.
+        match = re.search(r"(?<!\S)--audit-resume(?:=|\s+)(.+?-state\.json)(?=\s|$)", line)
+        if match:
+            state = Path(match[1])
+            if state.parent.name.startswith("cyberplexity-") and state.name != "-state.json":
+                return state
         return None
 
     def discover(self):
@@ -115,14 +141,13 @@ class Watch:
                 continue
             self.baseline, self.report, self.state = [
                 folder / f"{prefix}-{suffix}.json" for suffix in ("baseline", "report", "state")]
-            if self.baseline.is_file() and not self.baseline.is_symlink():
-                with self.baseline.open("rb") as stream:
-                    self.baseline_billing = json.loads(stream.read(64*1024*1024))
             return
 
     def snapshot(self):
         self.discover()
-        for path in (self.output, self.report, self.baseline):
+        if self.baseline and self.baseline_billing is None:
+            self.baseline_billing = read_billing(self.baseline)
+        for path in (self.output, self.report, self.baseline if self.baseline_billing is not None else None):
             if path and path.is_file() and not path.is_symlink() and path.stat().st_size:
                 return path
         return None
@@ -152,20 +177,25 @@ class Watch:
         path = self.snapshot()
         if self.finished:
             status = "output ready" if path == self.output else "stopped"
-        state = {}
-        if self.state and self.state.is_file() and not self.state.is_symlink():
-            with self.state.open("rb") as stream:
-                state = json.loads(stream.read(64*1024*1024))
+        state = read_checkpoint(self.state) or {}
         with self.log.open("rb") as stream:
             stream.seek(max(0, os.fstat(stream.fileno()).st_size - 131072))
             log = stream.read().decode(errors="replace")
         areas = state.get("areas", [])
         events = state.get("api_events", [])
-        spend, unpriced = recorded_spend(self.baseline_billing, events)
+        if self.finished and path == self.output and self.output_billing is None:
+            self.output_billing = read_billing(self.output)
+        if self.output_billing and self.output_billing["billing"]:
+            # The final bill already includes campaign charges.
+            billing = billing_fields(self.output_billing, {"api_events": []})
+        elif (self.baseline_billing or {}).get("billing") or state:
+            billing = billing_fields(self.baseline_billing or {}, {"api_events": events, **state})
+        else:
+            billing = {"reported_usd": None, "unpriced_requests": 0}
         latest = events[-1] if events else {}
         stage = latest.get("stage", "").partition(":")[0]
         return dict(status=status, last_stage=stage, last_model=latest.get("model"),
-                    reported_usd=spend, unpriced_requests=unpriced,
+                    last_endpoint=latest.get("endpoint"), **billing,
                     elapsed=int((self.finished or now)-self.start),
                     tools=tools, updated=int(self.state.stat().st_mtime if state else self.log.stat().st_mtime),
                     snapshot=str(path.stat().st_mtime_ns) if path else None,

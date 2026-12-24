@@ -289,7 +289,7 @@ class RunTest(unittest.TestCase):
         self.assertFalse(run.stopping)
 
         # The binary can start and finish between polls while its launcher stays open.
-        output.write_text('{"schema_version":8}')
+        output.write_text('{"schema_version":8,"billing":{"reported_usd":0.3,"estimated_usd":0.1}}')
         final = dict(record, status="finished", pid=123, exit=0, ended=19)
         view_runs.write_record(path, final)
         self.assertTrue(wait_for(lambda: run.ended))
@@ -299,6 +299,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(run.watch.snapshot(), output)
         progress = view_runs.progress(run.watch)
         self.assertEqual((progress["status"], progress["elapsed"], progress["tools"]), ("output ready", 18, []))
+        self.assertEqual((progress["known_usd"], progress["estimated_usd"]), (.4, .1))
         self.assertIsNotNone(progress["snapshot"])
 
     def test_restored_launcher_failure_survives_missing_log(self):

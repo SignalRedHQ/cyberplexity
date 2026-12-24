@@ -88,6 +88,27 @@ async function refreshReport(key,force=false){
  return true;
 }
 
+function liveSpendText(p){
+ const known=Number.isFinite(p.known_usd)?p.known_usd:p.reported_usd;
+ if(!Number.isFinite(known))return 'Spend unavailable';
+ const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+ const parts=['Known spend',usd.format(known)];
+ if(p.estimated_usd>0)parts.push(usd.format(p.estimated_usd)+' estimated');
+ if(p.unpriced_requests)parts.push(p.unpriced_requests+' unpriced '+(p.unpriced_requests===1?'call':'calls'));
+ return parts.join(' · ');
+}
+
+function lastActivity(p){
+ const name=String(p.last_stage||'').trim();
+ if(!name)return '';
+ const endpoint=String(p.last_endpoint||'').toLowerCase().split('/').pop();
+ const labels=new Map([['decisions','Decisions'],['embeddings','Embeddings'],['search','Search'],
+  ['context','Context'],['forge','Project tracker'],['local','Local'],['responses','Agent']]);
+ const tool=labels.get(endpoint);
+ const stage=tool&&tool.toLowerCase()!==name.toLowerCase()?tool+' / '+name:name;
+ return 'Last active · '+stage+(p.last_model?' · '+p.last_model:'')+' · ';
+}
+
 async function monitor(key){
  const el=name=>document.getElementById('live-'+name);
  document.getElementById('monitor').hidden=false;
@@ -108,16 +129,14 @@ async function monitor(key){
    el('status').textContent=running?'Live · Intermediate report':p.status==='output ready'?'Final output available':p.status==='stopped'?(p.snapshot?'Stopped · Partial report':'Ended without a report · See the run log'):'Status unavailable';
    el('status').classList.toggle('running',running);
    el('wave').textContent=p.wave?'Wave '+p.wave:'Preparing report';
-   el('count').textContent=p.total?p.done+' / '+p.total+' passes recorded · '+Math.max(0,p.total-p.done)+' pending'+(p.failed?' · '+p.failed+' failed':''):'Waiting for a wave total';
+   el('count').textContent=p.total?p.done+' / '+p.total+' passes recorded · '+Math.max(0,p.total-p.done)+' pending'+(p.failed?' · '+p.failed+' failed':''):p.done?p.done+' passes recorded · Total unavailable':'Waiting for a wave total';
    const bar=el('bar');
    if(p.total){bar.max=p.total;bar.value=p.done}else bar.removeAttribute('value');
    el('tools').textContent=p.tools.length?'Running · '+p.tools.join(' + '):'No active worker observed';
    el('events').textContent=p.passes+' passes overall · '+p.events+' API events · '+p.errors+' errors';
-   el('spend').textContent=Number.isFinite(p.reported_usd)?
-    'Reported spend so far · '+new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format(p.reported_usd)+
-    (p.unpriced_requests?' · '+p.unpriced_requests+' unpriced calls':''):'Spend unavailable';
+   el('spend').textContent=liveSpendText(p);
    const saved=new Date(p.updated*1000).toLocaleTimeString();
-   el('saved').textContent=(p.last_stage?'Last active · Perplexity Agent / '+p.last_stage+(p.last_model?' · '+p.last_model:'')+' · ':'')+'Checkpoint '+saved;
+   el('saved').textContent=lastActivity(p)+'Checkpoint '+saved;
    el('stop').hidden=!p.stoppable;
    el('logbox').hidden=!p.log&&!p.command;
    el('command').textContent=p.command?p.command.join(' '):'';

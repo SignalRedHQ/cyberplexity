@@ -687,7 +687,6 @@ def run(args):
             lens_index, args.focus_prefix)
         before_reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}
         before_cases = len(state["source_supported_candidates"])
-        print(f"Wave {state['wave']}: {len(chosen)} areas; lens: {lens}", file=sys.stderr, flush=True)
         workers = max(1, min(getattr(args, "parallel_areas", 1), len(chosen) or 1))
         # Split what is left of the request budget across this wave's areas before any of them starts.
         share = 0
@@ -700,6 +699,10 @@ def run(args):
                 break
             chosen = chosen[:max(1, left // MIN_AREA_REQUESTS)]
             share = left // len(chosen)
+        # Report the scheduled size after budget adjustments. A restart can reuse a wave number.
+        print(f"Wave {state['wave']}: {len(chosen)} areas; lens: {lens}; pass offset: {len(state['areas'])}",
+              file=sys.stderr, flush=True)
+
         def review(position, area):
             """Audit one area. Runs in a worker thread and touches no shared campaign state."""
             if budget.reached:

@@ -20,7 +20,7 @@ import threading
 import time
 
 from deep_audit import project_file_key
-from view_progress import Watch
+from view_progress import Watch, billing_fields, read_billing
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/release/cyberplexity"
@@ -412,6 +412,7 @@ class Pending:
         self.key = output.relative_to(root.resolve()).as_posix()
         self.start = time.time()
         self.finished = None
+        self.output_billing = None
         self.stage = "Dependency and code scanners"
 
     def snapshot(self):
@@ -429,7 +430,12 @@ class Pending:
             updated = self.log.stat().st_mtime
         except OSError:
             updated = self.finished or self.start
-        return dict(status=status, last_stage="", last_model=None, reported_usd=None, unpriced_requests=0,
+        if path and self.output_billing is None:
+            self.output_billing = read_billing(path)
+        billing = (billing_fields(self.output_billing, {"api_events": []})
+                   if self.output_billing and self.output_billing["billing"]
+                   else {"reported_usd": None, "unpriced_requests": 0})
+        return dict(status=status, last_stage="", last_model=None, **billing,
                     elapsed=max(0, int((self.finished or time.time()) - self.start)), tools=[self.stage] if active else [],
                     updated=int(updated), snapshot=str(path.stat().st_mtime_ns) if path else None,
                     events=0, passes=0, errors=0,
