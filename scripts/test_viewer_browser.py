@@ -116,6 +116,19 @@ class ViewerBrowserTest(unittest.TestCase):
         self.assertEqual(self.asset_loads, 1)
         self.assertTrue(page.locator("html.dark").count())
 
+    def test_monitor_relabels_the_last_snapshot_even_if_its_timestamp_is_unchanged(self):
+        self.viewer("inventory")
+        page = self.page
+        badge = page.locator("#content .hero .badge").first
+        self.assertEqual(badge.inner_text(), "Intermediate report")
+        page.locator("#live-pause").click()
+        self.progress.update(status="output ready", total=0, wave=0)
+        page.locator("#live-pause").click()
+        page.locator("#content .hero .badge").filter(has_text="Review complete").wait_for()
+        self.assertEqual(page.locator("#live-wave").inner_text(), "Output saved")
+        self.assertTrue(page.locator("#live-bar").is_hidden())
+        self.assertNotIn("Waiting", page.locator("#live-count").inner_text())
+
     def test_refresh_cannot_discard_an_edit_made_during_download(self):
         self.viewer("quality")
         page = self.page

@@ -96,6 +96,9 @@ const auditRows=(review,key)=>{
  return rows.map(row=>({...row,_display_id:counts.get(row.id)>1?`${row.id} (${row._run_label})`:row.id}));
 };
 const verdict=d.security_review&&auditRows(d.security_review,'source_supported_candidates').length?'Review required':audit?.state?.startsWith('paused')?'Audit paused':audit?'Audit wave recorded':{review_required:'Review required',incomplete:'Incomplete',no_flags_in_checked_evidence:d.security_review?'Static checks only':d.inventory.rust_files?'No policy flags':'Review complete'}[d.decision];
+const reportState=$('#monitor')?.dataset.status;
+const displayVerdict=verdict==='Review complete'&&reportState&&reportState!=='output ready'?
+ (reportState==='stopped'?'Partial report':reportState==='running'?'Intermediate report':'Saved snapshot'):verdict;
 const date=new Date(d.generated_at).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'});
 const badge=(text,warn=false)=>`<span class="badge ${warn?'warn':''}">${esc(text)}</span>`;
 const neutralBadge=text=>`<span class="badge neutral">${esc(text)}</span>`;
@@ -606,7 +609,7 @@ function route(){
  const recordedCalls=(d.requests_attempted||0)+apiEvents.length;
  const costsReported=apiEvents.filter(event=>Number.isFinite(event.usage?.cost?.total_cost)).length;
  const requestLabel=recordedCalls?`${fmt(recordedCalls)} API calls recorded${apiEvents.length&&costsReported<apiEvents.length?' · cost partly unreported':''}`:'API calls not recorded';
- const hero=`<div class="hero">${key==='overview'&&!isAws?wave():''}${badge(isAws?'Read-only configuration audit':verdict,isAws||d.decision!=='no_flags_in_checked_evidence'||Boolean(audit))}<h1>${key==='overview'&&hasWorkflow?'Perplexity-Powered Security Workflow':key==='overview'?'Review overview':nav[key]}</h1><p>${esc(date)} &nbsp; · &nbsp; ${isAws?'AWS configuration review':mode+' review'} &nbsp; · &nbsp; ${isAws?esc(aws.findings.length)+' findings recorded':esc(requestLabel)}</p></div>`;
+ const hero=`<div class="hero">${key==='overview'&&!isAws?wave():''}${badge(isAws?'Read-only configuration audit':displayVerdict,isAws||d.decision!=='no_flags_in_checked_evidence'||Boolean(audit))}<h1>${key==='overview'&&hasWorkflow?'Perplexity-Powered Security Workflow':key==='overview'?'Review overview':nav[key]}</h1><p>${esc(date)} &nbsp; · &nbsp; ${isAws?'AWS configuration review':mode+' review'} &nbsp; · &nbsp; ${isAws?esc(aws.findings.length)+' findings recorded':esc(requestLabel)}</p></div>`;
  $('#content').innerHTML=hero;
  if(isAws){$('#content').insertAdjacentHTML('beforeend',awsPage(key,step));formatReportText($('#content'));window.scrollTo(0,0);return;}
  if(['overview','plan','sources'].includes(key))$('#content').insertAdjacentHTML('beforeend',adviceNotice(key));

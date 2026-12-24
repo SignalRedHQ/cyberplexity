@@ -67,6 +67,19 @@ class SpendTest(unittest.TestCase):
                 self.assertEqual(progress["done"], 1)
                 self.assertEqual(progress["known_usd"], .4)
                 self.assertEqual(progress["last_endpoint"], "search")
+                with patch("view_progress.read_checkpoint", side_effect=AssertionError("Reparsed unchanged state")):
+                    self.assertEqual(watch.progress()["known_usd"], .4)
+                state.write_text("{")
+                partial = watch.progress()
+                self.assertTrue(partial["stale"])
+                self.assertEqual((partial["known_usd"], partial["done"], partial["passes"]), (.4, 1, 2))
+                self.assertEqual(partial["updated"], progress["updated"])
+                watch.log.unlink()
+                state.write_text(json.dumps({"areas": [{"wave": 2}, {"wave": 2}, {"wave": 3}],
+                                              "api_events": [{"cost_usd": .2}]}))
+                recovered = watch.progress()
+                self.assertFalse(recovered["stale"])
+                self.assertEqual((recovered["wave"], recovered["passes"], recovered["known_usd"]), (3, 3, .5))
                 out.write_text(json.dumps({"billing": {"reported_usd": .5, "estimated_usd": .1}}))
                 watch.finished = watch.start + 10
                 self.assertEqual(watch.progress()["known_usd"], .6)

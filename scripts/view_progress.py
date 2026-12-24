@@ -119,6 +119,8 @@ class Watch:
         self.baseline = self.report = self.state = None
         self.baseline_billing = None
         self.output_billing = None
+        self.counter_cache = None
+        self.wave_header = ""
         self.finished = ended
         self.discover()
 
@@ -173,6 +175,38 @@ class Watch:
                 return path
         return None
 
+    def counters(self, updated):
+        """Keep only the last readable totals, never the full checkpoint or its events."""
+        stamp = None
+        if self.state and not self.state.is_symlink():
+            try:
+                info = self.state.stat()
+                stamp = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+            except OSError:
+                pass
+        key = (stamp, self.wave_header, self.baseline_billing is not None)
+        cached = self.counter_cache
+        if cached and cached[0] == key:
+            return dict(cached[1])
+        state = read_checkpoint(self.state) if stamp else None
+        if state is None and cached:
+            return dict(cached[1], stale=True)
+        areas = (state or {}).get("areas") or []
+        events = (state or {}).get("api_events") or []
+        latest = events[-1] if events else {}
+        result = dict(last_stage=(latest.get("stage") or "").partition(":")[0],
+                      last_model=latest.get("model"), last_endpoint=latest.get("endpoint"),
+                      updated=int(info.st_mtime if state is not None else updated),
+                      passes=len(areas), events=len(events), errors=len((state or {}).get("errors") or []),
+                      stale=bool(stamp and state is None), **wave_progress(self.wave_header, areas))
+        if (self.baseline_billing or {}).get("billing") or state:
+            result.update(billing_fields(self.baseline_billing or {}, {**(state or {}), "api_events": events}))
+        else:
+            result.update(reported_usd=None, unpriced_requests=0)
+        if state is not None:
+            self.counter_cache = (key, dict(result))
+        return result
+
     def progress(self):
         now = time.time()
         tools = []
@@ -199,27 +233,32 @@ class Watch:
         if self.finished:
             status = "output ready" if path == self.output else "stopped"
         limited = too_large(self.state) or too_large(self.baseline) or too_large(path)
-        state = read_checkpoint(self.state) or {}
-        with self.log.open("rb") as stream:
-            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 131072))
-            log = stream.read().decode(errors="replace")
-        areas = state.get("areas", [])
-        events = state.get("api_events", [])
+        updated = self.finished or self.start
+        try:
+            with self.log.open("rb") as stream:
+                info = os.fstat(stream.fileno())
+                updated = info.st_mtime
+                stream.seek(max(0, info.st_size - 131072))
+                log = stream.read().decode(errors="replace")
+            for line in reversed(log.splitlines()):
+                if re.match(r"^Wave \d+: \d+ areas?\b", line):
+                    self.wave_header = line
+                    break
+        except OSError:
+            pass  # Checkpoints can outlive their console logs.
+        counters = self.counters(updated)
         if self.finished and path == self.output and self.output_billing is None:
             self.output_billing = read_billing(self.output)
         if self.output_billing and self.output_billing["billing"]:
             # The final bill already includes campaign charges.
-            billing = billing_fields(self.output_billing, {"api_events": []})
-        elif not limited and ((self.baseline_billing or {}).get("billing") or state):
-            billing = billing_fields(self.baseline_billing or {}, {"api_events": events, **state})
-        else:
-            billing = {"reported_usd": None, "unpriced_requests": 0}
-        latest = events[-1] if events else {}
-        stage = latest.get("stage", "").partition(":")[0]
-        return dict(status=status, size_limit_bytes=MAX_REPORT_BYTES if limited else None, last_stage=stage, last_model=latest.get("model"),
-                    last_endpoint=latest.get("endpoint"), **billing,
-                    elapsed=int((self.finished or now)-self.start),
-                    tools=tools, updated=int(self.state.stat().st_mtime if state else self.log.stat().st_mtime),
-                    snapshot=str(path.stat().st_mtime_ns) if path else None,
-                    events=len(state.get("api_events", [])), passes=len(areas),
-                    errors=len(state.get("errors", [])), **wave_progress(log, areas))
+            counters.update(billing_fields(self.output_billing, {"api_events": []}))
+        elif limited:
+            counters.update(known_usd=None, reported_usd=None, estimated_usd=None, unpriced_requests=0)
+        snapshot = None
+        if path:
+            info = path.stat()
+            snapshot = f"{info.st_ino}-{info.st_mtime_ns}-{info.st_size}"
+            if self.finished and path == self.output and not counters["stale"]:
+                counters["updated"] = int(info.st_mtime)
+        return dict(status=status, size_limit_bytes=MAX_REPORT_BYTES if limited else None, **counters,
+                    elapsed=max(0, int((self.finished or now)-self.start)), tools=tools, snapshot=snapshot)

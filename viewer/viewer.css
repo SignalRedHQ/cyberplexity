@@ -12,6 +12,8 @@
 #monitor button{font-size:12px;border:1px solid var(--line)}
 #live-refresh.new{background:var(--accent);color:var(--paper)}
 #live-bar{display:block;width:100%;height:9px;margin:8px 0 12px;border:none;border-radius:8px;overflow:hidden;appearance:none;accent-color:var(--accent);background:var(--side)}
+#live-bar[hidden]{display:none}
+#live-note{font-size:13px;color:var(--muted);overflow-wrap:anywhere;margin:12px 0 0}
 #live-bar::-webkit-progress-bar{background:var(--side)}
 #live-bar::-webkit-progress-value{background:var(--accent);border-radius:8px}
 #live-saved{display:inline-block;color:var(--accent);background:var(--tint);padding:6px 10px;border-radius:7px;margin-top:11px;font-size:12px;font-weight:600;overflow-wrap:anywhere}

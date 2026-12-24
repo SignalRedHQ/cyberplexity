@@ -154,15 +154,35 @@ function lastActivity(p){
  if(!name)return '';
  const endpoint=String(p.last_endpoint||'').toLowerCase().split('/').pop();
  const labels=new Map([['decisions','Decisions'],['embeddings','Embeddings'],['search','Search'],
-  ['context','Context'],['forge','Project tracker'],['local','Local'],['responses','Agent']]);
+  ['context','Context'],['forge','Project tracker'],['local','Local'],['responses','Agent'],['agent','Agent']]);
  const tool=labels.get(endpoint);
  const stage=tool&&tool.toLowerCase()!==name.toLowerCase()?tool+' / '+name:name;
  return 'Last active · '+stage+(p.last_model?' · '+p.last_model:'')+' · ';
 }
 
+function progressLabels(p){
+ const active=p.status==='running',ready=p.status==='output ready',stopped=p.status==='stopped';
+ const terminal=ready||stopped;
+ const status=active?'Live · Intermediate report':ready?'Final output available':stopped?
+  (p.snapshot?'Stopped · Partial report':'Ended without a report · See the run log'):'Status unavailable';
+ const wave=p.wave?'Wave '+p.wave:ready?'Output saved':stopped?'Run ended':active?'Preparing report':'Awaiting status';
+ const plural=(n,label)=>n+' '+label+(n===1?'':label==='pass'?'es':'s');
+ const left=Math.max(0,p.total-p.done);
+ let count=p.total?p.done+' / '+p.total+' passes recorded'+(left?' · '+left+(terminal?' unrecorded':' pending'):''):
+  p.done?plural(p.done,'pass')+' recorded · Total unavailable':terminal?'No wave totals recorded':'Waiting for a wave total';
+ if(p.failed)count+=' · '+p.failed+' failed';
+ if(p.size_limit_bytes)count='Progress data incomplete';
+ const events=p.size_limit_bytes?sizeNotice(p.size_limit_bytes):
+  terminal&&!p.wave&&!p.events&&!p.passes&&!p.errors?'':plural(p.passes,'pass')+' overall · '+plural(p.events,'event')+' · '+plural(p.errors,'error');
+ const activity=p.stale?'Last readable counters':terminal?'Last update':'Updated';
+ const saved=lastActivity(p)+activity+' '+new Date(p.updated*1000).toLocaleTimeString();
+ return {status,wave,count,events,saved,hideBar:Boolean(p.size_limit_bytes||(!p.total&&terminal))};
+}
+
 async function monitor(key){
  const el=name=>document.getElementById('live-'+name);
- document.getElementById('monitor').hidden=false;
+ const monitorPanel=document.getElementById('monitor');
+ monitorPanel.hidden=false;
  let initial,latest,paused=false,pending=false,loading=false,stamp=0,elapsed=0,running=false;
  const refresh=async force=>{
   if(loading)return;
@@ -197,27 +217,21 @@ async function monitor(key){
    const p=await response.json();
    if(paused)return;
    stamp=Date.now();elapsed=p.elapsed;running=p.status==='running';clock();
-   el('status').textContent=running?'Live · Intermediate report':p.status==='output ready'?'Final output available':p.status==='stopped'?(p.snapshot?'Stopped · Partial report':'Ended without a report · See the run log'):'Status unavailable';
+   const labels=progressLabels(p);
+   monitorPanel.dataset.status=p.status;
+   for(const field of ['status','wave','count','events','saved'])el(field).textContent=labels[field];
    el('status').classList.toggle('running',running);
-   el('wave').textContent=p.wave?'Wave '+p.wave:'Preparing report';
-   el('count').textContent=p.total?p.done+' / '+p.total+' passes recorded · '+Math.max(0,p.total-p.done)+' pending'+(p.failed?' · '+p.failed+' failed':''):p.done?p.done+' passes recorded · Total unavailable':'Waiting for a wave total';
    const bar=el('bar');
+   bar.hidden=labels.hideBar;
    if(p.total){bar.max=p.total;bar.value=p.done}else bar.removeAttribute('value');
-   el('tools').textContent=p.tools.length?'Running · '+p.tools.join(' + '):'No active worker observed';
-   el('events').textContent=p.passes+' passes overall · '+p.events+' API events · '+p.errors+' errors';
+   el('tools').textContent=p.tools.length?'Running · '+p.tools.join(' + '):running?'No active worker observed':'';
    el('spend').textContent=liveSpendText(p);
-   const saved=new Date(p.updated*1000).toLocaleTimeString();
-   el('saved').textContent=lastActivity(p)+'Checkpoint '+saved;
-   if(p.size_limit_bytes){
-    el('events').textContent=sizeNotice(p.size_limit_bytes);
-    el('count').textContent='Progress data incomplete';
-    bar.removeAttribute('value');
-   }
    el('stop').hidden=!p.stoppable;
    el('logbox').hidden=!p.log&&!p.command;
    el('command').textContent=p.command?p.command.join(' '):'';
    if(el('log').textContent!==p.log)el('log').textContent=p.log||'';
-   latest=p.snapshot;
+   // A process may finish without rewriting its last snapshot.
+   latest=p.snapshot?String(p.snapshot)+'/'+p.status:null;
    if(initial===undefined)initial=latest;
    else if(latest&&(initial!==latest||!window.cyberplexityApp)){
     el('refresh').textContent='Load newer report';
