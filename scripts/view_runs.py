@@ -368,6 +368,26 @@ def run_static_threads(setting):
     return setting
 
 
+def reused_scans(value, folder, commit):
+    """A finished scanner folder of an earlier run of the same project at the same commit."""
+    scans = Path(str(value)).expanduser().resolve()
+    if scans.parent != folder.resolve() or not scans.name.endswith(".scans") or not scans.is_dir():
+        raise ValueError("--reuse-scans takes a reports/<project>/<name>.scans folder of this project")
+    try:
+        found = json.loads((scans / "scan.json").read_text())
+        found["args"], found["scanner_execution"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("That scanner folder has no finished scan.json") from None
+    try:
+        earlier = json.loads(scans.with_suffix(".run").read_text()).get("commit")
+    except (OSError, ValueError):
+        earlier = None
+    if not earlier or not commit or earlier.strip() != commit.strip():
+        raise ValueError("Scanner results can be reused only for the same commit; pin it with --commit "
+                         + (earlier or "<the earlier run's commit>"))
+    return scans
+
+
 def write_record(path, record):
     temporary = path.with_suffix(".run.tmp")
     temporary.write_text(json.dumps(record))
@@ -505,10 +525,14 @@ class Run:
             return self.close(code, written)
         try:
             command = list(plan["command"])
-            if plan["scan"] and not self.stopping:
-                with self.watch.log.open("ab") as log:
-                    self.spawn(plan["scan"], subprocess.DEVNULL, log, plan["scan_env"])
-                    self.wait_for_process()
+            if (plan["scan"] or plan.get("reuse")) and not self.stopping:
+                if plan["scan"]:
+                    with self.watch.log.open("ab") as log:
+                        self.spawn(plan["scan"], subprocess.DEVNULL, log, plan["scan_env"])
+                        self.wait_for_process()
+                else:
+                    with self.watch.log.open("ab") as log:
+                        log.write(f"[scanners] reusing finished scanner results from {plan['scans'].name}\n".encode())
                 try:
                     found = json.loads((plan["scans"] / "scan.json").read_text())
                     command += found["args"]
@@ -653,7 +677,7 @@ def launch(data, reports, projects, report_file, extra=()):
     EXTRA holds binary flags given verbatim on a command line; the binary validates them itself.
     """
     allowed = {"project", "mode", "name", "instructions", "options", "update_checkout", "scan", "codeql_eligible", "codeql_enabled", "codeql_threads",
-               "clean_copy", "commit", "subdir", "where"}
+               "clean_copy", "commit", "subdir", "where", "reuse_scans"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("Unexpected run request.")
     for flag in ("scan", "codeql_enabled", "codeql_eligible"):
@@ -763,6 +787,9 @@ def launch(data, reports, projects, report_file, extra=()):
             raise
         scans = folder / f"{name}.scans"
         scan = data.get("scan", True) is not False
+        reused = reused_scans(data.get("reuse_scans"), folder, commit) if data.get("reuse_scans") else None
+        if reused:
+            scans, scan = reused, False
         env = dict(os.environ)
         # Confirmation belongs to the selected repository, never the viewer process.
         env.pop("CYBERPLEXITY_CODEQL_ELIGIBLE", None)
@@ -773,12 +800,15 @@ def launch(data, reports, projects, report_file, extra=()):
         if threads is not None:
             env["CYBERPLEXITY_CODEQL_THREADS"] = threads
         plan = {"command": command, "after": after, "reports": reports, "scans": scans, "scan_env": env,
-                "scan": [sys.executable, str(ROOT / "scripts/view_scan.py"), str(source), str(scans)] if scan else None}
+                "scan": [sys.executable, str(ROOT / "scripts/view_scan.py"), str(source), str(scans)] if scan else None,
+                "reuse": reused is not None}
         record = {"project": project["name"], "name": name, "mode": mode, "pid": 0,
                   "launcher": os.getpid(), "started": int(time.time()), "status": "running", "exit": None,
                   "command": ["cyberplexity", *command[1:]]}
         if commit:
             record.update(commit=commit.strip(), clean_copy=data.get("clean_copy") is True)
+        if reused:
+            record["reused_scans"] = reused.name
         write_record(record_path, record)
         run = Run(record, record_path, Pending(output, reports), plan)
         register(run)

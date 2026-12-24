@@ -327,6 +327,23 @@ class RunTest(unittest.TestCase):
         self.assertEqual(view_runs.list_runs(self.reports)[0]["status"], "failed")
         self.assertEqual(view_runs.RUNS, {})
 
+    def test_reused_scans_require_the_same_project_and_commit(self):
+        folder = self.reports / "example"
+        scans = folder / "old.scans"
+        scans.mkdir(parents=True)
+        (scans / "scan.json").write_text(json.dumps({"args": ["--codeql=x.sarif"], "scanner_execution": {}}))
+        (folder / "old.run").write_text(json.dumps({"commit": "a" * 40}))
+        self.assertEqual(view_runs.reused_scans(scans, folder, "a" * 40), scans.resolve())
+        with self.assertRaises(ValueError):
+            view_runs.reused_scans(scans, folder, "b" * 40)
+        other = self.reports / "other"
+        other.mkdir()
+        with self.assertRaises(ValueError):
+            view_runs.reused_scans(scans, other, "a" * 40)
+        (scans / "scan.json").unlink()
+        with self.assertRaises(ValueError):
+            view_runs.reused_scans(scans, folder, "a" * 40)
+
     def test_refresh_rescans_records_at_most_once_per_interval(self):
         view_runs.RESTORED_AT[0] = 0.0
         with mock.patch.object(view_runs, "restore") as restore:

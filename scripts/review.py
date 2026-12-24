@@ -82,6 +82,9 @@ def parse(argv):
                         help="Exclude prefixes from iterative source selection (repeatable). Other stages can still read and share these files.")
     parser.add_argument("--instructions-base64", help=argparse.SUPPRESS)
     parser.add_argument("--no-scan", action="store_true", help="Skip the dependency and code scanner step")
+    parser.add_argument("--reuse-scans", metavar="DIR",
+                        help="Reuse a finished reports/<project>/<name>.scans folder of the same commit; "
+                             "the review starts right after the scanner step")
     parser.add_argument("--no-codeql", action="store_true", help="Skip CodeQL while keeping other scanners enabled")
     parser.add_argument("--codeql-threads", default=None, metavar="N|auto",
                         help="CodeQL worker threads (default auto: logical cores minus current load)")
@@ -101,6 +104,11 @@ def parse(argv):
         if args.where == "cloud" or args.in_cloud:
             parser.error("--perplexity-env-file is local only. Cloud runs use the credential vault.")
         args.perplexity_env_file = args.perplexity_env_file.expanduser().absolute()
+    if args.reuse_scans:
+        if args.where == "cloud" or args.in_cloud:
+            parser.error("--reuse-scans is local only: the scanner folder lives on this computer.")
+        if args.no_scan:
+            parser.error("give --reuse-scans or --no-scan, not both")
     if os.environ.get("CYBERPLEXITY_CODEQL_DISABLED") == "1":
         args.no_codeql = True
     if args.no_codeql:
@@ -276,6 +284,7 @@ def run_here(args, extra):
     ensure_project(args.project, repository)
     data = {"project": args.project, "mode": args.mode, "name": args.name, "instructions": brief_text(args),
             "scan": not args.no_scan, "codeql_enabled": not args.no_codeql,
+            **({"reuse_scans": args.reuse_scans} if args.reuse_scans else {}),
             "codeql_eligible": args.codeql_eligible, "codeql_threads": args.codeql_threads,
             "clean_copy": args.clean_copy or bool(args.commit and is_folder(args.target))}
     if args.commit:
