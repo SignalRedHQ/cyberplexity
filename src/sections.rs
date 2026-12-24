@@ -569,6 +569,80 @@ mod tests {
         let carried = guidance(&web3.skill);
         assert!(carried.starts_with("# Web3"));
         assert!(!carried.contains("description:"));
+        let ai = definitions
+            .iter()
+            .find(|definition| definition.id == "ai-ml-security")
+            .unwrap();
+        assert!(ai
+            .research_sites
+            .iter()
+            .any(|site| site == "genai.owasp.org"));
+        assert!(ai
+            .signal_terms
+            .iter()
+            .any(|term| term == "trust_remote_code"));
+        assert!(guidance(&ai.skill).starts_with("# AI, LLM and agent security"));
+    }
+
+    #[test]
+    fn ai_ml_pack_activates_from_model_loading_signals_without_api() {
+        let temp = std::env::temp_dir().join(format!(
+            "cyberplexity-aiml-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let snippets = [
+            "trust_remote_code=True",
+            "model = AutoModel.from_pretrained(name)",
+            "weights = torch.load(path)",
+            "store = vectorstore.as_retriever()",
+        ];
+        let mut files = Vec::new();
+        for index in 0..FALLBACK_SIGNAL_FILES {
+            let path = temp.join(format!("svc/src/loader_{index}.py"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                format!(
+                    "def load_{index}():\n    {}\n",
+                    snippets[index % snippets.len()]
+                ),
+            )
+            .unwrap();
+            files.push(Source {
+                path,
+                language: "Python",
+            });
+        }
+        let definitions = load().unwrap();
+        // Zero budget means no decider call; forcing an unrelated pack triggers local signal collection,
+        // so ai-ml-security must still activate from its own source-signal footprint alone.
+        let mut api = Session::new("full", 1, 0.);
+        let forced = ["cryptography".to_string()];
+        let result = select(
+            &mut api,
+            &temp,
+            &files,
+            &json!({}),
+            None,
+            &forced,
+            &[],
+            &definitions,
+        )
+        .unwrap();
+        assert_eq!(api.calls, 0);
+        let selected = result["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "ai-ml-security")
+            .unwrap();
+        assert_eq!(selected["activation"], "signal_fallback");
+        assert_eq!(selected["active"], true);
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
