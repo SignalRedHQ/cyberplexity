@@ -54,6 +54,19 @@ Much of the ecosystem's real exposure is in libraries, not application code. A s
 - A dependency pinned behind a security release, or a range that still resolves to a vulnerable version, is worth reporting even when the project's own code is clean: the fix is a bump, and the same stale pin recurs across sibling projects.
 - When the same library appears in the reviewed project and in comparable AI projects, a vector disclosed against it elsewhere is a direct hypothesis to test here.
 
+## Transferring vectors from comparable projects
+
+Projects of the same kind repeat the same defects. Identify which category the target belongs to, then test the vectors that category is known for before assuming this code is different. Treat each as a hypothesis to confirm against this code's own guards, not a finding.
+
+- **MCP servers and clients** — tool-argument injection to a sink, trust inheritance across delegation, server/tool identity confusion, metadata-as-policy, auto-approved tool definitions.
+- **Inference and model servers** — open network binding and missing auth, model-management and file endpoints, unsafe artifact loading, template or path traversal in a serving route.
+- **LLM proxies, gateways and routers** — SSRF to attacker-chosen upstreams, key and tenant isolation across routed requests, header or body passthrough that leaks credentials, cache keys shared across tenants.
+- **Agent frameworks** — excessive agency and confused-deputy tool calls, generated-code execution without a sandbox, action-binding and approval bypass, workspace-supplied configuration trusted before the user's decision.
+- **RAG and vector services** — indirect injection through ingested content, cross-tenant retrieval and cache bleed, persistent memory poisoning.
+- **Guardrail, moderation and firewall layers** — filters that miss on streaming, retry, fallback-model or error paths, or that evaluate a form other than what the model consumes; caller parameters that disable the control.
+
+A disclosure against one project in a category is a lead to check in every other project of that category, including this one. Search the category and the mechanism (for example "MCP server tool argument injection", "LLM gateway SSRF upstream"), not the project name alone.
+
 ## Using public sources
 
 Research supplies ideas and confirms library behavior; it is never proof about this code. When the research tool is offered, search by mechanism, library and version — not by the reviewed project's name alone:
