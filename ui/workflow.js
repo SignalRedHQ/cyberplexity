@@ -3,23 +3,68 @@ function priorReportNote(impact){
  if(!Number.isInteger(total)||!Number.isInteger(unscored)||!total)return '';
  return `${fmt(total-unscored)}/${fmt(total)} leads with a prior-report estimate`;
 }
-function workflowFacts(){
- const trace=d.trace||[],review=d.security_review||{},source=latestSourceAudit(review);
- const auditEvents=[review.perplexity_audit,...(review.audit_addenda||[])].filter(Boolean).flatMap(run=>run.api_events||[]);
- // Source-audit waves call every Perplexity tool, not only the Agent: sort their events by endpoint.
- const auditTool=event=>{
-  const endpoint=String(event.endpoint||''),stage=String(event.stage||'');
-  if(endpoint==='search')return 'Search';
-  if(endpoint.endsWith('context'))return 'Context';
-  if(endpoint.endsWith('embeddings'))return 'Embeddings';
-  if(endpoint.endsWith('decisions'))return 'Decisions';
-  if(endpoint.startsWith('orchestrator'))return 'Orchestrator';
-  if(endpoint==='local'||endpoint==='forge'||/^(semgrep|tracker)/.test(stage))return 'Local';
-  return 'Agent';
+function savedCampaigns(review){
+ const seen=new Set();
+ return [review.perplexity_audit,...(review.audit_addenda||[])].filter(run=>{
+  if(!run)return false;
+  const marker=run.ledger_sha256||run.api_events?.find(event=>event.stage==='inventory')?.response_id;
+  if(!marker)return true;
+  if(seen.has(marker))return false;
+  seen.add(marker);
+  return true;
+ });
+}
+
+// Older receipts have an endpoint but no component. An unfamiliar event is
+// kept separate so it cannot inflate a known component's activity.
+const usageComponents=new Map([['agent','Agent'],['responses','Agent'],['search','Search'],['embeddings','Embeddings'],
+  ['context','Context'],['decisions','Decisions'],['orchestrator','Orchestrator']]);
+function recordedComponent(event){
+ const endpoint=String(event.endpoint||event.path||'').toLowerCase().split('?')[0].replace(/^\/+|\/+$/g,'');
+ const parts=endpoint.split('/'),name=parts.at(-1);
+ if(endpoint==='local'||endpoint==='forge')return 'Local';
+ if(parts.includes('orchestrator'))return 'Orchestrator';
+ const tool=usageComponents.get(String(event.component||'').toLowerCase())||usageComponents.get(name);
+ if(tool)return tool;
+ return /^(semgrep|tracker)(:|$)/.test(event.stage||'')?'Local':'Unknown';
+}
+
+function savedActivity(report){
+ const trace=report.trace||[];
+ const auditEvents=savedCampaigns(report.security_review||{}).flatMap(run=>run.api_events||[]);
+ let unpriced=false;
+ const group=events=>{
+  const result={};
+  for(const event of events){
+   const name=recordedComponent(event);
+   (result[name]||=[]).push(event);
+   if(name!=='Local'&&name!=='Unknown'&&eventPrice(event)===undefined)unpriced=true;
+  }
+  return result;
  };
- const auditBy={};
- for(const event of auditEvents)(auditBy[auditTool(event)]||=[]).push(event);
- const byComponent=name=>[...trace.filter(call=>call.component===name),...(name==='Agent'?[]:auditBy[name]||[])];
+ const auditBy=group(auditEvents),baseline=group(trace);
+ const all=name=>[...(baseline[name]||[]),...(auditBy[name]||[])];
+ const byComponent=name=>name==='Agent'?baseline.Agent||[]:all(name);
+ const other=all('Unknown').length,local=all('Local').length;
+ const count=trace.length+auditEvents.length-other-local;
+ const untraced=Math.max(0,(Number.isInteger(report.requests_attempted)?report.requests_attempted:0)-trace.length);
+ return {trace,auditEvents,auditBy,byComponent,count,untraced,unpriced,other,local};
+}
+
+function activityLabel(activity,billing){
+ const {count,untraced,other}=activity;
+ const parts=[];
+ if(count)parts.push(`${fmt(count)} API ${count===1?'call':'calls'} recorded`);
+ if(untraced)parts.push(`${fmt(untraced)} ${untraced===1?'attempt':'attempts'} without trace`);
+ if(other)parts.push(`${fmt(other)} unclassified ${other===1?'event':'events'}`);
+ if(!parts.length)parts.push('API calls not recorded');
+ if(billing?.unpriced_requests>0||activity.unpriced)parts.push('cost partly unreported');
+ return parts.join(' · ');
+}
+
+function workflowFacts(){
+ const review=d.security_review||{},source=latestSourceAudit(review);
+ const {trace,auditEvents,auditBy,byComponent}=activity;
  const impact=source?.tool_impact||null;
  const current=review.breachloom_validation?.findings||[],related=review.breachloom_validation?.related_project_findings||[];
  const candidates=auditRows(review,'source_supported_candidates');
@@ -81,10 +126,11 @@ function workflowUsage(f){
  const rows=[['Search',f.search,'Public source discovery'],['Context',f.context,'Page retrieval and relevance gate'],['Embeddings',f.embeddings,'Code-window indexing and retrieval'],['Decisions',f.decisions,'Check selection and routing'],['Agent',f.agent,'Planning, synthesis and repository investigation'],['Agent · source waves',f.auditBy.Agent||[],'Area discovery, challenge and final review'],['Orchestrator',f.orchestrator,'Security model, pattern plans and review guidance']];
  const max=Math.max(1,...rows.map(([,events])=>events.length));
  return `<div class="flow-usage">${rows.map(([name,events,purpose])=>{
-  const cost=events.reduce((sum,event)=>sum+Number(event.cost_usd??event.usage?.cost?.total_cost??0),0);
-  const price=cost>0&&cost<0.0001?'<$0.0001':cost?'$'+cost.toFixed(cost>=1?2:4):'—';
-  return `<div class="flow-usage-row"><div><b>${esc(name)}</b><small>${esc(purpose)}</small></div><div class="flow-usage-track"><i style="width:${100*events.length/max}%"></i></div><strong>${fmt(events.length)} ${events.length===1?'call':'calls'}</strong><span>${price}</span></div>`;
- }).join('')}</div><p class="sub">Call bars share a linear scale. Costs are recorded API charges, excluding local scanner execution and Breachloom. Each tool's row includes its calls from source-audit waves; only the Agent's are listed separately.</p>`;
+  const {known,estimated,missing}=eventTotals(events);
+  const price=!events.length?'—':missing===events.length?'Unpriced':known>0&&known<0.0001?'&lt;$0.0001':usd(known,known>=1||known===0?2:4);
+  const detail=[estimated?'includes estimates':'',missing&&missing<events.length?fmt(missing)+' unpriced':''].filter(Boolean).join(' · ');
+  return `<div class="flow-usage-row"><div><b>${esc(name)}</b><small>${esc(purpose)}</small></div><div class="flow-usage-track">${events.length?`<i style="width:${100*events.length/max}%"></i>`:''}</div><strong>${fmt(events.length)} ${events.length===1?'call':'calls'}</strong><span>${price}${detail?`<small>${detail}</small>`:''}</span></div>`;
+ }).join('')}</div><p class="sub">Bars compare recorded calls. Prices use the saved receipts. Agent calls from source waves have their own row.${activity.local?` Excluded ${fmt(activity.local)} local or tracker ${activity.local===1?'event':'events'}.`:''}${activity.other?` ${fmt(activity.other)} ${activity.other===1?'event has':'events have'} no recognized component.`:''}</p>`;
 }
 function workflowPreview(items,size,label,render,list=false){
  const group=rows=>list?`<ul>${rows}</ul>`:rows;

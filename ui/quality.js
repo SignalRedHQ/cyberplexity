@@ -26,7 +26,7 @@ function scoreDetails(item){
  if(facts.limit)details.push('Observed '+facts.observed+' · limit '+facts.limit);
  if(facts.manifests!=null)details.push(facts.manifests+' manifest(s) · '+(facts.version_known?'version recorded':'version unknown'));
  if(facts.comparison)details.push(facts.comparison);
- const step=d.trace.findIndex(t=>t.request.questions?.[item.question]);
+ const step=(d.trace||[]).findIndex(t=>t.request?.questions?.[item.question]);
  return `<details><summary>Score inputs</summary><small>${esc([facts.rule,...details].join(' · '))}</small>`+
    (step>=0?`<a href="#run/${step}">${esc(item.question)} ↗</a>`:'')+'</details>';
 }

@@ -174,6 +174,37 @@ class ViewerBrowserTest(unittest.TestCase):
         self.assertEqual(self.page.evaluate("document.activeElement.dataset.item"), "1")
         self.assertIn("125", self.page.locator("#counter").inner_text())
 
+    def test_cost_and_workflow_agree_on_mixed_receipts(self):
+        self.report.update(
+            trace=[{"component": "Search", "path": "search", "status": 503, "request": None, "response": None},
+                   {"component": "Decisions", "cost_usd": 0, "request": {}, "response": {}},
+                   {"component": "Embeddings", "usage": {"cost": .15}, "request": {}, "response": {}}],
+            requests_attempted=3,
+            billing={"reported_usd": .15, "estimated_usd": .25, "known_usd": .40, "unpriced_requests": 1},
+            security_review={"perplexity_audit": {"api_events": [
+                {"endpoint": "v1/agent", "usage": {"cost": {"total_cost": .25, "basis": "list_rate"}}},
+                {"endpoint": "local"}, {"endpoint": "forge"}]}})
+        page = self.page
+        page.set_viewport_size({"width": 360, "height": 820})
+        self.standalone("workflow")
+        self.assertIn("4 API calls recorded", page.locator(".hero").inner_text())
+        usage = page.locator(".flow-usage")
+        self.assertIn("Unpriced", usage.inner_text())
+        self.assertIn("$0.00", usage.inner_text())
+        self.assertIn("$0.1500", usage.inner_text())
+        self.assertIn("includes estimates", usage.inner_text())
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        page.locator('nav a[href="#cost"]').click()
+        self.assertIn("1 unpriced call", page.locator(".costMetrics").inner_text())
+        text = page.locator("#content").inner_text()
+        self.assertNotIn("undefined", text)
+        self.assertNotIn("Web search", text)
+        page.locator('a[href="#run/0"]').click()
+        self.assertIn("Request not recorded", page.locator("#exchange").inner_text())
+        self.assertIn("No response", page.locator("#exchange").inner_text())
+        page.locator("#next").click()
+        self.assertIn("Decisions", page.locator("#exchange").inner_text())
+
     def test_list_count_separates_rendered_matching_and_total(self):
         self.page.set_viewport_size({"width": 360, "height": 800})
         self.standalone("inventory")

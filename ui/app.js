@@ -68,21 +68,18 @@ for(const section of d.special_sections||[]){
   const key='section:'+section.id;nav[key]=section.title||section.id;symbols[key]=symbols.evidence;
  }
 }
-if(d.trace?.length){nav.run="Harness chat";nav.cost="Cost & impact"}
+if(d.trace?.length)nav.run="Harness chat";
 const s=d.summary,t=s.tests,r=d.research,refs=r.references||[],batches=r.batches||[],tests=d.imported_results;
 const components=d.inventory.manifests.flatMap(m=>m.components.map(c=>({...c,manifest:m.manifest})));
 const advice=reviewAdvice(r,components);
 const mode={offline:'Offline',decider:'Decisions',online:'Search',agent:'Agent',full:'Full'}[d.mode];
 const audit=d.security_review?.perplexity_audit;
 const auditRows=(review,key)=>{
- const runs=[review.perplexity_audit,...(review.audit_addenda||[])].filter(Boolean);
- const rows=[],seen=new Set();
+ const runs=savedCampaigns(review);
+ const rows=[];
  const outcome={source_supported_candidates:'Source supported',rejected_candidates:'Rejected',unresolved_hypotheses:'Unresolved'}[key];
  let number=0;
  for(const run of runs){
-  const marker=run.ledger_sha256||run.api_events?.find(event=>event.stage==='inventory')?.response_id;
-  if(marker&&seen.has(marker))continue;
-  if(marker)seen.add(marker);
   number++;
   const commit=run.source_commit||run.commit;
   const revision=commit||run.source_digest;
@@ -596,6 +593,8 @@ function plan(){
 /*CONTEXT*/
 /*ECONOMY*/
 /*WORKFLOW*/
+const activity=savedActivity(d);
+if(!isAws&&(d.trace?.length||activity.count||d.billing?.known_usd>0||d.billing?.unpriced_requests>0))nav.cost="Cost & impact";
 /*AWS*/
 function route(){
  tables.clear();
@@ -605,10 +604,7 @@ function route(){
  clearInterval(timer);timer=null;const [hash,step,kind,...findingParts]=location.hash.slice(1).split('/'); const key=Object.hasOwn(nav,hash)?hash:'overview';
  $('nav').innerHTML=Object.entries(nav).map(([k,v])=>`<a href="#${k}" ${k===key?'aria-current="page"':''}>${icon(k)}${v}</a>`).join('');
  $('#section').textContent=nav[key];document.title=nav[key]+' · '+d.project+' · Cyberplexity';
- const apiEvents=[...(d.security_review?.perplexity_audit?.api_events||[]),...(d.security_review?.audit_addenda||[]).flatMap(row=>row.api_events||[])];
- const recordedCalls=(d.requests_attempted||0)+apiEvents.length;
- const costsReported=apiEvents.filter(event=>Number.isFinite(event.usage?.cost?.total_cost)).length;
- const requestLabel=recordedCalls?`${fmt(recordedCalls)} API calls recorded${apiEvents.length&&costsReported<apiEvents.length?' · cost partly unreported':''}`:'API calls not recorded';
+ const requestLabel=activityLabel(activity,d.billing);
  const hero=`<div class="hero">${key==='overview'&&!isAws?wave():''}${badge(isAws?'Read-only configuration audit':displayVerdict,isAws||d.decision!=='no_flags_in_checked_evidence'||Boolean(audit))}<h1>${key==='overview'&&hasWorkflow?'Perplexity-Powered Security Workflow':key==='overview'?'Review overview':nav[key]}</h1><p>${esc(date)} &nbsp; · &nbsp; ${isAws?'AWS configuration review':mode+' review'} &nbsp; · &nbsp; ${isAws?esc(aws.findings.length)+' findings recorded':esc(requestLabel)}</p></div>`;
  $('#content').innerHTML=hero;
  if(isAws){$('#content').insertAdjacentHTML('beforeend',awsPage(key,step));formatReportText($('#content'));window.scrollTo(0,0);return;}
