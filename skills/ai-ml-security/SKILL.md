@@ -34,7 +34,16 @@ A guardrail written in a prompt is not a security boundary. Only deterministic c
 
 ## Framework defaults and versions
 
-Check the library and its version against behaviors that changed or that ship unsafe by default: pickle-backed deserialization and `allow_dangerous_*` flags; `trust_remote_code` and tokenizer/template auto-execution in `transformers`; server frameworks (vLLM, text-generation-inference, Ray Serve, Gradio, Streamlit) whose network binding, file endpoints, or template rendering default open; MCP clients that auto-approve tool definitions. A documented default is still a finding when the deployment reaches it with untrusted input.
+Judge the *effective* value a deployment resolves, not the library's documented default. A safe default is not a finding; a config that overrides it to an unsafe value, or a deployment that reaches an unsafe default with untrusted input, is. Check the library version too, for behaviours that changed between releases. Common unsafe defaults and misconfigurations across this stack — confirm each against how the project actually runs:
+
+- **Exposed control surface.** An inference or UI server (vLLM, text-generation-inference, Ollama, Gradio, Streamlit, FastAPI/uvicorn) bound to `0.0.0.0` with no authentication, exposing generation, model management, file or admin endpoints to the network.
+- **Gradio / notebook surface.** `share=True` or `auth=None`; file-serving and `/file=` path traversal; a Jupyter or Colab server with no token or password.
+- **Debug and reload.** Flask/FastAPI debug mode or the Werkzeug console reachable; verbose error pages that leak the prompt, keys or stack.
+- **Unsafe deserialization.** `pickle`, `torch.load`, `yaml.load` without a safe loader, or `allow_dangerous_*` enabled; `trust_remote_code=True` and tokenizer/chat-template auto-execution in `transformers`.
+- **Cross-origin and CSRF.** `allow_origins=["*"]` combined with credentials; CSRF disabled on state-changing or tool-invoking routes.
+- **Secrets and telemetry.** API keys shipped in a client bundle; prompt and completion tracing (LangSmith and similar) sending context off by default; model or dataset downloads over plain HTTP or without a pinned digest.
+- **Dashboards and stores left open.** Ray dashboard, MLflow, a metrics endpoint, or a Redis / vector database with no auth; LangServe `/playground` and arbitrary-chain invoke; an MCP client that auto-approves tool definitions.
+- **Runtime isolation.** The agent or a generated-code tool running as root, with host paths mounted or service credentials in the environment, instead of a sandbox.
 
 ## Shared dependencies and transitive risk
 
