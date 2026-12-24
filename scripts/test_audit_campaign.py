@@ -176,6 +176,29 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(out["coverage"]["dependency_review"]["advisory_leads_with_all_recorded_use_sites_read"], 0)
         self.assertEqual(out["coverage"]["historical_fix_review"]["state"], "partial")
 
+    def test_completeness_ledger_rolls_up_only_dimensions_that_ran(self):
+        done = {"coverage": {
+            "perplexity_source_audit": {"areas_discovered": 3, "untouched_areas": []},
+            "scanner_findings": {"complete": True},
+            "dependency_review": {"state": "complete", "unparsed_lockfiles": 0,
+                "advisory_details_omitted": 0, "advisory_details_failed": 0}}}
+        ledger = audit_campaign.completeness_ledger(done)
+        self.assertEqual(ledger["overall"], "complete")
+        self.assertEqual(ledger["dimensions"],
+            {"source_audit": "complete", "scanner_findings": "complete", "dependency_review": "complete"})
+        # A left-behind area, an unparsed lockfile, or any open next action marks the review incomplete.
+        partial = {"next_actions": ["do a thing"], "coverage": {
+            "perplexity_source_audit": {"areas_discovered": 3, "untouched_areas": ["app/x"]},
+            "dependency_review": {"state": "complete", "unparsed_lockfiles": 1,
+                "advisory_details_omitted": 0, "advisory_details_failed": 0}}}
+        ledger = audit_campaign.completeness_ledger(partial)
+        self.assertEqual(ledger["overall"], "incomplete")
+        self.assertEqual(ledger["dimensions"]["source_audit"], "partial")
+        self.assertEqual(ledger["dimensions"]["dependency_review"], "partial")
+        self.assertEqual(ledger["open_actions"], 1)
+        # No scanner/historical/equivalence dimension appears when those reviews did not run.
+        self.assertNotIn("scanner_findings", ledger["dimensions"])
+
     def test_scanner_equivalence_and_historical_check_coverage(self):
         state = {
             "scanner_triage": {"total": 5, "triaged": 4, "complete": False,

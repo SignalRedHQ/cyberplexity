@@ -343,6 +343,38 @@ def impact_sentence(impact):
     return cost + ("; " + "; ".join(parts) if parts else "") + ". "
 
 
+def completeness_ledger(review):
+    """One at-a-glance verdict over every coverage dimension that ran, so a reader sees what remains
+    without reconstructing it from scattered blocks. A dimension appears only when its review ran."""
+    coverage = review.get("coverage", {})
+    dims = {}
+    src = coverage.get("perplexity_source_audit") or {}
+    if src:
+        dims["source_audit"] = ("complete" if src.get("areas_discovered")
+            and not src.get("untouched_areas") else "partial")
+    scan = coverage.get("scanner_findings")
+    if scan is not None:
+        dims["scanner_findings"] = "complete" if scan.get("complete") else "partial"
+    equiv = coverage.get("cross_project_equivalence")
+    if equiv is not None:
+        dims["cross_project_equivalence"] = "complete" if equiv.get("assessments") else "partial"
+    hist = coverage.get("historical_fix_review")
+    if hist is not None:
+        total = hist.get("fixes_in_current_source") or 0
+        dims["historical_fix_review"] = ("complete" if hist.get("state") == "complete"
+            and hist.get("fixes_source_reviewed", 0) >= total
+            and hist.get("fixes_both_checks_complete", 0) >= total else "partial")
+    dep = coverage.get("dependency_review")
+    if dep is not None:
+        dims["dependency_review"] = ("complete" if dep.get("state") in ("complete", "no_supported_manifests")
+            and not dep.get("unparsed_lockfiles") and not dep.get("unparsed_lockfiles_truncated")
+            and not dep.get("advisory_details_omitted") and not dep.get("advisory_details_failed") else "partial")
+    open_actions = len(review.get("next_actions") or [])
+    overall = ("complete" if dims and open_actions == 0
+        and all(status == "complete" for status in dims.values()) else "incomplete")
+    return {"dimensions": dims, "open_actions": open_actions, "overall": overall}
+
+
 def add_supply_coverage(review, state):
     """Project recorded evidence without inferring line reads from file names."""
     # Every imported scanner finding is classified by the decider; record that each was processed.
@@ -503,6 +535,8 @@ def render_report(base, state):
         "semgrep_pattern_plans": state.get("semgrep_pattern_plans", {})}
     review.setdefault("coverage", {})["perplexity_source_audit"] = coverage
     add_supply_coverage(review, state)
+    # Roll every dimension that ran into a single completeness verdict for the reader.
+    review["coverage"]["completeness"] = completeness_ledger(review)
     review.setdefault("risk_summary", {})["source_supported_candidates"] = len(state["source_supported_candidates"])
     existing = {finding.get("id") for finding in review.get("findings", [])}
     for case in state["source_supported_candidates"]:
