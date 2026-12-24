@@ -83,14 +83,35 @@ class Watch:
         days, _, duration = duration.rpartition("-")
         return int(days or 0)*86400 + sum(int(v)*60**i for i,v in enumerate(reversed(duration.split(":"))))
 
+    def resumed_state(self):
+        """The --audit-resume ledger of this process, when it continues an earlier campaign."""
+        try:
+            line = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(self.pid)],
+                                  capture_output=True, text=True, timeout=2).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for index, word in enumerate(line):
+            value = (word.partition("=")[2] if word.startswith("--audit-resume=")
+                     else line[index + 1] if word == "--audit-resume" and index + 1 < len(line) else None)
+            if value:
+                state = Path(value)
+                if state.name.endswith("-state.json") and state.parent.name.startswith("cyberplexity-"):
+                    return state
+        return None
+
     def discover(self):
         if self.report:
             return
-        for folder in Path(tempfile.gettempdir()).glob(f"cyberplexity-{self.pid}-*-source-audit-*"):
+        found = [(folder, folder.name.removeprefix(f"cyberplexity-{self.pid}-"), False)
+                 for folder in Path(tempfile.gettempdir()).glob(f"cyberplexity-{self.pid}-*-source-audit-*")]
+        resumed = self.resumed_state()
+        if resumed:
+            # A resumed campaign keeps writing into the folder of the run it continues.
+            found.insert(0, (resumed.parent, resumed.name.removesuffix("-state.json"), True))
+        for folder, prefix, is_resume in found:
             if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.getuid():
                 continue
-            prefix = folder.name.removeprefix(f"cyberplexity-{self.pid}-")
-            if folder.stat().st_ctime < self.start - 3:
+            if not is_resume and folder.stat().st_ctime < self.start - 3:
                 continue
             self.baseline, self.report, self.state = [
                 folder / f"{prefix}-{suffix}.json" for suffix in ("baseline", "report", "state")]

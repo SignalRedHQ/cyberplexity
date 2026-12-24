@@ -86,6 +86,27 @@ AREA_SCHEMA = {"type": "object", "properties": {
     "lead_reviews": {"type": "array", "items": LEAD_REVIEW},
     "equivalence_reviews": {"type": "array", "items": EQUIVALENCE_REVIEW}},
     "required": ["purpose", "actors", "assets", "invariants", "entry_points", "inputs", "state_changes", "guards", "candidates", "gaps", "lead_reviews", "equivalence_reviews"], "additionalProperties": False}
+
+def shared_references(schema):
+    """Define the quoted-reference object once and point each use at it.
+
+    The Agent API rejects the area schema with its three tools once the reference object is
+    repeated inline in candidates, lead_reviews and equivalence_reviews (HTTP 400 "invalid
+    request"). A single $defs entry describes the same answer and stays within its limit.
+    """
+    def swap(node):
+        if node == REF:
+            return {"$ref": "#/$defs/reference"}
+        if isinstance(node, dict):
+            return {key: swap(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [swap(value) for value in node]
+        return node
+    return {**swap(schema), "$defs": {"reference": REF}}
+
+
+AREA_SCHEMA = shared_references(AREA_SCHEMA)
+
 # The last value is the opposite of the middle two: the code breaks something the documentation promises.
 DESIGN_INTENT = ("not_documented", "documented_as_intended", "outside_documented_security_model",
     "violates_documented_guarantee")
@@ -196,10 +217,17 @@ class Agent:
                     self.events.append(event)
                     return result
             except error.HTTPError as exc:
-                self.events.append({"stage": stage, "status": exc.code,
-                    "elapsed_ms": int((time.monotonic()-started)*1000)})
+                try:
+                    detail = exc.read(4096).decode(errors="replace").strip()[:500]
+                except (OSError, ValueError):
+                    detail = ""
+                event = {"stage": stage, "status": exc.code, "elapsed_ms": int((time.monotonic()-started)*1000)}
+                if detail:
+                    event["error_detail"] = detail
+                self.events.append(event)
                 if exc.code not in (429, 500, 502, 503, 504) or attempt == 2:
-                    raise RuntimeError(f"Perplexity Agent HTTP {exc.code} during {stage}") from None
+                    raise RuntimeError(f"Perplexity Agent HTTP {exc.code} during {stage}"
+                                       + (f": {detail[:300]}" if detail else "")) from None
             except (error.URLError, TimeoutError) as exc:
                 if attempt == 2:
                     raise RuntimeError(f"Perplexity Agent transport error during {stage}: {type(exc).__name__}") from None
