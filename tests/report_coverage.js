@@ -39,3 +39,18 @@ test('legacy reports retain saved amounts and an empty section remains readable'
  game_economy.coverage.calculated=1;
  assert.match(ui.economyPanel(true),/1.25 points/);
 });
+
+test('coverage panels distinguish recorded zeros and missing receipts',()=>{
+ const app=readFileSync(__dirname+'/../ui/app.js','utf8');
+ const ui={fmt:String,esc:String,readableState:String,panel:(title,body)=>title+body};
+ runInNewContext(app.slice(app.indexOf('function scannerCoverageText('),app.indexOf('function diagnosticsPanel(')),ui);
+ const coverage={historical_fix_review:{fixes_in_current_source:2,fixes_source_reviewed:1}};
+ assert.match(ui.supplyChainOverview({coverage}),/Separate check counts were not recorded/);
+ Object.assign(coverage.historical_fix_review,{fixes_bypass_checked:1,fixes_similar_paths_checked:0,fixes_both_checks_complete:0});
+ assert.match(ui.supplyChainOverview({coverage}),/Patched path 1 · Similar paths 0 · Both 0/);
+ delete coverage.historical_fix_review;
+ coverage.cross_project_equivalence={assessments:2,areas_with_assessment:1,unknown:2};
+ assert.match(ui.supplyChainOverview({coverage}),/2 unknown/);
+ coverage.scanner_findings={triaged:3,total:3};
+ assert.equal(ui.scannerCoverageText({coverage},3,0),'3/3 scored by Decider · 0 source-dismissed');
+});

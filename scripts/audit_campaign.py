@@ -366,46 +366,60 @@ def add_supply_coverage(review, state):
         if not triage.get("complete") and triage.get("total"):
             review.setdefault("next_actions", []).append(
                 f"{triage.get('total', 0) - triage.get('triaged', 0)} imported scanner finding(s) were not triaged by the decider; complete the scanner triage.")
+    # Comparison records belong to source areas even when there is no dependency inventory.
+    areas = state.get("areas") or []
+    if any("equivalence_reviews" in area for area in areas):
+        assessments = Counter()
+        prefixes = set()
+        for area in areas:
+            for item in area.get("equivalence_reviews") or []:
+                result = item.get("applies")
+                assessments[result if result in ("equivalent_found", "not_applicable") else "unknown"] += 1
+                if area.get("prefix"):
+                    prefixes.add(area["prefix"])
+        review["coverage"]["cross_project_equivalence"] = {
+            "assessments": sum(assessments.values()),
+            "equivalent_found": assessments["equivalent_found"],
+            "not_applicable": assessments["not_applicable"],
+            "unknown": assessments["unknown"],
+            "areas_with_assessment": len(prefixes)}
+        if not assessments:
+            review.setdefault("next_actions", []).append(
+                "No cross-project assessments were recorded. Comparison coverage is unknown.")
+
     supply = state.get("supply_chain_review") or {}
     if not supply:
         return
     dependency = supply.get("dependency_review") or {}
     history = supply.get("historical_fix_review") or {}
-    lead_reviews = [lead for area in state["areas"] for lead in area.get("lead_reviews") or []]
-    reviewed_lead_ids = {lead["lead_id"] for lead in lead_reviews
-        if lead.get("lead_id") and lead.get("state") == "source_reviewed"}
-    if any("equivalence_reviews" in area for area in state.get("areas") or []):
-        equivalence = [item for area in state["areas"] for item in area.get("equivalence_reviews") or []]
-        review["coverage"]["cross_project_equivalence"] = {
-            "assessments": len(equivalence),
-            "equivalent_found": sum(item.get("applies") == "equivalent_found" for item in equivalence),
-            "not_applicable": sum(item.get("applies") == "not_applicable" for item in equivalence),
-            "unknown": sum(item.get("applies") == "unknown" for item in equivalence),
-            "areas_with_assessment": sum(1 for area in state["areas"] if area.get("equivalence_reviews"))}
-        if not equivalence:
-            review.setdefault("next_actions", []).append(
-                "No comparable-project vulnerability classes were transferred to this project; run the equivalence step with public research enabled.")
+    # A commit can recur across areas and waves. Count each check once per commit,
+    # including when the two checks were recorded in different passes.
+    checks_by_id = {}
+    for area in areas:
+        for lead in area.get("lead_reviews") or []:
+            if lead.get("lead_id") and lead.get("state") == "source_reviewed":
+                checks = checks_by_id.setdefault(lead["lead_id"], set())
+                if isinstance(lead.get("checks_completed"), list):
+                    checks.update(item for item in lead["checks_completed"] if isinstance(item, str))
+    reviewed_lead_ids = checks_by_id.keys()
     if history:
         historical_ids = {fix["commit"] for fix in history.get("fixes") or [] if fix.get("commit")}
-        # Track the two historical-fix checks independently, not just that a fix was reviewed.
-        reviewed_history = [lead for lead in lead_reviews
-            if lead.get("lead_id") in historical_ids and lead.get("state") == "source_reviewed"]
-        both_checks = sum({"patched_path_bypass", "similar_paths"} <= set(lead.get("checks_completed") or [])
-            for lead in reviewed_history)
+        reviewed = historical_ids & reviewed_lead_ids
+        patched = {key for key in reviewed if "patched_path_bypass" in checks_by_id[key]}
+        similar = {key for key in reviewed if "similar_paths" in checks_by_id[key]}
+        both = patched & similar
         review["coverage"]["historical_fix_review"] = {"state": history.get("state"),
             "matching_commits": history.get("matching_commits"), "truncated": history.get("truncated"),
-            "fixes_in_current_source": len(history.get("fixes") or []),
-            "fixes_source_reviewed": len(historical_ids & reviewed_lead_ids),
-            "fixes_bypass_checked": sum("patched_path_bypass" in (lead.get("checks_completed") or [])
-                for lead in reviewed_history),
-            "fixes_similar_paths_checked": sum("similar_paths" in (lead.get("checks_completed") or [])
-                for lead in reviewed_history),
-            "fixes_both_checks_complete": both_checks}
-        unreviewed = len(history.get("fixes") or []) - len(historical_ids & reviewed_lead_ids)
+            "fixes_in_current_source": len(historical_ids),
+            "fixes_source_reviewed": len(reviewed),
+            "fixes_bypass_checked": len(patched),
+            "fixes_similar_paths_checked": len(similar),
+            "fixes_both_checks_complete": len(both)}
+        unreviewed = len(historical_ids - reviewed)
         if unreviewed > 0:
             review.setdefault("next_actions", []).append(
                 f"{unreviewed} prior security fix(es) in current source were not reviewed against the current code.")
-        incomplete = len(reviewed_history) - both_checks
+        incomplete = len(reviewed - both)
         if incomplete > 0:
             review.setdefault("next_actions", []).append(
                 f"{incomplete} prior security fix(es) were reviewed without completing both the patched-path bypass check and the similar-path sweep.")

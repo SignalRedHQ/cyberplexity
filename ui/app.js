@@ -224,7 +224,7 @@ function securitySummaryText(review){
  const signals=(review.findings||[]).filter(f=>f.category!=='perplexity_source_audit').length;
  const dismissed=(review.findings||[]).filter(f=>f.category!=='perplexity_source_audit'&&f.triage?.disposition==='dismissed_after_source_review').length;
  if(review.breachloom_validation?.findings?.length)
-  return `${confirmed} confirmed in this triage, ${related} confirmed in other same-host assessments, ${rejected} rejected on the tested deployment, and ${proposed} awaiting validation. ${candidates} source candidates; ${signals} raw scanner signals (${dismissed} source-dismissed, ${signals-dismissed} pending triage).`;
+  return `${confirmed} confirmed in this triage, ${related} confirmed in other same-host assessments, ${rejected} rejected on the tested deployment, and ${proposed} awaiting validation. ${candidates} source candidates; ${signals} raw scanner signals (${dismissed} source-dismissed, ${signals-dismissed} not dismissed).`;
  if(!review.perplexity_audit&&tm.state)
   return `Static baseline mapped ${fmt(tm.entry_points?.length||0)} entry indicators and ${fmt(tm.sinks?.length||0)} sink indicators. Iterative source paths and runtime behavior have not been audited.`;
  return review.executive_summary||tm.agent_analysis?.summary||'The review has no summary yet.';
@@ -244,9 +244,16 @@ function securityGraphs(review,selectedAudit){
   blank('No runtime verdicts are attached to this review. Source candidates remain unverified.');
  return `<div class="grid security-charts">${panel('Source area sampling',areaChart,'security')}${panel('Runtime verdicts',verdictChart,'bugs')}</div>`;
 }
+function scannerCoverageText(review,raw,dismissed){
+ const scoring=review.coverage?.scanner_findings;
+ const label=Number.isInteger(scoring?.triaged)&&Number.isInteger(scoring?.total)
+  ?`${fmt(scoring.triaged)}/${fmt(scoring.total)} scored by Decider`:`${fmt(raw-dismissed)} pending triage`;
+ return `${label} · ${fmt(dismissed)} source-dismissed`;
+}
 function supplyChainOverview(review){
  const dep=review.coverage?.dependency_review,history=review.coverage?.historical_fix_review;
- if(!dep&&!history)return '';
+ const comparisons=review.coverage?.cross_project_equivalence;
+ if(!dep&&!history&&!comparisons)return '';
  let dependency='';
  if(dep){
   const versions=dep.exact_versions>0&&dep.checked_versions!=null
@@ -261,10 +268,16 @@ function supplyChainOverview(review){
    <p>${fmt(dep.advisory_matched_versions||0)} versions matched advisories · ${fmt(dep.advisory_leads_with_source_check||0)} with a source check · ${fmt(dep.advisory_leads_without_source_check||0)} unchecked${lines}</p>
    ${gaps.length?'<p class="sub">'+gaps.join(' · ')+'</p>':''}<p class="sub">Source checks alone cannot establish reachability.</p>`,'security');
  }
+ const recorded=n=>Number.isInteger(n)?fmt(n):'—';
+ const checks=Number.isInteger(history?.fixes_both_checks_complete)
+  ?`Patched path ${recorded(history.fixes_bypass_checked)} · Similar paths ${recorded(history.fixes_similar_paths_checked)} · Both ${recorded(history.fixes_both_checks_complete)}`
+  :'Separate check counts were not recorded.';
  const fixes=history?panel('Earlier security fixes',`<p><strong>${fmt(history.fixes_in_current_source||0)}</strong> relevant diffs · ${fmt(history.fixes_source_reviewed||0)} with a source check</p>
   <p>History collection · ${esc(readableState(history.state||'unknown'))}${history.truncated?' · commit list truncated':''}</p>
-  <p class="sub">A source check does not show whether both the patched path and similar paths were reviewed.</p>`,'security'):'';
- return `<div class="grid security-charts">${dependency}${fixes}</div>`;
+  <p class="sub">${checks}</p>`,'security'):'';
+ const cross=comparisons?panel('Cross-project comparisons',`<p><strong>${recorded(comparisons.assessments)}</strong> assessments · ${recorded(comparisons.areas_with_assessment)} distinct areas</p>
+  <p class="sub">${recorded(comparisons.equivalent_found)} reported matches · ${recorded(comparisons.not_applicable)} not applicable · ${recorded(comparisons.unknown)} unknown</p>`,'security'):'';
+ return `<div class="grid security-charts">${dependency}${fixes}${cross}</div>`;
 }
 function diagnosticsPanel(){
  const errors=d.api_errors||[];
@@ -381,7 +394,7 @@ function securityOverview(){
  const metrics=[
   ['evidence','Confirmed vulnerabilities',confirmed,review.breachloom_validation?'Reported by Breachloom across same-host assessments':'No runtime validation recorded','bugs'],
   ['flag','Source candidates',sourceCandidates,'Independently challenged source paths; runtime pending','bugs'],
-  ['flag','Scanner signals',scannerSignals,`${scannerSignals} raw · ${dismissedSignals} source-dismissed · ${scannerSignals-dismissedSignals} pending triage`,'bugs'],
+  ['flag','Scanner signals',scannerSignals,scannerCoverageText(review,scannerSignals,dismissedSignals),'bugs'],
   unresolved.length?['evidence','Unresolved source hypotheses',unresolved.length,'Recorded during the source campaign; validation pending','bugs']:['evidence','Global hypothesis shortlist',ideas.length,'One bounded synthesis; see area checks below','bugs'],
   ['evidence','Area invariants',areaInvariants,'Source area checks, not vulnerability findings','security'],
   ['inventory','Observed routes',tm.entry_points?.length||0,'Static route indicators; deployed routing unverified','security']

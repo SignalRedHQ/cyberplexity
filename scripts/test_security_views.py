@@ -163,6 +163,17 @@ class SecurityViewsTest(unittest.TestCase):
         self.assertIn("Dependency versions checked: 91/96", technical)
         self.assertIn("Earlier security-fix diffs in current source: 2", technical)
         self.assertIn("History collection was partial", technical)
+        self.assertIn("Separate check counts were not recorded", technical)
+        newer = dict(review, coverage={**review["coverage"],
+            "historical_fix_review": dict(review["coverage"]["historical_fix_review"],
+                fixes_bypass_checked=1, fixes_similar_paths_checked=0, fixes_both_checks_complete=0),
+            "scanner_findings": {"triaged": 2, "total": 3},
+            "cross_project_equivalence": {"assessments": 1, "unknown": 1}})
+        refreshed = render(newer, "technical")
+        self.assertIn("Both checks recorded: 0", refreshed)
+        self.assertIn("Cross-project assessments recorded: 1", refreshed)
+        self.assertIn("Decider scored 2/3", refreshed)
+        self.assertIn("Decider scored 2/3", render(newer, "chat"))
         history_only = dict(review, coverage={k: v for k, v in review["coverage"].items() if k != "dependency_review"})
         self.assertNotIn("Dependency versions checked", render(history_only, "technical"))
         self.assertIn("**Holds if** Shared workspace enabled", technical)

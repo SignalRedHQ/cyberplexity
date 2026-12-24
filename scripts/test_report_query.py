@@ -90,6 +90,25 @@ class ReportQueryTests(unittest.TestCase):
         self.assertEqual(extra["comparable_projects"]["recorded_references"], 1)
         self.assertIsNone(extra["patches"]["diffs"])
 
+    def test_coverage_reports_saved_counts_without_upgrading_verdicts(self):
+        data = self.sample()
+        data["security_review"]["coverage"] = {
+            "historical_fix_review": {"state": "complete", "fixes_in_current_source": 3,
+                "fixes_bypass_checked": 2, "fixes_similar_paths_checked": 1, "fixes_both_checks_complete": 1},
+            "cross_project_equivalence": {"assessments": 2, "unknown": 1, "equivalent_found": 1},
+            "scanner_findings": {"triaged": 1, "total": 1, "complete": True}}
+        result = report_query.summary(data, "cyberplexity-report", "hash", 5)
+        evidence = result["coverage"]["comparison_evidence"]
+        self.assertEqual(evidence["patches"]["both_checks"], 1)
+        self.assertEqual(evidence["patches"]["patch_completeness"], "not_established")
+        self.assertEqual(evidence["comparable_projects"]["equivalent_found"], 1)
+        self.assertEqual(evidence["scanner_triage"]["triaged"], 1)
+        chat = report_query.markdown(result)
+        self.assertIn("Decider scored 1/1", chat)
+        self.assertNotIn("pending triage", chat)
+        self.assertIn("1/3 earlier fixes", chat)
+        self.assertIn("Cross-project assessments recorded: 2", chat)
+
     def sample(self):
         return {"schema_version": 8, "security_review": {
             "snapshot": {"project": "demo"}, "findings": [

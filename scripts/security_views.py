@@ -215,6 +215,9 @@ def render(review, audience):
     pending_scanner = [finding for finding in scanner_findings if
                        (finding.get("triage") or {}).get("disposition") != "dismissed_after_source_review"]
     dismissed_scanner = len(scanner_findings) - len(pending_scanner)
+    scoring = (review.get("coverage") or {}).get("scanner_findings") or {}
+    scored = type(scoring.get("triaged")) is int and type(scoring.get("total")) is int
+    score_note = f"Decider scored {scoring['triaged']}/{scoring['total']} imports." if scored else ""
     hypothesis_triage = {row["idea_index"]: row for row in review.get("hypothesis_triage", [])
                          if isinstance(row.get("idea_index"), int)}
     counts = review["risk_summary"]["unverified_by_reported_severity"]
@@ -304,7 +307,10 @@ def render(review, audience):
         lines.extend(["", "## Coverage and limits", ""])
         scope = review.get("scope") or {}
         specs = review.get("api_specs") or {}
-        parts = [f"{len(scanner_findings)} raw scanner signals ({dismissed_scanner} source-dismissed; {len(pending_scanner)} pending triage)"]
+        status = "not dismissed" if scored else "pending triage"
+        parts = [f"{len(scanner_findings)} raw scanner signals ({dismissed_scanner} source-dismissed; {len(pending_scanner)} {status})"]
+        if score_note:
+            parts.append(score_note.rstrip("."))
         hypothesis_count = len((threat.get('agent_analysis') or {}).get('attack_ideas', []))
         if hypothesis_count:
             parts.append(f"{hypothesis_count} source hypotheses")
@@ -393,8 +399,15 @@ def render(review, audience):
                 "Its coverage is tracked separately.", ""])
         dep = (review.get("coverage") or {}).get("dependency_review") or {}
         old = (review.get("coverage") or {}).get("historical_fix_review") or {}
-        if dep or old:
-            lines.extend(["### Dependencies and earlier fixes", ""])
+        comparison = (review.get("coverage") or {}).get("cross_project_equivalence") or {}
+        if dep or old or comparison or score_note:
+            lines.extend(["### Review coverage" if comparison or score_note else "### Dependencies and earlier fixes", ""])
+            if score_note:
+                lines.extend([score_note + " Scoring is separate from source review.", ""])
+            if comparison:
+                lines.extend([f"Cross-project assessments recorded: {comparison.get('assessments', 0)}. "
+                    f"Reported matches: {comparison.get('equivalent_found', 0)}. "
+                    f"Not applicable: {comparison.get('not_applicable', 0)}. Unknown: {comparison.get('unknown', 0)}.", ""])
             if dep:
                 versions = (f"{dep['checked_versions']}/{dep['exact_versions']}"
                     if dep.get("checked_versions") is not None and dep.get("exact_versions") else "no recorded total")
@@ -408,10 +421,14 @@ def render(review, audience):
                     f"Failed detail requests: {dep.get('advisory_details_failed', 0)}. "
                     "A source check alone cannot establish reachability.", ""])
             if old:
+                checks = "Separate check counts were not recorded."
+                if old.get("fixes_both_checks_complete") is not None:
+                    checks = (f"Patched path: {old.get('fixes_bypass_checked', 'unknown')}. "
+                        f"Similar paths: {old.get('fixes_similar_paths_checked', 'unknown')}. "
+                        f"Both checks recorded: {old['fixes_both_checks_complete']}.")
                 lines.extend([f"Earlier security-fix diffs in current source: {old.get('fixes_in_current_source', 0)}. "
                     f"{old.get('fixes_source_reviewed', 0)} received a source check. "
-                    f"History collection was {clean(old.get('state') or 'unknown')}. "
-                    "The report does not track the patched path and similar paths separately.", ""])
+                    f"History collection was {clean(old.get('state') or 'unknown')}. {checks}", ""])
             if audience == "technical":
                 supply = audit.get("supply_chain_review") or {}
                 leads = (supply.get("dependency_review") or {}).get("advisory_matches") or []

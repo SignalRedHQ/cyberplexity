@@ -210,6 +210,38 @@ class CampaignTests(unittest.TestCase):
         self.assertTrue(any("scanner finding" in a for a in acts))
         self.assertTrue(any("patched-path bypass" in a for a in acts))
 
+    def test_patch_counts_accumulate_once_per_commit_across_passes(self):
+        def area(key, check, state="source_reviewed"):
+            return {"prefix": "sample", "lead_reviews": [{"lead_id": key,
+                "state": state, "checks_completed": [check]}]}
+        passes = [area("a", "similar_paths"), area("a", "similar_paths"),
+                  area("a", "patched_path_bypass"), area("b", "similar_paths", "unknown"),
+                  area("other", "similar_paths")]
+        report = {"coverage": {}}
+        audit_campaign.add_supply_coverage(report, {"areas": passes,
+            "supply_chain_review": {"historical_fix_review": {"state": "complete",
+                "fixes": [{"commit": "a"}, {"commit": "b"}, {"commit": "a"}]}}})
+        history = report["coverage"]["historical_fix_review"]
+        self.assertEqual(history["fixes_in_current_source"], 2)
+        for key in ("fixes_source_reviewed", "fixes_bypass_checked",
+                    "fixes_similar_paths_checked", "fixes_both_checks_complete"):
+            self.assertEqual(history[key], 1, key)
+        self.assertEqual(len(report["next_actions"]), 1)
+        self.assertIn("1 prior security fix", report["next_actions"][0])
+
+    def test_cross_project_counts_are_independent_of_dependency_data(self):
+        report = {"coverage": {}}
+        areas = [{"prefix": "sample", "equivalence_reviews": [{"applies": result}]}
+                 for result in ("not_applicable", "unknown")]
+        audit_campaign.add_supply_coverage(report, {"areas": areas})
+        self.assertEqual(report["coverage"]["cross_project_equivalence"], {
+            "assessments": 2, "equivalent_found": 0, "not_applicable": 1,
+            "unknown": 1, "areas_with_assessment": 1})
+        empty = {"coverage": {}}
+        audit_campaign.add_supply_coverage(empty, {"areas": [{"equivalence_reviews": []}]})
+        self.assertEqual(empty["coverage"]["cross_project_equivalence"]["assessments"], 0)
+        self.assertIn("unknown", empty["next_actions"][0])
+
     def test_import_coverage_requires_every_recorded_line_across_passes(self):
 
         sites = [{"path": "a.py", "first_line": 5}, {"path": "b.py", "first_line": 40}]

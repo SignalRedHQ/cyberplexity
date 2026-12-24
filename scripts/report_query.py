@@ -226,7 +226,10 @@ def comparison_evidence(run, review=None):
     def rows(items):
         return [row for row in items if isinstance(row, dict)] if isinstance(items, list) else []
 
-    history = (review.get("coverage") or {}).get("historical_fix_review") or {}
+    saved = review.get("coverage") or run.get("coverage") or {}
+    history = saved.get("historical_fix_review") or {}
+    comparisons = saved.get("cross_project_equivalence") or {}
+    scanner = saved.get("scanner_findings") or {}
     log = (run.get("supply_chain_review") or {}).get("historical_fix_review") or {}
     cases = run.get("source_supported_candidates")
     if cases is None and isinstance(run.get("findings"), dict):
@@ -237,12 +240,21 @@ def comparison_evidence(run, review=None):
         "patches": {"collection": history.get("state") or log.get("state") or "unrecorded",
             "diffs": history.get("fixes_in_current_source", len(rows(log["fixes"])) if isinstance(log.get("fixes"), list) else None),
             "with_source_check": history.get("fixes_source_reviewed"),
+            "patched_path_checks": history.get("fixes_bypass_checked"),
+            "similar_path_checks": history.get("fixes_similar_paths_checked"),
+            "both_checks": history.get("fixes_both_checks_complete"),
             "patch_completeness": "not_established"},
+        "scanner_triage": {key: scanner.get(key) for key in ("total", "triaged", "complete")},
         "tracker": {"recorded_requests": len(events), "successful_requests": tracker_ok,
             "candidates_with_tracker_references": sum(bool(rows((case.get("triage") or {}).get("tracker_items")))
                 for case in rows(cases))},
         "comparable_projects": {"recorded_hypotheses": len(rows(review.get("analog_hypotheses"))),
             "recorded_references": len(rows(run.get("analogy_leads"))),
+            "assessments": comparisons.get("assessments"),
+            "areas_with_assessment": comparisons.get("areas_with_assessment"),
+            "equivalent_found": comparisons.get("equivalent_found"),
+            "not_applicable": comparisons.get("not_applicable"),
+            "unknown": comparisons.get("unknown"),
             "equivalence": "not_established"}}
 
 
@@ -623,12 +635,18 @@ def markdown(view):
         return text
     cov = view["coverage"]
     counts = view["counts"]
+    evidence = cov.get("comparison_evidence") or {}
+    triage = evidence.get("scanner_triage") or {}
+    scored = type(triage.get("triaged")) is int and type(triage.get("total")) is int
+    pending = "not dismissed" if scored else "pending triage"
     lines = [f"# Security review: {md(view['project'])}", "",
         f"{counts['runtime_confirmed']} runtime confirmed · {counts['runtime_proposed']} runtime proposed · "
         f"{counts['runtime_other']} other runtime states · {counts['source_candidates']} source candidates · "
         f"{counts['scanner_signals']} raw scanner signals ({counts['scanner_dismissed']} source-dismissed, "
-        f"{counts['scanner_pending']} pending triage) · {counts['unresolved_hypotheses']} unresolved ideas.", "",
+        f"{counts['scanner_pending']} {pending}) · {counts['unresolved_hypotheses']} unresolved ideas.", "",
         "## Priorities", ""]
+    if scored:
+        lines[2] += f" Decider scored {triage['triaged']}/{triage['total']} imports."
     if counts.get("external_scanner_runs"):
         lines[2] += (f" Separate scanner triage: {counts['external_scanner_runs']} runs, "
             f"{counts.get('external_scanner_raw_alerts', 0)} raw alerts; these are not verified findings.")
@@ -734,6 +752,12 @@ def markdown(view):
             + (f"; {len(gaps)-len(details)} more {'gap' if len(gaps)-len(details) == 1 else 'gaps'} in the full snapshot"
                if len(gaps) > len(details) else "") + ".")
     lines += ["", "## Coverage", ""]
+    patches = evidence.get("patches") or {}
+    comparisons = evidence.get("comparable_projects") or {}
+    if type(patches.get("both_checks")) is int and type(patches.get("diffs")) is int:
+        lines.append(f"Both checks recorded for {patches['both_checks']}/{patches['diffs']} earlier fixes.")
+    if type(comparisons.get("assessments")) is int:
+        lines.append(f"Cross-project assessments recorded: {comparisons['assessments']}.")
     runtime_text = str(cov["runtime_validation"]).replace("not_performed", "not performed", 1)
     if cov["area_sampling_state"] == "not_run" and not cov.get("latest_source_audit"):
         lines.append(f"Iterative source-audit waves have not run. Runtime validation: {runtime_text}.")

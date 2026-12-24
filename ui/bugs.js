@@ -308,7 +308,7 @@ function showSecurityBugs(){
   };
   const rows=pending.map(rowFor);
   const preview=rows.slice(0,5),remaining=rows.length>preview.length?`<details>${disclosure('Additional scanner signals',rows.length-preview.length,'signal')}${table(['Location','Signal','State'],rows.slice(preview.length))}</details>`:'';
-  $('#content').insertAdjacentHTML('beforeend',panel('Other scanner signals',`<p class="sub">Non-dependency scanners: ${esc(summary)} raw signals · ${dismissed.length} source-dismissed · ${pending.length} pending triage. The overall total also includes dependency advisories. Source reachability and runtime impact require evidence.</p>${pending.length?table(['Location','Signal','State'],preview)+remaining:blank('No pending scanner signals in this group.')}`));
+  $('#content').insertAdjacentHTML('beforeend',panel('Other scanner signals',`<p class="sub">Non-dependency scanners: ${esc(summary)} raw signals · ${dismissed.length} source-dismissed · ${pending.length} not dismissed. The overall total also includes dependency advisories. Source reachability and runtime impact require evidence.</p>${pending.length?table(['Location','Signal','State'],preview)+remaining:blank('No pending scanner signals in this group.')}`));
   if(dismissed.length)$('#content').insertAdjacentHTML('beforeend',panel('Source-dismissed scanner signals',`<p class="sub">Raw scanner results retained for review. These were dismissed using source evidence at the pinned commit.</p>${table(['Location','Signal','State'],dismissed.map(rowFor))}`));
  }
  const unknowns=analysis.unknowns||[];
