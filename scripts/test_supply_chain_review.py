@@ -259,6 +259,27 @@ class SupplyChainReviewTests(unittest.TestCase):
             self.assertEqual(len(result["fixes"]), 1)
             self.assertIn("+    if not data", result["fixes"][0]["diff_excerpt"])
 
+    def test_security_regex_catches_modern_terms(self):
+        # Matches as a Python regex and, via a real commit, as the git extended-regexp --grep.
+        for message in ("fix SSRF via user-controlled url", "patch unsafe deserialization",
+                "prevent remote code execution in loader", "harden against prototype pollution"):
+            self.assertTrue(review.SECURITY.search(message), message)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+            git("init", "-q")
+            (root / "fetch.py").write_text("def get(u):\n    return u\n")
+            git("add", "fetch.py")
+            git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "initial")
+            (root / "fetch.py").write_text("def get(u):\n    assert u.startswith('https://api/')\n    return u\n")
+            git("add", "fetch.py")
+            git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "fix SSRF in get()")
+            result = review.historical_fixes(root, ["fetch.py"])
+            self.assertEqual(len(result["fixes"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

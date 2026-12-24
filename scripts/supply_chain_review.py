@@ -24,7 +24,10 @@ ECOSYSTEMS = {"Cargo.lock": "crates.io", "Cargo.toml": "crates.io",
     "pyproject.toml": "PyPI", "requirements.txt": "PyPI"}
 EXACT = re.compile(r"^v?\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$")
 SECURITY = re.compile(r"security|vulnerab|CVE-[0-9]|GHSA-|RUSTSEC-|auth(orization)? bypass|"
-    r"out.of.bounds|overflow|injection|information disclosure|path traversal", re.I)
+    r"out.of.bounds|overflow|injection|information disclosure|path traversal|"
+    # High-signal modern web/AI terms so security-fix commits using them are not missed.
+    r"ssrf|deserial|remote code|sandbox escape|prototype pollution|xxe|template injection|"
+    r"denial of service|arbitrary (file|code|read|write)|use.after.free|privilege escalation", re.I)
 DEFINITION = re.compile(r"\b(?:fn|func|def|function|class|struct|impl)\s+([A-Za-z_][A-Za-z_0-9]*)")
 UNPARSED_LOCKS = {"Gemfile.lock", "composer.lock", "gradle.lockfile", "packages.lock.json"}
 # Python lockfiles we parse for exact resolved versions; both are TOML with [[package]] name/version.
