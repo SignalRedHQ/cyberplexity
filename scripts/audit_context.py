@@ -85,8 +85,10 @@ def _env_int(name, default, low, high):
 # the old hard-coded eight-per-lens narrowed pattern discovery with no way to widen it.
 SEMGREP_PLAN_PATTERNS = _env_int("CYBERPLEXITY_SEMGREP_PATTERNS_PER_LENS", 24, 1, 60)
 SEMGREP_MAX_RULES = max(SEMGREP_PLAN_PATTERNS + 4, 12)
-# Page size for paginated tool results (the agent pages past it); not a cap on accessible data.
-MATCH_PAGE = 40
+# Page sizes for paginated tool results; the agent pages past them, so they are not caps on accessible data.
+MATCH_PAGE = 40      # run_semgrep_pattern matches (lightweight)
+CODE_PAGE = 8        # find_related_code results (each carries source)
+DOC_PAGE = 5         # find_project_docs passages
 # USD per million input and output tokens, for endpoints that report tokens but no cost.
 PRICES = {"anthropic/claude-haiku-5-5": (0.10, 0.50), "anthropic/claude-sonnet-5-5": (2.0, 10.0),
     "anthropic/claude-opus-5-5": (4.0, 20.0), "openai/gpt-6-luna": (0.10, 0.50), "google/gemini-3.7-flash": (0.75, 3.75),
@@ -178,9 +180,10 @@ def _tool(name, description, properties):
 STRING, STRINGS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
 TOOL_SCHEMAS = {
     "embeddings": _tool("find_related_code", "Semantic search over the whole project. Describe behavior, for example "
-        "'where a caller's access to a record is checked'. Returns the best matching numbered source, quotable as read, plus "
-        "pointers to further ranges. Empty prefix searches everywhere. Read-only.",
-        {"question": STRING, "prefix": STRING}),
+        "'where a caller's access to a record is checked'. Returns a page of the best matching numbered source, "
+        "quotable as read, with next_offset; call again with that offset for the next page. Empty prefix searches "
+        "everywhere. Read-only.",
+        {"question": STRING, "prefix": STRING, "offset": {"type": "integer"}}),
     "semgrep": _tool("run_semgrep_pattern", "Run one Semgrep pattern locally to list every match of a code shape, for "
         "example '$DB.query(f\"...\")'. Languages: " + ", ".join(SEMGREP_LANGUAGES) + ". Empty prefix scans the project. "
         "Returns a page of matches with total_matches and next_offset; call again with that offset for the rest. "
@@ -188,7 +191,7 @@ TOOL_SCHEMAS = {
         {"language": STRING, "pattern": STRING, "prefix": STRING, "offset": {"type": "integer"}}),
     "docs": _tool("find_project_docs", "Semantic search over the project's own documentation (README, SECURITY, docs). "
         "Ask what the documentation says about a behavior, trust assumption or deployment requirement. Returns passages "
-        "with their file paths.", {"question": STRING}),
+        "with their file paths; returns a page with next_offset, so call again with that offset for more.", {"question": STRING, "offset": {"type": "integer"}}),
     "locate": _tool("locate_in_file", "Find where in one file something happens, for example 'where the caller's "
         "permission is checked'. Returns the best matching line ranges as numbered source, quotable as read. Use it "
         "instead of reading a long file from the top.", {"path": STRING, "what": STRING}),
@@ -475,7 +478,7 @@ class Toolkit:
         self.doc_vectors, self.doc_stats = self.vectorize(chunks, "docs", "embeddings:docs")
         self.doc_chunks = chunks
 
-    def doc_passages(self, question, limit=3, chars=1500):
+    def doc_passages(self, question, limit=3, offset=0, chars=1500):
         """Documentation passages that answer QUESTION, best first."""
         if "docs" not in self.features or not self.doc_chunks:
             return []
@@ -498,9 +501,9 @@ class Toolkit:
             seen.add(chunk["hash"])
             passages.append({"path": chunk["path"], "first_line": chunk["first"], "score": round(scores[index], 3),
                 "text": chunk["text"].split("\n", 1)[-1][:chars]})
-            if len(passages) >= limit:
+            if len(passages) >= offset + limit:
                 break
-        return passages
+        return passages[offset:]
 
     def derive_security_model(self):
         """Summarize, once, what the project's own documentation says about trust and intended behavior."""
@@ -545,7 +548,7 @@ class Toolkit:
             self.security_model = "The documented security model could not be read."
         return self.security_model
 
-    def similar(self, question, prefix="", outside=None, limit=6, stage="embeddings:query"):
+    def similar(self, question, prefix="", outside=None, limit=6, offset=0, stage="embeddings:query"):
         """Ranked chunks for a natural-language question, best first."""
         if "embeddings" not in self.features or not self.chunks:
             return []
@@ -570,9 +573,9 @@ class Toolkit:
             seen.add((chunk["path"], chunk["first"]))
             ranked.append({"path": chunk["path"], "first_line": chunk["first"], "last_line": chunk["last"],
                 "score": round(scores[index], 3)})
-            if len(ranked) >= limit:
+            if len(ranked) >= offset + limit:
                 break
-        return ranked
+        return ranked[offset:]
 
     def best_by_path(self, question, stage):
         """The best similarity of any window of each file to QUESTION."""
@@ -1534,17 +1537,27 @@ class Toolkit:
             return {"error": "invalid prefix"}
         try:
             if name == "find_related_code" and "embeddings" in self.features:
-                hits = self.similar(args.get("question") or "", prefix=prefix, limit=6)
+                try:
+                    offset = max(0, int(args.get("offset") or 0))
+                except (TypeError, ValueError):
+                    offset = 0
+                hits = self.similar(args.get("question") or "", prefix=prefix, limit=CODE_PAGE, offset=offset)
                 already = inspector.read_spans if inspector is not None else {}
                 fresh = [hit for hit in hits if not any(a <= hit["first_line"] and hit["last_line"] <= b
                     for a, b in already.get(hit["path"], []))]
-                shown = [dict(hit, code=self.code(hit, inspector)) for hit in fresh[:3]]
-                return {"matches": shown, "more_ranges": fresh[3:],
-                    "already_read": [hit for hit in hits if hit not in fresh]}
+                shown = [dict(hit, code=self.code(hit, inspector)) for hit in fresh]
+                return {"matches": shown, "already_read": [hit for hit in hits if hit not in fresh],
+                    "offset": offset, "next_offset": offset + len(hits) if len(hits) == CODE_PAGE else None}
             if name == "locate_in_file" and "embeddings" in self.features:
                 return self.locate(str(args.get("path") or ""), str(args.get("what") or ""), inspector)
             if name == "find_project_docs" and "docs" in self.features:
-                return {"passages": self.doc_passages(args.get("question") or "")}
+                try:
+                    doc_offset = max(0, int(args.get("offset") or 0))
+                except (TypeError, ValueError):
+                    doc_offset = 0
+                passages = self.doc_passages(args.get("question") or "", limit=DOC_PAGE, offset=doc_offset)
+                return {"passages": passages, "offset": doc_offset,
+                    "next_offset": doc_offset + len(passages) if len(passages) == DOC_PAGE else None}
             if name == "run_semgrep_pattern" and "semgrep" in self.features:
                 found = self.semgrep([{"language": args.get("language"), "pattern": args.get("pattern"),
                     "purpose": "agent pattern"}], prefix, "agent")

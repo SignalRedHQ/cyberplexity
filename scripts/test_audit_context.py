@@ -94,7 +94,9 @@ class ToolkitTest(unittest.TestCase):
         quoted = next(m for m in found["matches"] if m["path"] == "app/common/authz.py")
         self.assertEqual(inspector.reference({"path": quoted["path"], "line": 1, "quote": "def require_owner", "role": "guard"})["line"], 1)
         again = inspector.call("find_related_code", {"question": "who checks the owner", "prefix": ""})
-        self.assertFalse(again["matches"][0]["path"] in {"app/orders/views.py", "app/common/authz.py"} and False)
+        # Everything on this page was read on the first call; the repeat surfaces it as already-read, not fresh.
+        self.assertEqual(again["matches"], [])
+        self.assertIsNone(again["next_offset"])
         self.assertEqual({hit["path"] for hit in again["already_read"]} & {"app/common/authz.py"}, {"app/common/authz.py"})
         self.assertEqual(inspector.summary()["tool_counts"], {"find_related_code": 2})
         outside = second.area_context({"prefix": "app/orders", "sample_paths": ["app/orders/views.py"]}, "owner checks")
@@ -181,7 +183,19 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(kit.pattern_plans["lens"], [{"language": "python", "pattern": "eval(...)",
             "purpose": "dynamic evaluation"}])
 
+    def test_similar_pages_through_ranked_results_by_offset(self):
+        kit = self.toolkit({"embeddings"})
+        first = kit.similar("who checks the owner", limit=2, offset=0)
+        second = kit.similar("who checks the owner", limit=2, offset=2)
+        self.assertEqual(len(first), 2)
+        # The second page continues the same ranking with no overlap.
+        self.assertFalse({h["path"] for h in first} & {h["path"] for h in second} and
+            any(f == sdict for f in first for sdict in second))
+        full = kit.similar("who checks the owner", limit=4, offset=0)
+        self.assertEqual(first + second, full)
+
     def test_run_semgrep_pattern_paginates_without_a_cap(self):
+
         kit = self.toolkit({"semgrep"})
         many = [{"path": f"f{i}.py", "line": i, "snippet": "x"} for i in range(95)]
         with patch.object(kit, "semgrep", side_effect=lambda *a, **k: {"matches": list(many)}):
