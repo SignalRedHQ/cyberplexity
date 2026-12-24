@@ -150,6 +150,44 @@ class ToolkitTest(unittest.TestCase):
             self.assertEqual(([l["title"] for l in rest["leads"]], rest["next_offset"]), (["weak hash"], None))
         self.assertIn("error", kit.call("list_project_leads", {"kind": "nope", "prefix": "app/orders"}))
 
+    def test_tracker_bug_leads_mines_reported_issues_and_pages(self):
+        kit = self.toolkit({"search"})
+        kit.forge = "octo/widget"  # skip the live repository-identity probe
+        payload = {"items": [
+            {"number": 7, "title": "SSRF in fetch", "state": "open", "html_url": "https://x/7",
+             "created_at": "2025-01-02T00:00:00Z", "updated_at": "2025-02-01T00:00:00Z",
+             "labels": [{"name": "security"}],
+             "text_matches": [{"property": "body", "fragment": "requests.get(user_url)"}]},
+            {"number": 3, "title": "panic on bad input", "state": "closed", "html_url": "https://x/3",
+             "pull_request": {}, "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-06-01T00:00:00Z",
+             "labels": []}]}
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode()
+
+        with patch.dict(audit_context.os.environ, {"GITHUB_TOKEN": "t"}), \
+                patch.object(audit_context.request, "urlopen", return_value=Resp()) as opened:
+            leads = kit.tracker_bug_leads()
+            kit.tracker_bug_leads()  # cached: no second request
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual([lead["lead_id"] for lead in leads], ["issue-7", "issue-3"])
+        self.assertEqual((leads[0]["kind"], leads[1]["kind"]), ("issue", "pull request"))
+        self.assertEqual(leads[0]["labels"], ["security"])
+        self.assertTrue(all(lead["review_state"] == "confirm_in_source_and_check_patch_completeness"
+            for lead in leads))
+        # Repo-wide reported-issue leads page through the same tool; nothing is dropped at a cap.
+        with patch.object(audit_context, "ISSUE_PAGE", 1):
+            first = kit.call("list_project_leads", {"kind": "tracker_issues", "prefix": ""})
+        self.assertEqual((first["total"], first["next_offset"], [lead["number"] for lead in first["leads"]]),
+            (2, 1, [7]))
+
     def test_decisions_rank_areas_and_screen_candidates(self):
 
         catalog = [{"prefix": "app/pages", "file_count": 1, "sample_paths": ["app/pages/content.py"], "priority_score": 20.0},

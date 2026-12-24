@@ -89,6 +89,10 @@ MATCH_PAGE = 40      # run_semgrep_pattern matches (lightweight)
 CODE_PAGE = 8        # find_related_code results (each carries source)
 DOC_PAGE = 5         # find_project_docs passages
 SCANNER_PAGE = 30    # scanner/dependency leads shown per area
+ISSUE_PAGE = 5       # reported tracker-issue leads shown per area
+# Security-relevant words to mine the project's own issue tracker for reported-but-maybe-unfixed bugs.
+BUG_ISSUE_TERMS = ("security", "vulnerability", "exploit", "overflow", "injection",
+    "traversal", "deserial", "ssrf", "rce", "crash", "panic", "segfault", "use after free")
 HIST_PAGE = 6        # prior security-fix diffs shown per area (diff-heavy)
 DEP_PAGE = 8         # dependency advisories shown per area
 PATTERN_PAGE = 40    # Semgrep pattern matches shown per area
@@ -255,6 +259,7 @@ class Toolkit:
         self.dependencies, self.supply_chain_state, self.known_ids = None, None, set()
         self.scanner_triage = None
         self.forge, self.tracker, self.opposing = None, {}, {}
+        self.bug_leads = None
         self.forge_pace, self.forge_last = threading.Lock(), 0.0
         self.cache_key = "cyberplexity-audit-" + hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
         if "embeddings" in self.features:
@@ -1214,6 +1219,66 @@ class Toolkit:
         with self.lock:
             return all(name in self.tracker for name in self.code_names(case))
 
+    def tracker_bug_leads(self):
+        """Reported bugs in the project's own tracker: a lead to confirm in source, and for a closed
+        one, to check whether its fix is complete or still bypassable (a loosely patched issue).
+
+        Repo-wide, not keyed to a candidate: open and closed issues and pull requests whose text carries
+        a security-relevant word. Only the public repository name and fixed keywords are sent.
+        """
+        if self.bug_leads is not None:
+            return self.bug_leads
+        repository = self.forge_repository() if "search" in self.features else None
+        if not repository:
+            self.bug_leads = []
+            return self.bug_leads
+        headers = {"Accept": "application/vnd.github.text-match+json", "User-Agent": "cyberplexity-audit"}
+        if os.environ.get("GITHUB_TOKEN"):
+            headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
+        terms = " OR ".join(f'"{term}"' if " " in term else term for term in BUG_ISSUE_TERMS)
+        query = f"repo:{repository} ({terms})"
+        url = ("https://api.github.com/search/issues?per_page=30&sort=updated&order=desc&q="
+            + parse.quote(query))
+        if "Authorization" not in headers:
+            with self.forge_pace:
+                wait = self.forge_last + FORGE_INTERVAL - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                self.forge_last = time.monotonic()
+        started = time.monotonic()
+        event = {"stage": "tracker:bug_leads", "endpoint": "forge", "model": None,
+            "usage": {"cost": {"total_cost": 0.0, "basis": "free_api"}}}
+        try:
+            with request.urlopen(request.Request(url, headers=headers), timeout=30) as response:
+                rows = json.load(response).get("items") or []
+            event["status"] = 200
+        except (error.URLError, TimeoutError, ValueError) as exc:
+            event["status"] = getattr(exc, "code", None)
+            rows = None
+            if event["status"] in (403, 429):
+                message = ("Project tracker search was rate limited; reported-issue leads are incomplete. "
+                    "Set GITHUB_TOKEN to lift the limit.")
+                with self.lock:
+                    if message not in self.errors:
+                        self.errors.append(message)
+        event["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        leads = [{"lead_id": f"issue-{row.get('number')}", "number": row.get("number"),
+            "title": str(row.get("title") or "")[:200], "state": row.get("state"),
+            "kind": "pull request" if "pull_request" in row else "issue", "url": row.get("html_url"),
+            "opened": str(row.get("created_at") or "")[:10], "updated": str(row.get("updated_at") or "")[:10],
+            "labels": [str(label.get("name") or "")[:40] for label in row.get("labels") or []
+                if isinstance(label, dict)][:6],
+            "matching_text": [" ".join(str(match.get("fragment") or "").split())[:320]
+                for match in row.get("text_matches") or []
+                if isinstance(match, dict) and match.get("property") != "title"][:2],
+            "review_state": "confirm_in_source_and_check_patch_completeness"}
+            for row in rows or [] if isinstance(row, dict)]
+        with self.lock:
+            self.events.append(event)
+            if rows is not None:
+                self.bug_leads = leads
+        return leads
+
     def research_notes(self, prefix, limit=5):
         """Baseline Search and Context passages, most relevant to this area first."""
         research = self.report.get("research") or {}
@@ -1491,6 +1556,9 @@ class Toolkit:
         if kind == "scanner":
             return [lead for lead in self.scanner_leads("")
                 if (lead.get("file") and mine(lead["file"])) or lead.get("dependency")]
+        if kind == "tracker_issues":
+            # Reported bugs are repo-wide, not scoped by path: the agent verifies each where it applies.
+            return self.tracker_bug_leads()
         return []
 
     def area_context(self, area, lens):
@@ -1526,6 +1594,7 @@ class Toolkit:
             shown("pattern_matches", "pattern_matches", PATTERN_PAGE)
         if "research" in self.features:
             shown("scanner_and_dependency_leads", "scanner", SCANNER_PAGE)
+            shown("tracker_issue_leads", "tracker_issues", ISSUE_PAGE)
             context["public_research"] = self.research_notes(prefix)
         return {key: value for key, value in context.items() if value}
 
@@ -1614,7 +1683,8 @@ class Toolkit:
             if name == "list_project_leads":
                 kind = str(args.get("kind") or "")
                 sizes = {"dependency_advisories": DEP_PAGE, "historical_fixes": HIST_PAGE,
-                    "pattern_matches": PATTERN_PAGE, "scanner": SCANNER_PAGE}
+                    "pattern_matches": PATTERN_PAGE, "scanner": SCANNER_PAGE,
+                    "tracker_issues": ISSUE_PAGE}
                 if kind not in sizes:
                     return {"error": "kind must be one of " + ", ".join(sizes)}
                 try:
