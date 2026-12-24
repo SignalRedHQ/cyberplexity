@@ -26,13 +26,13 @@ EXACT = re.compile(r"^v?\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$")
 SECURITY = re.compile(r"security|vulnerab|CVE-[0-9]|GHSA-|RUSTSEC-|auth(orization)? bypass|"
     r"out.of.bounds|overflow|injection|information disclosure|path traversal", re.I)
 DEFINITION = re.compile(r"\b(?:fn|func|def|function|class|struct|impl)\s+([A-Za-z_][A-Za-z_0-9]*)")
-UNPARSED_LOCKS = {"Pipfile.lock", "Gemfile.lock", "composer.lock", "gradle.lockfile",
-    "packages.lock.json"}
+UNPARSED_LOCKS = {"Gemfile.lock", "composer.lock", "gradle.lockfile", "packages.lock.json"}
 # Python lockfiles we parse for exact resolved versions; both are TOML with [[package]] name/version.
 PARSED_PY_LOCKS = ("uv.lock", "poetry.lock")
 # npm lockfiles parsed best-effort for exact name@version pairs (a misparse just finds no advisory).
 PARSED_JS_LOCKS = ("yarn.lock", "pnpm-lock.yaml")
 PNPM_PACKAGE = re.compile(r"""\s+['"]?/?(@?[\w.-]+(?:/[\w.-]+)?)@([0-9][^:'"()\s]*)""")
+GO_SUM_LINE = re.compile(r"^(\S+)\s+(v\S+?)(?:/go\.mod)?\s+h1:")
 YARN_SPEC = re.compile(r'(@?[^@\s]+?)@')
 YARN_VERSION = re.compile(r'\s+version:?\s+"?([0-9][^"\s]*)"?')
 SKIP_DIRS = {".git", "node_modules", "target", "vendor", ".venv", "dist", "build", ".cache"}
@@ -147,6 +147,63 @@ def js_lock_rows(root, limit=10000):
     return rows
 
 
+def go_sum_rows(root, limit=10000):
+    """Exact module versions from go.sum — every resolved transitive Go module, which the SBOM's
+    go.mod view (direct requires) does not fully enumerate. Go underpins much AI infrastructure."""
+    root = Path(root)
+    rows, globally_seen = [], set()
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
+        if "go.sum" not in files:
+            continue
+        file = Path(folder) / "go.sum"
+        try:
+            text = file.read_text(encoding="utf-8")
+            relative = str(file.relative_to(root))
+        except OSError:
+            continue
+        for line in text.splitlines():
+            match = GO_SUM_LINE.match(line)
+            if not match:
+                continue
+            module, version = match.group(1), match.group(2).removeprefix("v")
+            key = (module.lower(), version)
+            if EXACT.fullmatch(version) and key not in globally_seen:
+                globally_seen.add(key)
+                rows.append({"ecosystem": "Go", "package": module, "version": version, "manifest": relative})
+                if len(rows) >= limit:
+                    return rows
+    return rows
+
+
+def pipfile_rows(root, limit=5000):
+    """Exact resolved versions from Pipfile.lock (pipenv), a common Python lockfile in JSON form."""
+    root = Path(root)
+    rows = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
+        if "Pipfile.lock" not in files:
+            continue
+        file = Path(folder) / "Pipfile.lock"
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+            relative = str(file.relative_to(root))
+        except (OSError, ValueError):
+            continue
+        for group in ("default", "develop"):
+            section = data.get(group)
+            if not isinstance(section, dict):
+                continue
+            for pkg, meta in section.items():
+                raw = str(meta.get("version") or "") if isinstance(meta, dict) else ""
+                version = raw[2:] if raw.startswith("==") else ""
+                if pkg and EXACT.fullmatch(version):
+                    rows.append({"ecosystem": "PyPI", "package": pkg, "version": version, "manifest": relative})
+                    if len(rows) >= limit:
+                        return rows
+    return rows
+
+
 def dependencies(report, root=None):
     """Inventory every exact version; do not mistake a semver constraint for a resolved version."""
     found, unresolved = {}, []
@@ -186,7 +243,7 @@ def dependencies(report, root=None):
             if kind not in row["kinds"]:
                 row["kinds"].append(kind)
     # Fold in lockfile exact versions (uv/poetry and yarn/pnpm), which the SBOM inventory does not enumerate.
-    for lock in (python_lock_rows(root) + js_lock_rows(root)) if root else []:
+    for lock in (python_lock_rows(root) + js_lock_rows(root) + go_sum_rows(root) + pipfile_rows(root)) if root else []:
         key = (lock["ecosystem"], lock["package"].lower(), lock["version"])
         row = found.setdefault(key, {"ecosystem": lock["ecosystem"], "package": lock["package"],
             "version": lock["version"], "manifests": [], "kinds": []})

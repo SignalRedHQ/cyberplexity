@@ -71,6 +71,24 @@ class SupplyChainReviewTests(unittest.TestCase):
             rows, _ = review.dependencies({"inventory": {"manifests": []}}, root)
             self.assertIn(("lodash", "4.17.21"), {(r["package"], r["version"]) for r in rows})
 
+    def test_go_sum_and_pipfile_lock_add_exact_versions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "go.sum").write_text(
+                "github.com/gin-gonic/gin v1.9.0 h1:aaa=\n"
+                "github.com/gin-gonic/gin v1.9.0/go.mod h1:bbb=\n"
+                "golang.org/x/net v0.0.0-20210101000000-abcdef123456 h1:ccc=\n", encoding="utf-8")
+            (root / "Pipfile.lock").write_text(json.dumps({
+                "default": {"requests": {"version": "==2.25.1"}, "loose": {"version": ">=1"}},
+                "develop": {"pytest": {"version": "==7.4.0"}}}), encoding="utf-8")
+            go = {(row["package"], row["version"]) for row in review.go_sum_rows(root)}
+            self.assertEqual(go, {("github.com/gin-gonic/gin", "1.9.0"),
+                ("golang.org/x/net", "0.0.0-20210101000000-abcdef123456")})
+            self.assertTrue(all(row["ecosystem"] == "Go" for row in review.go_sum_rows(root)))
+            pip = {(row["package"], row["version"]) for row in review.pipfile_rows(root)}
+            # Exact pins from both groups; a non-exact constraint ("loose") is skipped.
+            self.assertEqual(pip, {("requests", "2.25.1"), ("pytest", "7.4.0")})
+
     def test_osv_checks_all_versions_and_follows_per_package_pagination(self):
         sent = []
         def opener(req, timeout):
@@ -149,11 +167,11 @@ class SupplyChainReviewTests(unittest.TestCase):
     def test_unparsed_lockfiles_are_visible_as_gaps(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "Pipfile.lock").write_text("{}\n")
+            (root / "Gemfile.lock").write_text("GEM\n")
             (root / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n")  # now parsed, not a gap
             (root / "node_modules").mkdir()
-            (root / "node_modules/Gemfile.lock").write_text("ignored\n")  # skipped directory
-            self.assertEqual(review.unparsed_lockfiles(root), (["Pipfile.lock"], False))
+            (root / "node_modules/composer.lock").write_text("ignored\n")  # skipped directory
+            self.assertEqual(review.unparsed_lockfiles(root), (["Gemfile.lock"], False))
 
     def test_workspace_lock_entry_is_not_sent_as_registry_package(self):
         with tempfile.TemporaryDirectory() as temp:
