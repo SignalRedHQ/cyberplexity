@@ -1,5 +1,6 @@
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -294,6 +295,19 @@ class SupplyChainReviewTests(unittest.TestCase):
             git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "fix SSRF in get()")
             result = review.historical_fixes(root, ["fetch.py"])
             self.assertEqual(len(result["fixes"]), 1)
+
+
+    @unittest.skipUnless(os.environ.get("CYBERPLEXITY_LIVE_TESTS"), "live network test; set CYBERPLEXITY_LIVE_TESTS=1")
+    def test_osv_matches_real_advisories_live(self):
+        # Opt-in smoke test against the free public OSV API (no credentials, no private data): a known
+        # pinned-old version must return its advisory, proving the OSV path works end to end on real data.
+        rows = [{"ecosystem": "PyPI", "package": "pyyaml", "version": "5.3"},
+                {"ecosystem": "npm", "package": "lodash", "version": "4.17.11"}]
+        result = review.query_osv(rows)
+        self.assertEqual(result["state"], "complete")
+        matched = {row["package"]: row["advisory_ids"] for row in result["advisory_matches"]}
+        self.assertTrue(matched.get("pyyaml"))  # CVE-2020-14343 and others affect PyYAML 5.3
+        self.assertTrue(matched.get("lodash"))
 
 
 if __name__ == "__main__":
