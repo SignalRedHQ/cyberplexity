@@ -917,7 +917,7 @@ class Toolkit:
             if self.supply_chain_state is not None:
                 return self.supply_chain_state
             inventory = (self.report.get("inventory") or {}).get("manifests") or []
-            rows, unresolved = supply_chain_review.dependencies(self.report)
+            rows, unresolved = supply_chain_review.dependencies(self.report, self.root)
             rows, excluded = supply_chain_review.registry_packages(self.root, rows)
             parts = [rows, date.today().isoformat()]
             checked = self.recall("osv_all_exact", parts)

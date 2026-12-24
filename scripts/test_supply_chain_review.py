@@ -27,6 +27,31 @@ class SupplyChainReviewTests(unittest.TestCase):
         self.assertTrue(next(row for row in rows if row["package"] == "alpha")["transitive_candidate"])
         self.assertTrue(next(row for row in rows if row["package"] == "delta")["declared_direct"])
 
+    def test_uv_and_poetry_locks_add_exact_transitive_versions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "uv.lock").write_text(
+                '[[package]]\nname = "aiohttp"\nversion = "3.8.0"\n\n'
+                '[[package]]\nname = "local-pkg"\nversion = "0.0.0"\nsource = { editable = "." }\n',
+                encoding="utf-8")
+            (root / "poetry.lock").write_text(
+                '[[package]]\nname = "jinja2"\nversion = "3.1.2"\n', encoding="utf-8")
+            report = {"inventory": {"manifests": [
+                {"manifest": "pyproject.toml", "components": [
+                    {"name": "aiohttp", "version": ">=3", "kind": "require"}]}]}}
+            rows, _ = review.dependencies(report, root)
+            by_name = {(row["package"], row["version"]) for row in rows}
+            # Both locks parsed; aiohttp pinned exactly, jinja2 is a transitive lock-only package.
+            self.assertIn(("aiohttp", "3.8.0"), by_name)
+            self.assertIn(("jinja2", "3.1.2"), by_name)
+            jinja = next(row for row in rows if row["package"] == "jinja2")
+            self.assertTrue(jinja["transitive_candidate"])
+            self.assertEqual(jinja["ecosystem"], "PyPI")
+            # Lock entries without a plain version (editable/local) are skipped.
+            self.assertNotIn("local-pkg", {row["package"] for row in rows})
+            # Without a root the behaviour is unchanged (inventory only).
+            self.assertEqual([r["package"] for r in review.dependencies(report)[0]], [])
+
     def test_osv_checks_all_versions_and_follows_per_package_pagination(self):
         sent = []
         def opener(req, timeout):

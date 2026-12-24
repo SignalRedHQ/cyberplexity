@@ -604,7 +604,7 @@ def run(args):
             state["supply_chain_review"] = toolkit.supply_chain_review()
             state["scanner_triage"] = toolkit.triage_scanner_findings()
         else:
-            rows, unresolved = supply_chain_review.dependencies(base)
+            rows, unresolved = supply_chain_review.dependencies(base, root)
             rows, excluded = supply_chain_review.registry_packages(root, rows)
             checked = supply_chain_review.query_osv(rows,
                 deadline=time.time() + max(0, deadline - time.monotonic()) if deadline != float("inf") else None)

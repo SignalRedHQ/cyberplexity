@@ -26,8 +26,10 @@ EXACT = re.compile(r"^v?\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$")
 SECURITY = re.compile(r"security|vulnerab|CVE-[0-9]|GHSA-|RUSTSEC-|auth(orization)? bypass|"
     r"out.of.bounds|overflow|injection|information disclosure|path traversal", re.I)
 DEFINITION = re.compile(r"\b(?:fn|func|def|function|class|struct|impl)\s+([A-Za-z_][A-Za-z_0-9]*)")
-UNPARSED_LOCKS = {"pnpm-lock.yaml", "yarn.lock", "uv.lock", "poetry.lock", "Pipfile.lock",
+UNPARSED_LOCKS = {"pnpm-lock.yaml", "yarn.lock", "Pipfile.lock",
     "Gemfile.lock", "composer.lock", "gradle.lockfile", "packages.lock.json"}
+# Python lockfiles we parse for exact resolved versions; both are TOML with [[package]] name/version.
+PARSED_PY_LOCKS = ("uv.lock", "poetry.lock")
 SKIP_DIRS = {".git", "node_modules", "target", "vendor", ".venv", "dist", "build", ".cache"}
 
 
@@ -45,7 +47,44 @@ def unparsed_lockfiles(root, limit=100):
     return paths, False
 
 
-def dependencies(report):
+def python_lock_rows(root, limit=5000):
+    """Exact resolved packages from uv.lock and poetry.lock (TOML [[package]] name/version).
+
+    These dominate modern Python projects — AI tooling especially — but the SBOM inventory does not
+    enumerate them, so their pinned, often transitive versions would otherwise never reach OSV.
+    """
+    root = Path(root)
+    rows = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
+        for name in files:
+            if name not in PARSED_PY_LOCKS:
+                continue
+            file = Path(folder) / name
+            try:
+                data = tomllib.loads(file.read_text(encoding="utf-8"))
+                relative = str(file.relative_to(root))
+            except (OSError, ValueError):
+                continue
+            for package in data.get("package") or []:
+                if not isinstance(package, dict):
+                    continue
+                # Skip local, editable, path and VCS packages: they are not public-registry releases.
+                source = package.get("source")
+                if isinstance(source, dict) and (
+                    any(key in source for key in ("editable", "directory", "path", "git", "url"))
+                    or str(source.get("type") or "") in ("directory", "file", "git", "url")):
+                    continue
+                pkg = str(package.get("name") or "")
+                version = str(package.get("version") or "").removeprefix("v")
+                if pkg and EXACT.fullmatch(version):
+                    rows.append({"ecosystem": "PyPI", "package": pkg, "version": version, "manifest": relative})
+                    if len(rows) >= limit:
+                        return rows
+    return rows
+
+
+def dependencies(report, root=None):
     """Inventory every exact version; do not mistake a semver constraint for a resolved version."""
     found, unresolved = {}, []
     manifests = (report.get("inventory") or {}).get("manifests") or []
@@ -83,6 +122,15 @@ def dependencies(report):
                 row["manifests"].append(path)
             if kind not in row["kinds"]:
                 row["kinds"].append(kind)
+    # Fold in uv.lock / poetry.lock exact versions, which the SBOM inventory does not enumerate.
+    for lock in python_lock_rows(root) if root else []:
+        key = (lock["ecosystem"], lock["package"].lower(), lock["version"])
+        row = found.setdefault(key, {"ecosystem": lock["ecosystem"], "package": lock["package"],
+            "version": lock["version"], "manifests": [], "kinds": []})
+        if lock["manifest"] not in row["manifests"]:
+            row["manifests"].append(lock["manifest"])
+        if "locked" not in row["kinds"]:
+            row["kinds"].append("locked")
     # A resolved lock record supersedes a declaration of the same package in that checkout.
     rows = list(found.values())
     for row in rows:
