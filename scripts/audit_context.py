@@ -91,8 +91,10 @@ DOC_PAGE = 5         # find_project_docs passages
 SCANNER_PAGE = 30    # scanner/dependency leads shown per area
 ISSUE_PAGE = 5       # reported tracker-issue leads shown per area
 # Security-relevant words to mine the project's own issue tracker for reported-but-maybe-unfixed bugs.
+# Kept to a multiple of ISSUE_TERMS_PER_QUERY so no extra forge request is spent on a near-empty group.
 BUG_ISSUE_TERMS = ("security", "vulnerability", "exploit", "overflow", "injection",
-    "traversal", "deserial", "ssrf", "rce", "crash", "panic", "segfault", "use after free")
+    "traversal", "deserial", "ssrf", "rce", "crash", "panic", "segfault", "use after free",
+    "prototype pollution", "privilege escalation", "sandbox escape", "xxe", "ssti")
 # Pages of 100 reported issues to fetch; popular projects have hundreds, so one page under-samples.
 # GitHub's issue search caps results at 1000 (ten pages of 100).
 ISSUE_LEAD_PAGES = _env_int("CYBERPLEXITY_ISSUE_LEAD_PAGES", 10, 1, 10)

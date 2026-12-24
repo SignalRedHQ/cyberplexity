@@ -202,6 +202,13 @@ class ToolkitTest(unittest.TestCase):
         # Unfetched names leave novelty unestablished, which tracker_complete must report.
         self.assertFalse(kit.tracker_complete(case))
 
+    def test_bug_issue_terms_fill_whole_query_groups(self):
+        # A clean multiple means no forge request is spent on a near-empty trailing group.
+        self.assertEqual(len(audit_context.BUG_ISSUE_TERMS) % audit_context.ISSUE_TERMS_PER_QUERY, 0)
+        self.assertLessEqual(audit_context.ISSUE_TERMS_PER_QUERY, 6)  # GitHub's five-operator ceiling
+        for term in ("ssrf", "prototype pollution", "ssti"):
+            self.assertIn(term, audit_context.BUG_ISSUE_TERMS)
+
     def test_tracker_bug_leads_stops_at_the_time_budget(self):
         kit = self.toolkit({"search"})
         kit.forge = "octo/widget"
