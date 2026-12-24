@@ -218,6 +218,44 @@ class ViewerBrowserTest(unittest.TestCase):
         brand = page.locator(".brand").bounding_box()
         self.assertLessEqual(brand["x"] + brand["width"], page.locator("#theme").bounding_box()["x"])
 
+    def test_incomplete_standalone_still_exports_the_original_record(self):
+        self.report = {"schema_version": 8, "archive_id": 2 ** 64 - 1, "note": "<sample>"}
+        self.standalone("overview")
+        page = self.page
+        self.assertEqual(page.locator("#content h1").inner_text(), "Report unavailable")
+        self.assertTrue(page.locator("#theme").is_hidden())
+        with page.expect_download() as download:
+            page.locator("#save").click()
+        self.assertEqual(json.loads(download.value.path().read_bytes()), self.report)
+
+    def test_broken_saved_section_does_not_block_navigation_or_export(self):
+        self.report["quality"]["items"] = [None]
+        self.standalone("quality")
+        page = self.page
+        self.assertEqual(page.locator("#content h1").inner_text(), "Section unavailable")
+        page.locator('nav a[href="#inventory"]').click()
+        page.locator("#counter").wait_for()
+        self.assertIn("item-0", page.locator("#list").inner_text())
+        page.locator('nav a[href="#quality"]').click()
+        page.get_by_role("heading", name="Section unavailable").wait_for()
+        self.assertFalse(page.locator("#list").count())
+        with page.expect_download() as download:
+            page.locator("#save").click()
+        self.assertEqual(json.loads(download.value.path().read_bytes()), self.report)
+
+    def test_broken_optional_section_keeps_in_memory_edits(self):
+        self.report["special_sections"] = [{"id": "extra", "title": "Extra notes", "checks": {}}]
+        self.viewer("quality")
+        page = self.page
+        row = page.locator("#list select[data-item]").first
+        row.select_option("Deferred")
+        page.locator('nav a[href="#section:extra"]').click()
+        page.get_by_role("heading", name="Section unavailable").wait_for()
+        self.assertTrue(page.evaluate("window.cyberplexityApp.edited()"))
+        page.locator('nav a[href="#quality"]').click()
+        self.assertEqual(row.input_value(), "Deferred")
+        self.assertIn("Unsaved changes", page.locator("#changes").inner_text())
+
     def test_refresh_reuses_renderer_and_preserves_view(self):
         self.viewer("inventory")
         page = self.page

@@ -20,6 +20,28 @@
 <main id="content"></main>
 </div>
 <script id="data" type="application/json">REPORT_JSON</script>
-<script>/*APP*/</script>
+<script>
+'use strict';
+try{
+/*APP*/
+}catch{
+ if(window.cyberplexityApp)window.cyberplexityApp.showSectionError();
+ else{
+  // Even if the dashboard cannot start, keep the embedded file recoverable.
+  const get=id=>document.getElementById(id);
+  document.title='Report unavailable · Cyberplexity';
+  document.querySelector('nav').replaceChildren();
+  get('theme').remove();
+  get('content').innerHTML='<div class="hero" role="alert"><h1>Report unavailable</h1><p>This dashboard could not open the saved report. Use Export JSON to recover the original data.</p></div>';
+  get('save').onclick=()=>{
+   const link=document.createElement('a');
+   link.href=URL.createObjectURL(new Blob([get('data').textContent],{type:'application/json'}));
+   link.download='cyberplexity-report.json';
+   link.click();
+   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  };
+ }
+}
+</script>
 </body>
 </html>

@@ -793,9 +793,21 @@ function downloadJson(data,name){
 };
 $('#section').after(sectionPicker);
 document.body.append(reader);
-window.onhashchange=route;
+// A section may depend on optional fields absent from an older report.
+// Keep navigation and the in-memory export usable if that section fails.
+function showSectionError(){
+ clearInterval(timer);timer=null;
+ tables.clear();
+ if(reader.open)reader.close();
+ $('#content').innerHTML='<div class="hero" role="alert"><h1>Section unavailable</h1><p>This section could not be displayed. Choose another section or use Export JSON to keep a copy of the report.</p></div>';
+ window.scrollTo(0,0);
+}
+window.onhashchange=()=>{
+ try{route()}catch{showSectionError()}
+};
 // The live viewer re-runs this script with a newer report; it calls teardown first.
 window.cyberplexityApp={
+ showSectionError,
  edited:()=>reviewEdited,revision:()=>reviewRevision,playing:()=>Boolean(timer),
  view:()=>[...tables].map(([name,table])=>[name,table.read()]),
  snapshot:()=>reportJson(d),
@@ -812,4 +824,6 @@ window.cyberplexityApp={
   $('#content').onclick=$('#save').onclick=$('#theme').onclick=null;
  }
 };
+// Let the caller handle initial failures. The live viewer can roll back to a
+// previous snapshot, while a standalone export has only this document.
 route();
