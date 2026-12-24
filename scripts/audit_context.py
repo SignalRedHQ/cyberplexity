@@ -1259,6 +1259,13 @@ class Toolkit:
         # Page through every reported issue, not just the first: popular projects have hundreds.
         leads, failed_first = [], False
         for page in range(1, ISSUE_LEAD_PAGES + 1):
+            if self.deadline and time.monotonic() >= self.deadline:
+                # Do not sleep through the time budget paging the tracker; stop with what we have.
+                message = "Reported-issue lead search stopped at the time budget; issue leads may be incomplete."
+                with self.lock:
+                    if message not in self.errors:
+                        self.errors.append(message)
+                break
             url = (f"https://api.github.com/search/issues?per_page=100&page={page}"
                 f"&sort=updated&order=desc&q={query}")
             if "Authorization" not in headers:

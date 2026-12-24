@@ -188,6 +188,16 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual((first["total"], first["next_offset"], [lead["number"] for lead in first["leads"]]),
             (2, 1, [7]))
 
+    def test_tracker_bug_leads_stops_at_the_time_budget(self):
+        kit = self.toolkit({"search"})
+        kit.forge = "octo/widget"
+        kit.deadline = audit_context.time.monotonic() - 1  # already past the budget
+        with patch.object(audit_context.request, "urlopen", side_effect=AssertionError("must not fetch")) as opened:
+            leads = kit.tracker_bug_leads()
+        self.assertEqual(leads, [])
+        self.assertEqual(opened.call_count, 0)  # no request, no 6.5s pacing sleep
+        self.assertTrue(any("time budget" in message for message in kit.errors))
+
     def test_tracker_bug_leads_pages_past_the_first_hundred(self):
         kit = self.toolkit({"search"})
         kit.forge = "octo/widget"
