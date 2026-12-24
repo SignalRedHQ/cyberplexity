@@ -96,6 +96,8 @@ BUG_ISSUE_TERMS = ("security", "vulnerability", "exploit", "overflow", "injectio
 # Pages of 100 reported issues to fetch; popular projects have hundreds, so one page under-samples.
 # GitHub's issue search caps results at 1000 (ten pages of 100).
 ISSUE_LEAD_PAGES = _env_int("CYBERPLEXITY_ISSUE_LEAD_PAGES", 10, 1, 10)
+# GitHub rejects a search with more than five boolean operators, so OR at most six terms per query.
+ISSUE_TERMS_PER_QUERY = 6
 HIST_PAGE = 6        # prior security-fix diffs shown per area (diff-heavy)
 DEP_PAGE = 8         # dependency advisories shown per area
 PATTERN_PAGE = 40    # Semgrep pattern matches shown per area
@@ -1243,9 +1245,6 @@ class Toolkit:
         headers = {"Accept": "application/vnd.github.text-match+json", "User-Agent": "cyberplexity-audit"}
         if os.environ.get("GITHUB_TOKEN"):
             headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
-        terms = " OR ".join(f'"{term}"' if " " in term else term for term in BUG_ISSUE_TERMS)
-        query = parse.quote(f"repo:{repository} ({terms})")
-
         def normalize(row):
             return {"lead_id": f"issue-{row.get('number')}", "number": row.get("number"),
                 "title": str(row.get("title") or "")[:200], "state": row.get("state"),
@@ -1258,51 +1257,64 @@ class Toolkit:
                     if isinstance(match, dict) and match.get("property") != "title"][:2],
                 "review_state": "confirm_in_source_and_check_patch_completeness"}
 
-        # Page through every reported issue, not just the first: popular projects have hundreds.
-        leads, failed_first = [], False
-        for page in range(1, ISSUE_LEAD_PAGES + 1):
-            if self.deadline and time.monotonic() >= self.deadline:
-                # Do not sleep through the time budget paging the tracker; stop with what we have.
-                message = "Reported-issue lead search stopped at the time budget; issue leads may be incomplete."
-                with self.lock:
-                    if message not in self.errors:
-                        self.errors.append(message)
-                break
-            url = (f"https://api.github.com/search/issues?per_page=100&page={page}"
-                f"&sort=updated&order=desc&q={query}")
-            if "Authorization" not in headers:
-                with self.forge_pace:
-                    wait = self.forge_last + FORGE_INTERVAL - time.monotonic()
-                    if wait > 0:
-                        time.sleep(wait)
-                    self.forge_last = time.monotonic()
-            started = time.monotonic()
-            event = {"stage": "tracker:bug_leads", "endpoint": "forge", "model": None,
-                "usage": {"cost": {"total_cost": 0.0, "basis": "free_api"}}}
-            try:
-                with request.urlopen(request.Request(url, headers=headers), timeout=30) as response:
-                    items = json.load(response).get("items") or []
-                event["status"] = 200
-            except (error.URLError, TimeoutError, ValueError) as exc:
-                event["status"] = getattr(exc, "code", None)
-                items = None
-                if event["status"] in (403, 429):
-                    message = ("Project tracker search was rate limited; reported-issue leads are incomplete. "
-                        "Set GITHUB_TOKEN to lift the limit.")
-                    with self.lock:
-                        if message not in self.errors:
-                            self.errors.append(message)
-            event["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        def note(message):
             with self.lock:
-                self.events.append(event)
-            if items is None:
-                failed_first = page == 1
+                if message not in self.errors:
+                    self.errors.append(message)
+
+        # GitHub rejects a search with more than five boolean operators, so query the terms in groups
+        # of six (five ORs) and merge; one flat OR of every term would always fail validation (HTTP 422).
+        groups = [BUG_ISSUE_TERMS[i:i + ISSUE_TERMS_PER_QUERY]
+            for i in range(0, len(BUG_ISSUE_TERMS), ISSUE_TERMS_PER_QUERY)]
+        merged, any_success, stop = {}, False, False
+        for group in groups:
+            terms = " OR ".join(f'"{term}"' if " " in term else term for term in group)
+            query = parse.quote(f"repo:{repository} ({terms})")
+            # Page through every reported issue of this group, not just the first: popular projects have hundreds.
+            for page in range(1, ISSUE_LEAD_PAGES + 1):
+                if self.deadline and time.monotonic() >= self.deadline:
+                    note("Reported-issue lead search stopped at the time budget; issue leads may be incomplete.")
+                    stop = True
+                    break
+                url = (f"https://api.github.com/search/issues?per_page=100&page={page}"
+                    f"&sort=updated&order=desc&q={query}")
+                if "Authorization" not in headers:
+                    with self.forge_pace:
+                        wait = self.forge_last + FORGE_INTERVAL - time.monotonic()
+                        if wait > 0:
+                            time.sleep(wait)
+                        self.forge_last = time.monotonic()
+                started = time.monotonic()
+                event = {"stage": "tracker:bug_leads", "endpoint": "forge", "model": None,
+                    "usage": {"cost": {"total_cost": 0.0, "basis": "free_api"}}}
+                try:
+                    with request.urlopen(request.Request(url, headers=headers), timeout=30) as response:
+                        items = json.load(response).get("items") or []
+                    event["status"] = 200
+                except (error.URLError, TimeoutError, ValueError) as exc:
+                    event["status"] = getattr(exc, "code", None)
+                    items = None
+                    if event["status"] in (403, 429):
+                        note("Project tracker search was rate limited; reported-issue leads are incomplete. "
+                            "Set GITHUB_TOKEN to lift the limit.")
+                    elif event["status"] == 422:
+                        note("Project tracker search was rejected as invalid; reported-issue lead mining is unavailable.")
+                event["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+                with self.lock:
+                    self.events.append(event)
+                if items is None:
+                    break
+                any_success = True
+                for row in items:
+                    if isinstance(row, dict) and row.get("number") not in merged:
+                        merged[row["number"]] = normalize(row)
+                if len(items) < 100:
+                    break  # last page of this group
+            if stop:
                 break
-            leads.extend(normalize(row) for row in items if isinstance(row, dict))
-            if len(items) < 100:
-                break  # last page reached
+        leads = list(merged.values())
         with self.lock:
-            if not failed_first:  # a clean run (even an empty one) is cached; a failed first page is retried
+            if any_success:  # a successful run (even an empty one) is cached; a total failure is retried
                 self.bug_leads = leads
         return leads
 

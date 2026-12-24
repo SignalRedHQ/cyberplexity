@@ -175,8 +175,10 @@ class ToolkitTest(unittest.TestCase):
         with patch.dict(audit_context.os.environ, {"GITHUB_TOKEN": "t"}), \
                 patch.object(audit_context.request, "urlopen", return_value=Resp()) as opened:
             leads = kit.tracker_bug_leads()
-            kit.tracker_bug_leads()  # cached: no second request
-        self.assertEqual(opened.call_count, 1)
+            kit.tracker_bug_leads()  # cached: no further requests
+        # One request per term group (GitHub's five-operator limit forces grouping); results merge and dedup.
+        groups = -(-len(audit_context.BUG_ISSUE_TERMS) // audit_context.ISSUE_TERMS_PER_QUERY)
+        self.assertEqual(opened.call_count, groups)
         self.assertEqual([lead["lead_id"] for lead in leads], ["issue-7", "issue-3"])
         self.assertEqual((leads[0]["kind"], leads[1]["kind"]), ("issue", "pull request"))
         self.assertEqual(leads[0]["labels"], ["security"])
@@ -224,9 +226,10 @@ class ToolkitTest(unittest.TestCase):
         with patch.dict(audit_context.os.environ, {"GITHUB_TOKEN": "t"}), \
                 patch.object(audit_context.request, "urlopen", side_effect=opener) as opened:
             leads = kit.tracker_bug_leads()
-        # A full first page triggers a second fetch; a short second page ends it. Nothing capped at 30/100.
-        self.assertEqual(opened.call_count, 2)
-        self.assertEqual(len(leads), 101)
+        # A full first page triggers a second fetch; a short second page ends it — per term group.
+        groups = -(-len(audit_context.BUG_ISSUE_TERMS) // audit_context.ISSUE_TERMS_PER_QUERY)
+        self.assertEqual(opened.call_count, 2 * groups)
+        self.assertEqual(len(leads), 101)  # merged and deduplicated across groups
         self.assertEqual(leads[-1]["number"], 100)
 
     def test_decisions_rank_areas_and_screen_candidates(self):
