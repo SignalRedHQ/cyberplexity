@@ -188,6 +188,25 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual((first["total"], first["next_offset"], [lead["number"] for lead in first["leads"]]),
             (2, 1, [7]))
 
+    def test_tracker_bug_leads_pages_past_the_first_hundred(self):
+        kit = self.toolkit({"search"})
+        kit.forge = "octo/widget"
+        pages = [
+            {"items": [{"number": n, "title": f"issue {n}", "state": "open"} for n in range(100)]},
+            {"items": [{"number": 100, "title": "issue 100", "state": "closed"}]}]
+
+        def opener(req, timeout):
+            page = int(dict(audit_context.parse.parse_qsl(req.full_url.split("?", 1)[1]))["page"])
+            return io.BytesIO(json.dumps(pages[page - 1]).encode())
+
+        with patch.dict(audit_context.os.environ, {"GITHUB_TOKEN": "t"}), \
+                patch.object(audit_context.request, "urlopen", side_effect=opener) as opened:
+            leads = kit.tracker_bug_leads()
+        # A full first page triggers a second fetch; a short second page ends it. Nothing capped at 30/100.
+        self.assertEqual(opened.call_count, 2)
+        self.assertEqual(len(leads), 101)
+        self.assertEqual(leads[-1]["number"], 100)
+
     def test_decisions_rank_areas_and_screen_candidates(self):
 
         catalog = [{"prefix": "app/pages", "file_count": 1, "sample_paths": ["app/pages/content.py"], "priority_score": 20.0},

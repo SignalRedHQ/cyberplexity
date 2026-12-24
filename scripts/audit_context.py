@@ -93,6 +93,9 @@ ISSUE_PAGE = 5       # reported tracker-issue leads shown per area
 # Security-relevant words to mine the project's own issue tracker for reported-but-maybe-unfixed bugs.
 BUG_ISSUE_TERMS = ("security", "vulnerability", "exploit", "overflow", "injection",
     "traversal", "deserial", "ssrf", "rce", "crash", "panic", "segfault", "use after free")
+# Pages of 100 reported issues to fetch; popular projects have hundreds, so one page under-samples.
+# GitHub's issue search caps results at 1000 (ten pages of 100).
+ISSUE_LEAD_PAGES = _env_int("CYBERPLEXITY_ISSUE_LEAD_PAGES", 10, 1, 10)
 HIST_PAGE = 6        # prior security-fix diffs shown per area (diff-heavy)
 DEP_PAGE = 8         # dependency advisories shown per area
 PATTERN_PAGE = 40    # Semgrep pattern matches shown per area
@@ -1239,46 +1242,58 @@ class Toolkit:
         if os.environ.get("GITHUB_TOKEN"):
             headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
         terms = " OR ".join(f'"{term}"' if " " in term else term for term in BUG_ISSUE_TERMS)
-        query = f"repo:{repository} ({terms})"
-        url = ("https://api.github.com/search/issues?per_page=30&sort=updated&order=desc&q="
-            + parse.quote(query))
-        if "Authorization" not in headers:
-            with self.forge_pace:
-                wait = self.forge_last + FORGE_INTERVAL - time.monotonic()
-                if wait > 0:
-                    time.sleep(wait)
-                self.forge_last = time.monotonic()
-        started = time.monotonic()
-        event = {"stage": "tracker:bug_leads", "endpoint": "forge", "model": None,
-            "usage": {"cost": {"total_cost": 0.0, "basis": "free_api"}}}
-        try:
-            with request.urlopen(request.Request(url, headers=headers), timeout=30) as response:
-                rows = json.load(response).get("items") or []
-            event["status"] = 200
-        except (error.URLError, TimeoutError, ValueError) as exc:
-            event["status"] = getattr(exc, "code", None)
-            rows = None
-            if event["status"] in (403, 429):
-                message = ("Project tracker search was rate limited; reported-issue leads are incomplete. "
-                    "Set GITHUB_TOKEN to lift the limit.")
-                with self.lock:
-                    if message not in self.errors:
-                        self.errors.append(message)
-        event["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        leads = [{"lead_id": f"issue-{row.get('number')}", "number": row.get("number"),
-            "title": str(row.get("title") or "")[:200], "state": row.get("state"),
-            "kind": "pull request" if "pull_request" in row else "issue", "url": row.get("html_url"),
-            "opened": str(row.get("created_at") or "")[:10], "updated": str(row.get("updated_at") or "")[:10],
-            "labels": [str(label.get("name") or "")[:40] for label in row.get("labels") or []
-                if isinstance(label, dict)][:6],
-            "matching_text": [" ".join(str(match.get("fragment") or "").split())[:320]
-                for match in row.get("text_matches") or []
-                if isinstance(match, dict) and match.get("property") != "title"][:2],
-            "review_state": "confirm_in_source_and_check_patch_completeness"}
-            for row in rows or [] if isinstance(row, dict)]
+        query = parse.quote(f"repo:{repository} ({terms})")
+
+        def normalize(row):
+            return {"lead_id": f"issue-{row.get('number')}", "number": row.get("number"),
+                "title": str(row.get("title") or "")[:200], "state": row.get("state"),
+                "kind": "pull request" if "pull_request" in row else "issue", "url": row.get("html_url"),
+                "opened": str(row.get("created_at") or "")[:10], "updated": str(row.get("updated_at") or "")[:10],
+                "labels": [str(label.get("name") or "")[:40] for label in row.get("labels") or []
+                    if isinstance(label, dict)][:6],
+                "matching_text": [" ".join(str(match.get("fragment") or "").split())[:320]
+                    for match in row.get("text_matches") or []
+                    if isinstance(match, dict) and match.get("property") != "title"][:2],
+                "review_state": "confirm_in_source_and_check_patch_completeness"}
+
+        # Page through every reported issue, not just the first: popular projects have hundreds.
+        leads, failed_first = [], False
+        for page in range(1, ISSUE_LEAD_PAGES + 1):
+            url = (f"https://api.github.com/search/issues?per_page=100&page={page}"
+                f"&sort=updated&order=desc&q={query}")
+            if "Authorization" not in headers:
+                with self.forge_pace:
+                    wait = self.forge_last + FORGE_INTERVAL - time.monotonic()
+                    if wait > 0:
+                        time.sleep(wait)
+                    self.forge_last = time.monotonic()
+            started = time.monotonic()
+            event = {"stage": "tracker:bug_leads", "endpoint": "forge", "model": None,
+                "usage": {"cost": {"total_cost": 0.0, "basis": "free_api"}}}
+            try:
+                with request.urlopen(request.Request(url, headers=headers), timeout=30) as response:
+                    items = json.load(response).get("items") or []
+                event["status"] = 200
+            except (error.URLError, TimeoutError, ValueError) as exc:
+                event["status"] = getattr(exc, "code", None)
+                items = None
+                if event["status"] in (403, 429):
+                    message = ("Project tracker search was rate limited; reported-issue leads are incomplete. "
+                        "Set GITHUB_TOKEN to lift the limit.")
+                    with self.lock:
+                        if message not in self.errors:
+                            self.errors.append(message)
+            event["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            with self.lock:
+                self.events.append(event)
+            if items is None:
+                failed_first = page == 1
+                break
+            leads.extend(normalize(row) for row in items if isinstance(row, dict))
+            if len(items) < 100:
+                break  # last page reached
         with self.lock:
-            self.events.append(event)
-            if rows is not None:
+            if not failed_first:  # a clean run (even an empty one) is cached; a failed first page is retried
                 self.bug_leads = leads
         return leads
 
