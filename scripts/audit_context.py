@@ -1449,12 +1449,16 @@ class Toolkit:
         mine = (lambda path: path in own) if own else (lambda path: inside(path, prefix))
         context["dependency_advisories"] = [lead for lead in self.dependency_leads()
             if any(mine(site["path"]) for site in lead["possibly_used_at"])]
+        touching_fixes = [fix for fix in self.supply_chain_review()["historical_fix_review"].get("fixes", [])
+            if any(mine(path) for path in fix["changed_paths"])]
+        # Prior fixes touching this area become tracked leads; full diff for the first few, metadata for
+        # the rest. The list is bounded only to keep the prompt sane — completeness is guaranteed by the
+        # coverage report (fixes_in_current_source vs fixes_source_reviewed), which surfaces any left over.
         context["historical_fixes"] = [dict(commit=fix["commit"], title=fix["title"],
-            lead_id=fix["commit"],
-            changed_paths=fix["changed_paths"], symbols=fix["symbols"],
-            diff_excerpt=fix["diff_excerpt"][:5500], review_state="check_patched_and_similar_current_paths")
-            for fix in self.supply_chain_review()["historical_fix_review"].get("fixes", [])
-            if any(mine(path) for path in fix["changed_paths"])][:3]
+            lead_id=fix["commit"], changed_paths=fix["changed_paths"], symbols=fix["symbols"],
+            diff_excerpt=fix["diff_excerpt"][:5500] if index < 6 else "",
+            review_state="check_patched_and_similar_current_paths")
+            for index, fix in enumerate(touching_fixes[:20])]
         if "semgrep" in self.features:
             context["pattern_matches"] = [match for match in self.plans.get(lens, []) if mine(match["path"])][:10]
         if "research" in self.features:

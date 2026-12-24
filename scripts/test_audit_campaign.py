@@ -195,8 +195,10 @@ class CampaignTests(unittest.TestCase):
         cov = report["coverage"]
         # Every scanner finding processed, and each finding carries its decider priority.
         self.assertEqual(cov["scanner_findings"],
-            {"total": 5, "triaged": 4, "complete": False, "high_priority": 1})
+            {"total": 5, "triaged": 4, "complete": False,
+             "by_disposition": {"high_priority": 1, "low": 1}, "high_priority": 1})
         self.assertEqual(report["findings"][0]["scanner_triage_priority"], 4.0)
+        self.assertEqual(report["findings"][0]["scanner_triage_disposition"], "high_priority")
         # Cross-project equivalence is recorded.
         self.assertEqual((cov["cross_project_equivalence"]["assessments"],
             cov["cross_project_equivalence"]["equivalent_found"]), (2, 1))

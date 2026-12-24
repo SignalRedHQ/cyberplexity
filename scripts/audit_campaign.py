@@ -348,13 +348,21 @@ def add_supply_coverage(review, state):
     # Every imported scanner finding is classified by the decider; record that each was processed.
     triage = state.get("scanner_triage") or {}
     priority = triage.get("priority_by_id") or {}
+
+    def disposition(score):
+        return ("likely_false_positive" if score < 1 else "low" if score < 2
+            else "needs_source_review" if score < 3 else "high_priority")
+
     if triage:
         for finding in review.get("findings") or []:
             if isinstance(finding, dict) and finding.get("id") in priority:
                 finding["scanner_triage_priority"] = priority[finding["id"]]
+                finding["scanner_triage_disposition"] = disposition(priority[finding["id"]])
+        dispositions = Counter(disposition(score) for score in priority.values())
         review["coverage"]["scanner_findings"] = {"total": triage.get("total", 0),
             "triaged": triage.get("triaged", 0), "complete": triage.get("complete", False),
-            "high_priority": sum(1 for score in priority.values() if score >= 3)}
+            "by_disposition": dict(dispositions),
+            "high_priority": dispositions["high_priority"]}
         if not triage.get("complete") and triage.get("total"):
             review.setdefault("next_actions", []).append(
                 f"{triage.get('total', 0) - triage.get('triaged', 0)} imported scanner finding(s) were not triaged by the decider; complete the scanner triage.")
@@ -393,6 +401,10 @@ def add_supply_coverage(review, state):
             "fixes_similar_paths_checked": sum("similar_paths" in (lead.get("checks_completed") or [])
                 for lead in reviewed_history),
             "fixes_both_checks_complete": both_checks}
+        unreviewed = len(history.get("fixes") or []) - len(historical_ids & reviewed_lead_ids)
+        if unreviewed > 0:
+            review.setdefault("next_actions", []).append(
+                f"{unreviewed} prior security fix(es) in current source were not reviewed against the current code.")
         incomplete = len(reviewed_history) - both_checks
         if incomplete > 0:
             review.setdefault("next_actions", []).append(
