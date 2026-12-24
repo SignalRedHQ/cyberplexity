@@ -95,20 +95,26 @@ function loadRenderer(){
 
 function renderReport(report){
  const data=document.getElementById('data');
- const previous=data.textContent,app=window.cyberplexityApp;
- const view=app?.view()||[];
- const draw=text=>{
+ const app=window.cyberplexityApp;
+ const view=app?.view()||[],edited=app?.edited();
+ const clear=()=>{
   window.cyberplexityApp?.teardown();
   window.cyberplexityApp=null;
+  data.textContent='';
+ };
+ const draw=(text,dirty=false)=>{
+  clear();
   data.textContent=text;
   window.renderCyberplexityReport();
-  window.cyberplexityApp.restore(view);
+  window.cyberplexityApp.restore(view,dirty);
  };
  try{
   draw(JSON.stringify(report));
  }catch{
-  // An incomplete snapshot must not replace a previously readable report.
-  if(app)draw(previous);
+  // The embedded JSON predates any edits. Serialize the old in-memory copy
+  // only on failure so a normal refresh doesn't duplicate a large report.
+  if(app)draw(app.snapshot(),edited);
+  else clear();
   throw new Error('Unable to display this report. Check that the JSON contains a complete snapshot.');
  }
 }

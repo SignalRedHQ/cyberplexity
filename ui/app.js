@@ -306,7 +306,6 @@ const table=(heads,rows,className='')=>{
 const reader=document.createElement('dialog');
 reader.className='report-reader';
 reader.setAttribute('aria-labelledby','reader-title');
-document.body.append(reader);
 function openReader(button){
  const row=button.closest('tr, .report-item');
  const section=row.closest('.panel')?.querySelector('h2,.disclosure-title')?.textContent||'Report details';
@@ -744,16 +743,23 @@ function downloadJson(data,name){
  link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
  link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
+document.body.append(reader);
 window.onhashchange=route;
 // The live viewer re-runs this script with a newer report; it calls teardown first.
 window.cyberplexityApp={
  edited:()=>reviewEdited,revision:()=>reviewRevision,playing:()=>Boolean(timer),
  view:()=>[...tables].map(([name,table])=>[name,table.read()]),
- restore:view=>{for(const [name,state] of view)tables.get(name)?.restore(state)},
+ snapshot:()=>JSON.stringify(d),
+ restore(view,edited=false){
+  for(const [name,state] of view)tables.get(name)?.restore(state);
+  if(edited)setReviewEdited(true);
+ },
  teardown(){
   setReviewEdited(false);clearInterval(timer);timer=null;
   if(reader.open)reader.close();
   reader.remove();
+  window.onhashchange=null;
+  $('#content').onclick=$('#save').onclick=$('#theme').onclick=null;
  }
 };
 route();

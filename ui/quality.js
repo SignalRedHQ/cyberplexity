@@ -40,6 +40,7 @@ function previousEvidence(item){
  if(typeof prev?.probability==='number')lines.push('Previous score · '+prev.probability.toFixed(3));
  return `<small>${esc([item.change,...lines].join(' · '))}</small>`;
 }
+const unsavedNotice='Unsaved changes. Export JSON before closing the page.';
 let reviewEdited=false;
 let reviewRevision=0;
 function warnOnExit(event){
@@ -49,7 +50,10 @@ function warnOnExit(event){
 function setReviewEdited(value){
  if(value)reviewRevision++;
  reviewEdited=value;
- if(value)window.addEventListener('beforeunload',warnOnExit);
+ if(value){
+  window.addEventListener('beforeunload',warnOnExit);
+  if($('#changes'))$('#changes').textContent=unsavedNotice;
+ }
  else window.removeEventListener('beforeunload',warnOnExit);
 }
 function reviewState(item) {
@@ -75,7 +79,7 @@ function showQuality(){
  const count=priority=>q.items.filter(i=>i.priority===priority).length;
  const metrics=[['First',count('First'),'Score ≥ 0.75'],['Review',count('Review'),'Includes unscored items'],['Later',count('Later'),'Score < 0.35'],['Components',packages.length,q.sbom?'In bill of materials':'No bill supplied']];
  $('#content').insertAdjacentHTML('beforeend',`<div class="metrics">${metrics.map(([label,value,hint],i)=>`<a href="#quality" data-bucket="${i}"><span>${esc(label)}</span><strong>${value}</strong><small>${esc(hint)}</small></a>`).join('')}</div>`+
- comparisonPanel(q)+panel('Review activity',`<p id="activity" aria-live="polite"></p><small>${q.duplicates} duplicates merged · ${q.ignored} unsupported diagnostics skipped · ${esc(scored)}</small><p class="sub" id="changes">${reviewEdited?'Unsaved changes. Export JSON before closing the page.':'Use Export JSON to save review actions for the next run.'}</p>`));
+ comparisonPanel(q)+panel('Review activity',`<p id="activity" aria-live="polite"></p><small>${q.duplicates} duplicates merged · ${q.ignored} unsupported diagnostics skipped · ${esc(scored)}</small><p class="sub" id="changes">${reviewEdited?unsavedNotice:'Use Export JSON to save review actions for the next run.'}</p>`));
  const update=()=>{
    $('#activity').textContent=['Open','In progress','Deferred','Reviewed'].map(s=>q.items.filter(i=>reviewState(i)===s).length+' '+s.toLowerCase()).join(' · ');
  };
@@ -121,7 +125,6 @@ function showQuality(){
     row.status=control.value;
     q.items[row.index].actions.push({status:row.status,at:new Date().toISOString()});
     setReviewEdited(true);
-    $('#changes').textContent='Unsaved changes. Export JSON before closing the page.';
     update();
     refreshRows();
     // A status filter may have moved this entry out of the visible list.

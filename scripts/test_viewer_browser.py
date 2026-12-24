@@ -144,6 +144,36 @@ class ViewerBrowserTest(unittest.TestCase):
         self.assertEqual(row.input_value(), "Deferred")
         self.assertTrue(page.evaluate("window.cyberplexityApp.edited()"))
 
+    def test_failed_manual_refresh_keeps_edit_history_and_export(self):
+        self.viewer("quality")
+        page = self.page
+        page.locator("#more").click()
+        row = page.locator('#list select[data-item="62"]')
+        row.select_option("Deferred")
+        # The file parses, but the incoming data cannot render this section.
+        self.report["quality"]["items"] = [None]
+        self.report["project"] = "Incomplete snapshot"
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#live-refresh").click()
+        page.locator("#live-note").wait_for()
+        self.assertEqual(page.locator("#project").inner_text(), "Sample")
+        self.assertEqual(row.input_value(), "Deferred")
+        self.assertEqual(page.locator("dialog.report-reader").count(), 1)
+        self.assertTrue(page.evaluate("window.cyberplexityApp.edited()"))
+        self.assertIn("Unsaved changes", page.locator("#changes").inner_text())
+        with page.expect_download() as download:
+            page.locator("#save").click()
+        data = json.loads(download.value.path().read_bytes())
+        self.assertEqual(data["quality"]["items"][62]["actions"][-1]["status"], "Deferred")
+        self.assertFalse(page.evaluate("window.cyberplexityApp.edited()"))
+        # A later complete snapshot can still be shown.
+        self.report = example_report()
+        self.report["project"] = "Updated"
+        page.locator("#live-refresh").click()
+        page.locator("#project").filter(has_text="Updated").wait_for()
+        self.assertEqual(row.input_value(), "Open")
+        self.assertTrue(page.locator("#live-note").is_hidden())
+
     def test_table_and_dialog_edits_reach_the_same_export(self):
         self.standalone("quality")
         page = self.page
