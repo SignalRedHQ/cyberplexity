@@ -34,6 +34,14 @@ class RunTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(view_runs.RUNS.clear)
 
+    def test_history_keeps_older_projects_when_other_projects_have_many_runs(self):
+        rows = [(None, {"project": "first", "name": "original", "started": 1})]
+        rows.extend((None, {"project": "second", "name": str(i), "started": i}) for i in range(2, 223))
+        with patch.object(view_runs, "records", return_value=rows):
+            history = view_runs.list_runs(self.reports)
+        self.assertEqual(len(history), len(rows))
+        self.assertEqual(history[-1]["report"], "first/original.json")
+
     def fake(self, body):
         self.binary.write_text("#!/bin/sh\n" + body)
         self.binary.chmod(0o700)

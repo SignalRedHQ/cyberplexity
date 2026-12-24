@@ -50,6 +50,22 @@ class ViewerTest(unittest.TestCase):
                         viewer.create_project(dict(record, repository=url))
                 self.assertEqual(viewer.projects(), [project])
 
+    def test_viewer_uses_same_inclusive_size_limit_for_checkpoints_and_decompressed_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            payload = json.dumps({"schema_version": 8, "text": "x" * 4096}).encode()
+            report = folder / "report.json.gz"
+            report.write_bytes(gzip.compress(payload))
+            checkpoint = folder / "checkpoint.json"
+            checkpoint.write_bytes(payload)
+            with patch.object(viewer.view_progress, "MAX_REPORT_BYTES", len(payload) - 1):
+                with self.assertRaises(viewer.view_progress.ReportTooLarge):
+                    viewer.read_report(report)
+                self.assertIsNone(viewer.view_progress.read_checkpoint(checkpoint))
+            with patch.object(viewer.view_progress, "MAX_REPORT_BYTES", len(payload)):
+                self.assertEqual(viewer.read_report(report)[0], payload)
+                self.assertEqual(viewer.view_progress.read_checkpoint(checkpoint), json.loads(payload))
+
     def test_catalog_and_http_routes(self):
         with tempfile.TemporaryDirectory() as temp:
             reports = Path(temp)
@@ -91,11 +107,15 @@ class ViewerTest(unittest.TestCase):
                         with self.assertRaises(HTTPError) as error:
                             urlopen(base + "/reports/project-a/" + name)
                         self.assertEqual(error.exception.code, 404)
-                    with patch.object(viewer, "MAX_REPORT_BYTES", 12):
-                        self.assertEqual(viewer.catalog()["reports"], [])
+                    with patch.object(viewer.view_progress, "MAX_REPORT_BYTES", 12):
+                        limited = viewer.catalog()
+                        self.assertEqual(limited["reports"], [])
+                        self.assertIn("project-a/sample #1.json.gz", limited["oversized"])
+                        self.assertIn("project-a/review.json", limited["oversized"])
+                        self.assertEqual(limited["size_limit_bytes"], 12)
                         with self.assertRaises(HTTPError) as error:
                             urlopen(base + "/reports/project-a/sample%20%231.json.gz")
-                        self.assertEqual(error.exception.code, 404)
+                        self.assertEqual(error.exception.code, 413)
                     with self.assertRaises(HTTPError) as blocked:
                         urlopen(base + "/reports/project-a/%2e%2e/review.json")
                     self.assertEqual(blocked.exception.code, 404)

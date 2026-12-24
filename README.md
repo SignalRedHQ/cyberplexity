@@ -133,7 +133,7 @@ These are front ends to the same command, not different reviews.
 - **Viewer.** `python3 scripts/view_reports.py`, open `http://127.0.0.1:8765/`, choose **New project**, then **Run review**. The form has a **Where it runs** choice, shows every option under **Advanced options**, says where the key comes from and what will be sent to Perplexity, follows progress and can stop a run it started. It listens on localhost only and runs one review per project at a time.
 - **Terminal.** The command above. It prints the report path when it ends.
 
-Reports from either place appear in the viewer. It accepts schema 8 files under `reports/<project>/` ending in `.json` or `.json.gz` up to 64 MiB after decompression.
+Reports from either place appear in the viewer. It accepts schema 8 files under `reports/<project>/` ending in `.json` or `.json.gz` up to 64 MiB after decompression by default. The viewer lists oversized files separately. For larger reports, run `python3 scripts/view_reports.py --max-report-mib 256`. The same per-file limit applies to live checkpoints.
 
 For optional Breachloom access set `BREACHLOOM_API_URL` and either `BREACHLOOM_API_KEY` or `BREACHLOOM_TOKEN` in `.env` for local runs, or save a credential for the Breachloom host in your Perplexity vault for cloud runs.
 

@@ -86,24 +86,30 @@ function workflowUsage(f){
   return `<div class="flow-usage-row"><div><b>${esc(name)}</b><small>${esc(purpose)}</small></div><div class="flow-usage-track"><i style="width:${100*events.length/max}%"></i></div><strong>${fmt(events.length)} ${events.length===1?'call':'calls'}</strong><span>${price}</span></div>`;
  }).join('')}</div><p class="sub">Call bars share a linear scale. Costs are recorded API charges, excluding local scanner execution and Breachloom. Each tool's row includes its calls from source-audit waves; only the Agent's are listed separately.</p>`;
 }
+function workflowPreview(items,size,label,render,list=false){
+ const group=rows=>list?`<ul>${rows}</ul>`:rows;
+ const preview=items.slice(0,size).map(render).join('');
+ if(items.length<=size)return preview?group(preview):'';
+ return group(preview)+`<details>${disclosure(label,items.length-size,'inventory')}${group(items.slice(size).map(render).join(''))}</details>`;
+}
 function workflowSources(f){
  const batches=r.batches||[];
  const tableRows=batches.map(batch=>[esc(batch.query),esc((batch.named_source_domains||[]).join(', ')||'Unrestricted'),fmt(batch.received),fmt(batch.added)]);
- const sources=(r.references||[]).slice(0,8).map(source=>{
+ const sources=workflowPreview(r.references||[],8,'Additional retained sources',source=>{
   let href='';try{const parsed=new URL(source.url);if(['http:','https:'].includes(parsed.protocol))href=parsed.href;}catch{}
   const title=esc(source.title||source.url||'Untitled source');
   return `<li>${href?`<a href="${esc(href)}" target="_blank" rel="noreferrer noopener">${title} ↗</a>`:title}<small>${esc(source.source_kind||'reference')}</small></li>`;
- }).join('');
+ },true);
  const gate=f.contextAccepted==null?'Context acceptance was not recorded.':`${fmt(f.contextAccepted)} passages accepted by Context from ${fmt(r.context?.candidates||0)} candidates.`;
  const attribution=f.linked.length?`${f.linked.length} source leads contain exact retained Search URLs in their references.`:'No source lead has an exact retained Search URL in its recorded references. The discovery may have shaped questions, but this export cannot prove it caused a finding.';
- return panel('Search → Context evidence gate',`<p class="flow-section-intro">Search narrows the public question space; Context decides which fetched pages can enter the Agent’s evidence set. <b>${esc(gate)}</b></p>${batches.length?table(['Targeted query','Domain','Results','Retained'],tableRows):blank('No targeted Search batches recorded.')}<div class="flow-source-foot"><div><h3>Retained sources</h3>${sources?`<ul>${sources}</ul>`:blank('No source retained.')}</div><div><h3>Attribution check</h3><p>${esc(attribution)}</p></div></div>`);
+ return panel('Search → Context evidence gate',`<p class="flow-section-intro">Search narrows the public question space; Context decides which fetched pages can enter the Agent’s evidence set. <b>${esc(gate)}</b></p>${batches.length?table(['Targeted query','Domain','Results','Retained'],tableRows):blank('No targeted Search batches recorded.')}<div class="flow-source-foot"><div><h3>Retained sources</h3>${sources||blank('No source retained.')}</div><div><h3>Attribution check</h3><p>${esc(attribution)}</p></div></div>`);
 }
 function workflowOutcomes(f){
- const sourceRows=f.candidates.slice(0,6).map(candidate=>{
+ const sourceRows=workflowPreview(f.candidates,6,'Additional records',candidate=>{
   const ref=candidate.references?.[0];const loc=ref?.path?`${ref.path}:${ref.line||''}`:'Source location not recorded';
   const verdict=f.current.find(item=>[...(item.case_ids||[]),...(item.signal_ids||[])].includes(candidate.id));
   return `<article class="flow-lead"><div><span class="flow-lead-id">${esc(candidate.id)}</span><h3>${esc(candidate.title||'Untitled source lead')}</h3><p>${esc(loc)}</p></div><span class="flow-lead-state">${esc(verdict?`Breachloom: ${verdict.status}`:'Runtime unverified')}</span></article>`;
- }).join('');
+ });
  const confirmed=f.current.filter(item=>item.status==='confirmed').length,rejected=f.current.filter(item=>item.status==='rejected').length,proposed=f.current.filter(item=>item.status==='proposed').length;
  return panel('Where insights appeared',`<p class="flow-section-intro">The Agent source campaign produced ${fmt(f.candidates.length)} source-supported leads with line references. Breachloom returned ${confirmed} confirmed, ${rejected} rejected and ${proposed} proposed verdicts for this assessment. ${fmt(f.related.length)} confirmed findings in other same-host assessments have separate provenance.</p>${sourceRows||blank('No source-supported lead recorded.')}<a class="more" href="#bugs">Review findings and proof →</a>`);
 }

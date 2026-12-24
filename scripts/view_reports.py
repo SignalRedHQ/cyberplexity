@@ -7,16 +7,17 @@ import gzip
 import json
 import zlib
 import re
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import view_progress
 import view_runs
 
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "reports"
-MAX_REPORT_BYTES = 64 * 1024 * 1024
 APP_PARTS = {"/*MARKDOWN*/": "vendor/markdown-it.min.js", "/*TRACE*/": "trace.js", "/*BUGS*/": "bugs.js",
              "/*QUALITY*/": "quality.js", "/*ECONOMY*/": "economy.js",
              "/*CONTEXT*/": "context.js", "/*WORKFLOW*/": "workflow.js",
@@ -53,11 +54,11 @@ def reject_nonfinite(value: str):
 def read_report(path: Path, *, metadata_only=False) -> tuple[bytes, str, dict] | None:
     """Use the same acceptance rules for the catalog and direct downloads."""
     try:
+        if path.suffix != ".gz" and path.stat().st_size > view_progress.MAX_REPORT_BYTES:
+            raise view_progress.ReportTooLarge()
         opener = gzip.open if path.suffix == ".gz" else open
         with opener(path, "rb") as stream:
-            payload = stream.read(MAX_REPORT_BYTES + 1)
-        if len(payload) > MAX_REPORT_BYTES:
-            return None
+            payload = view_progress.read_bounded(stream)
         report = json.loads(payload.decode("utf-8-sig"), parse_constant=reject_nonfinite)
         if not isinstance(report, dict) or report.get("schema_version") != 8:
             return None
@@ -74,7 +75,7 @@ def read_report(path: Path, *, metadata_only=False) -> tuple[bytes, str, dict] |
 
 
 def catalog() -> dict:
-    rows = []
+    rows, oversized = [], []
     for path in REPORTS.glob("*/*"):
         relative = path.relative_to(REPORTS)
         try:
@@ -83,14 +84,19 @@ def catalog() -> dict:
             modified = path.stat().st_mtime
         except OSError:
             continue
-        result = read_report(path, metadata_only=True)
+        try:
+            result = read_report(path, metadata_only=True)
+        except view_progress.ReportTooLarge:
+            oversized.append(relative.as_posix())
+            continue
         if result is None:
             continue
         label = path.name.removesuffix(".gz").removesuffix(".json")
         rows.append((relative.parts[0].lower(), -modified, path.name, {
             "project": relative.parts[0], "path": relative.as_posix(),
             "label": label.replace("-", " ").replace("_", " "), "kind": result[1], **result[2]}))
-    return {"reports": [row[-1] for row in sorted(rows, key=lambda row: row[:3])]}
+    return {"reports": [row[-1] for row in sorted(rows, key=lambda row: row[:3])],
+            "oversized": sorted(oversized), "size_limit_bytes": view_progress.MAX_REPORT_BYTES}
 
 
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
@@ -249,7 +255,11 @@ class Handler(BaseHTTPRequestHandler):
             raw = route.removeprefix("/reports/")
             watch = watches.get(unquote(raw))
             path = watch.snapshot() if watch else report_file(raw)
-            result = read_report(path) if path else None
+            try:
+                result = read_report(path) if path else None
+            except view_progress.ReportTooLarge:
+                self.send_error(413, "File exceeds the viewer size limit")
+                return
             if result is None:
                 self.send_error(404)
             else:
@@ -285,7 +295,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--watch-pid", type=int, help="Follow a running local report writer")
+    parser.add_argument("--max-report-mib", type=int, default=view_progress.MAX_REPORT_BYTES // (1024 * 1024),
+                        help="Maximum size of each decompressed report or checkpoint in MiB (default: %(default)s)")
     args = parser.parse_args()
+    if not 1 <= args.max_report_mib <= (sys.maxsize - 1) // (1024 * 1024):
+        parser.error("--max-report-mib must be positive and fit in the address space")
+    view_progress.MAX_REPORT_BYTES = args.max_report_mib * 1024 * 1024
     watch = None
     if args.watch_pid:
         from view_progress import Watch

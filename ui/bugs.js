@@ -135,6 +135,12 @@ function unresolvedGroups(review){
  return {open:rows.filter(row=>row.state!=='duplicate_candidate'),
   duplicates:rows.filter(row=>row.state==='duplicate_candidate')};
 }
+function dependencyPaths(paths){
+ if(!Array.isArray(paths)||!paths.length)return '';
+ const first=paths.slice(0,2).map(esc).join(' · ');
+ const rest=paths.slice(2);
+ return `<small>${first}</small>`+(rest.length?`<details>${disclosure('Additional dependency paths',rest.length,'inventory')}${rest.map(path=>`<small>${esc(path)}</small>`).join('')}</details>`:'');
+}
 function showSecurityBugs(){
  const review=d.security_review,tm=review.threat_model||{},analysis=tm.agent_analysis||{};
  const ideas=analysis.attack_ideas||[],invariants=analysis.invariants||[],findings=review.findings||[];
@@ -283,8 +289,8 @@ function showSecurityBugs(){
     :fix===false?'No automatic fix reported':'Patch version not supplied';
    const url=dep.advisory_url;
    const title=typeof url==='string'&&/^https:\/\//.test(url)?`<a href="${esc(url)}" target="_blank" rel="noreferrer noopener">${esc(f.title)} ↗</a>`:esc(f.title);
-   const paths=(dep.paths||[]).slice(0,2).join(' · ');
-   return [esc(dep.package||f.location?.package||'unknown package')+'<small>'+esc(versions?versions+' installed':'Installed version not in audit output; check lockfile')+' · '+esc(affected)+' affected · '+esc(patchText)+'</small>'+ (paths?'<small>'+esc(paths)+'</small>':''),title,badge(f.reported_severity,true)+'<small>'+esc(f.status)+' · '+esc((f.reachability||'unknown').replaceAll('_',' '))+(dep.dev_only?' · dev dependency':'')+'</small>'];
+   const paths=dependencyPaths(dep.paths);
+   return [esc(dep.package||f.location?.package||'unknown package')+'<small>'+esc(versions?versions+' installed':'Installed version not in audit output; check lockfile')+' · '+esc(affected)+' affected · '+esc(patchText)+'</small>'+ paths,title,badge(f.reported_severity,true)+'<small>'+esc(f.status)+' · '+esc((f.reachability||'unknown').replaceAll('_',' '))+(dep.dev_only?' · dev dependency':'')+'</small>'];
   });
   const preview=rows.slice(0,5),remaining=rows.length>preview.length?`<details>${disclosure('Additional dependency advisories',rows.length-preview.length,'inventory')}${table(['Package and version','Advisory','State'],rows.slice(preview.length))}</details>`:'';
   $('#content').insertAdjacentHTML('beforeend',panel('Dependency advisories',`<p class="sub">${sca.length} imported advisory signals. Installed versions need reachability and impact review; these are not confirmed exploitable paths.</p>${table(['Package and version','Advisory','State'],preview)}${remaining}`));

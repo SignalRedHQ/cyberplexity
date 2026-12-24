@@ -54,3 +54,53 @@ test('coverage panels distinguish recorded zeros and missing receipts',()=>{
  coverage.scanner_findings={triaged:3,total:3};
  assert.equal(ui.scannerCoverageText({coverage},3,0),'3/3 scored by Decider · 0 source-dismissed');
 });
+
+test('area history pages all visits and filters across older pages',()=>{
+ const app=readFileSync(__dirname+'/../ui/app.js','utf8');
+ const nodes={};
+ const section={querySelector:key=>nodes[key]??={value:''}};
+ const ui={...renderer({}),$:()=>({insertAdjacentHTML(){},lastElementChild:section}),formatReportText(){}};
+ runInNewContext(app.slice(app.indexOf('function areaHistory('),app.indexOf('function auditCases(')),ui);
+ const rows=Array.from({length:91},(_,i)=>({prefix:'unit-'+i,wave:1}));
+ rows[5].note='historical record';
+ rows.push({prefix:'unit-5',wave:2});
+ const groups=ui.areaHistory(rows);
+ assert.equal(groups.length,91);
+ assert.deepEqual(Array.from(groups[0],v=>v.wave),[2,1]);
+ ui.pagedTablePanel('History','',['Area'],groups,group=>[group[0].prefix]);
+ const more=nodes['.page-more'],search=nodes['.page-search'],output=nodes['.page-results'];
+ assert.match(nodes['.page-count'].textContent,/40 of 91/);
+ assert.equal(more.hidden,false);
+ more.onclick();more.onclick();
+ assert.equal(more.hidden,true);
+ assert.match(output.innerHTML,/unit-0\b/);
+ search.value='historical record';search.oninput();
+ assert.equal(output.innerHTML,'unit-5');
+ search.value='unit-0';search.oninput();
+ assert.equal(output.innerHTML,'unit-0');
+});
+
+test('references require recorded attribution and preserve the full list',()=>{
+ const app=readFileSync(__dirname+'/../ui/app.js','utf8');
+ const ui={...renderer({}),referenceLink:(_,title)=>title};
+ runInNewContext(app.slice(app.indexOf('function agentReferencePanel('),app.indexOf('function plan(')),ui);
+ const references=Array.from({length:19},(_,i)=>({title:'document-'+i}));
+ const research={suggested_plan:'summary',references};
+ assert.doesNotMatch(ui.agentReferencePanel(research),/document-/);
+ assert.match(ui.agentReferencePanel({...research,agent_references:references}),/document-18/);
+});
+
+test('collapsed records retain the last saved entry and escape path text',()=>{
+ const bugs=readFileSync(__dirname+'/../ui/bugs.js','utf8');
+ const ui={...renderer({}),disclosure:(label,n)=>label+' '+n,esc:v=>String(v).replaceAll('<','&lt;')};
+ runInNewContext(bugs.slice(bugs.indexOf('function dependencyPaths('),bugs.indexOf('function showSecurityBugs(')),ui);
+ const paths=ui.dependencyPaths(['a','b','c','<last>']);
+ assert.match(paths,/Additional dependency paths 2/);
+ assert.match(paths,/&lt;last>/);
+ assert.doesNotMatch(paths,/<last>/);
+ runInNewContext(readFileSync(__dirname+'/../ui/workflow.js','utf8'),ui);
+ const items=Array.from({length:31},(_,i)=>'row-'+i);
+ assert.match(ui.workflowPreview(items,8,'More',String,true),/row-30/);
+ assert.match(ui.workflowPreview(items,6,'More',String),/row-30/);
+ assert.equal(ui.workflowPreview([],8,'More',String,true),'');
+});

@@ -10,6 +10,18 @@
   if(!catalogResponse.ok)throw new Error('Could not load the report list.');
   const catalog=await catalogResponse.json();
   const rows=Array.isArray(catalog.reports)?catalog.reports:[];
+  if(catalog.oversized?.length){
+   const notice=document.createElement('details'),heading=document.createElement('summary');
+   const count=catalog.oversized.length;
+   heading.textContent=`${count} ${count===1?'file exceeds':'files exceed'} the ${catalog.size_limit_bytes/1048576} MiB viewer limit`;
+   const instructions=document.createElement('p');
+   instructions.textContent='Restart the viewer with a larger --max-report-mib value to open these files.';
+   notice.className='panel';notice.append(heading,instructions);
+   for(const path of catalog.oversized){
+    const line=document.createElement('p');line.textContent=path;notice.append(line);
+   }
+   content.before(notice);
+  }
   runView(catalog,params);
   if(projectView(catalog,params,picker,content))return;
   const byProject=new Map();
@@ -26,10 +38,12 @@
   if(!selected){const missing=new Option('Select an available report','',true,true);missing.disabled=true;picker.prepend(missing);}
   else picker.value=selected.path;
 
+  if(catalog.oversized?.includes(requested)&&!selected)throw new Error(sizeNotice(catalog.size_limit_bytes));
   if(!selected)throw new Error('The requested report is unavailable. Select another report above.');
   if(selected.watch)await monitor(selected.path);
   const response=await fetch('/reports/'+selected.path.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
   // A live run's report stays empty until its first checkpoint, so an empty body means "not yet".
+  if(response.status===413)throw new Error(sizeNotice(catalog.size_limit_bytes));
   const body=response.ok?await response.text():'';
   if((!response.ok||!body.trim())&&selected.watch){
    const box=document.createElement('div'),heading=document.createElement('h1'),detail=document.createElement('p');
@@ -88,6 +102,10 @@ async function refreshReport(key,force=false){
  return true;
 }
 
+function sizeNotice(bytes){
+ return `File over ${bytes/1048576} MiB. Restart the viewer with a larger --max-report-mib value.`;
+}
+
 function liveSpendText(p){
  const known=Number.isFinite(p.known_usd)?p.known_usd:p.reported_usd;
  if(!Number.isFinite(known))return 'Spend unavailable';
@@ -137,6 +155,11 @@ async function monitor(key){
    el('spend').textContent=liveSpendText(p);
    const saved=new Date(p.updated*1000).toLocaleTimeString();
    el('saved').textContent=lastActivity(p)+'Checkpoint '+saved;
+   if(p.size_limit_bytes){
+    el('events').textContent=sizeNotice(p.size_limit_bytes);
+    el('count').textContent='Progress data incomplete';
+    bar.removeAttribute('value');
+   }
    el('stop').hidden=!p.stoppable;
    el('logbox').hidden=!p.log&&!p.command;
    el('command').textContent=p.command?p.command.join(' '):'';

@@ -57,9 +57,9 @@ function disclosure(label,count,symbol){
  return `<summary class="disclosure"><span class="disclosure-icon">${icon(symbol)}</span><span class="disclosure-title">${esc(label)}</span><span class="disclosure-count">${fmt(count)}</span></summary>`;
 }
 const isAws=Boolean(d.report_kind==='aws'&&d.aws_audit);
-const hasSecurityReview=Boolean(d.security_review?.threat_model||d.security_review?.findings?.length||d.security_review?.perplexity_audit);
-const hasWorkflow=Boolean(isAws||d.trace?.length||d.security_review?.perplexity_audit?.api_events?.length);
-const nav=isAws?{overview:'Overview',workflow:'Tool workflow',security:'Security review',bugs:'Findings & hypotheses',evidence:'Evidence'}:{overview:'Overview',...(hasWorkflow?{workflow:'Tool workflow'}:{}),...(d.quality?{quality:'Quality & licenses'}:{}),...(d.security_scanners?.reports?.length||d.security_review?.threat_model||d.security_review?.api_specs||d.security_review?.breachloom_validation||d.security_review?.perplexity_audit?{security:'Security review'}:{}),...(hasSecurityReview?{bugs:'Findings & hypotheses'}:d.inventory.rust_files||d.matches.length?{bugs:'Bugs & fixes'}:{}),evidence:'Evidence',inventory:'Inventory',sources:'Sources',plan:'Review plan'};
+const hasSecurityReview=Boolean(d.security_review?.audit_addenda?.length||d.security_review?.threat_model||d.security_review?.findings?.length||d.security_review?.perplexity_audit);
+const hasWorkflow=Boolean(isAws||d.security_review?.audit_addenda?.some(a=>a.api_events?.length)||d.trace?.length||d.security_review?.perplexity_audit?.api_events?.length);
+const nav=isAws?{overview:'Overview',workflow:'Tool workflow',security:'Security review',bugs:'Findings & hypotheses',evidence:'Evidence'}:{overview:'Overview',...(hasWorkflow?{workflow:'Tool workflow'}:{}),...(d.quality?{quality:'Quality & licenses'}:{}),...(hasSecurityReview||d.security_review?.scanner_execution_addenda?.length||d.security_scanners?.reports?.length||d.security_review?.api_specs||d.security_review?.breachloom_validation||d.security_review?.perplexity_audit?{security:'Security review'}:{}),...(hasSecurityReview?{bugs:'Findings & hypotheses'}:d.inventory.rust_files||d.matches.length?{bugs:'Bugs & fixes'}:{}),evidence:'Evidence',inventory:'Inventory',sources:'Sources',plan:'Review plan'};
 symbols.security=symbols.evidence;
 symbols.workflow='M3 12h4l3-5 4 10 3-5h4 M17 3h4v4 M17 17h4v4';
 if(d.game_economy){nav.economy='Game economics (legacy)';symbols.economy=symbols.cost}
@@ -500,6 +500,15 @@ function list(title,rows,category,draw,onFilter,include=()=>true){
  $('#more').onclick=()=>{limit+=50;update()};
  update();
 }
+function areaHistory(rows){
+ const visits=new Map();
+ for(const row of [...rows].reverse()){
+  const key=row.prefix??row;
+  if(!visits.has(key))visits.set(key,[]);
+  visits.get(key).push(row);
+ }
+ return [...visits.values()];
+}
 function pagedTablePanel(name,intro,headers,items,row,tableClass=''){
  $('#content').insertAdjacentHTML('beforeend',panel(name,`${intro}<div class="filters"><input class="page-search" type="search" placeholder="Filter records…" aria-label="Filter ${esc(name)}"></div><p class="page-count"></p><div class="page-results"></div><button class="page-more" type="button">Show 40 more</button>`));
  const section=$('#content').lastElementChild,more=section.querySelector('.page-more'),search=section.querySelector('.page-search');
@@ -532,6 +541,11 @@ function auditCases(cases){
  }
  input.oninput=select.onchange=()=>{limit=40;render()};more.onclick=()=>{limit+=40;render()};render();
 }
+function agentReferencePanel(research){
+ if(research.context||!research.suggested_plan)return '';
+ if(!Array.isArray(research.agent_references))return panel('References supplied to Agent',blank('The report does not identify which references were supplied.'));
+ return panel('References supplied to Agent',table(['No.','Document'],research.agent_references.map((item,i)=>[i+1,referenceLink(item.url,item.title||item.url)])));
+}
 function plan(){
  const prose=text=>`<div class="prose">${esc(text)}</div>`;
  let out=panel('Local review scope',prose(d.scope));
@@ -543,7 +557,7 @@ function plan(){
   if(text)out+=panel(label,prose(text.replaceAll('**','').replace(/^#+ +/gm,'')));
  }
  out+=recommendations()+documentation();
- if(!r.context&&r.suggested_plan&&refs.length)out+=panel('References supplied to Agent',table(['No.','Document'],(r.agent_references||refs.slice(0,10)).map((item,i)=>[i+1,`${referenceLink(item.url,item.title||item.url)}`])));
+ out+=agentReferencePanel(r);
  if(d.advisory_scores)out+=panel('Advisory scores',table(['Evidence signal','Estimate'],Object.entries(d.advisory_scores).map(([k,v])=>[esc(k.replaceAll('_',' ')),v==null?'Unavailable':v.toFixed(3)]))+blank('These scores describe supplied evidence. They do not measure exploitability.'));
  return out;
 }
@@ -576,45 +590,53 @@ function route(){
   $('#content').insertAdjacentHTML('beforeend',panel('Scanner scope and limits',`<p>${esc(securitySummaryText(review))}</p><p>Scanner-reported severity (raw signals): ${Object.entries(sev).sort((a,b)=>(severityOrder[a[0]]??6)-(severityOrder[b[0]]??6)).map(([k,v])=>neutralBadge(k+' '+v)).join(' ')}</p><p>${fmt(checkedCount)} ${checkedCount===1?'file':'files'} checked · ${fmt(review.scope.unreadable_files)} incomplete analyses · ${fmt(review.scope.imported_reports.length)} scanner reports. Scanner ratings do not establish exploitability.</p>`));
   const scannerScopes=review.scanner_execution?.scanner_scopes||[];
   if(scannerScopes.length){
-   const codeqlGap=(review.perplexity_audit?.uncovered_areas||[]).find(g=>String(g).includes('CodeQL'));
    const rows=scannerScopes.map(s=>[esc(s.tool||'scanner')+(s.tool_version?'<small>'+esc(s.tool_version)+'</small>':''),badge(scannerScopeLabel(s),s.state!=='completed'||Boolean(s.reported_errors)),esc(scannerScope(s.scope)||s.lockfile||s.language||'Run scope not supplied'),esc(scannerScopeDetail(s))+(s.reported_errors?'<small>'+fmt(s.reported_errors)+' scanner errors reported</small>':'')+(s.receipt_origin==='operator_supplied_unverified'?'<small>Operator supplied run receipt</small>':'')]);
-   $('#content').insertAdjacentHTML('beforeend',panel('Imported scanner scopes',`<p class="sub">Run status and scope are shown when execution receipts exist. A scanner report alone establishes only its parsed signals. Completed scans still need source triage.</p>${table(['Tool','Execution','Scope','Results'],rows)}${codeqlGap?`<p class="sub">Earlier limit: ${esc(codeqlGap)}</p>`:''}`));
+   $('#content').insertAdjacentHTML('beforeend',panel('Imported scanner scopes',`<p class="sub">Run status and scope are shown when execution receipts exist. A scanner report alone establishes only its parsed signals. Completed scans still need source triage.</p>${table(['Tool','Execution','Scope','Results'],rows)}`));
   }
-  const scannerRuns=(review.scanner_execution_addenda||[]).slice(-2);
-  for(const [index,run] of scannerRuns.entries()){
+  const scannerRuns=review.scanner_execution_addenda||[];
+  for(const [index,run] of [...scannerRuns.entries()].reverse()){
    const scopes=run.scanner_execution?.scanner_scopes||[];
    const valid=scopes.filter(s=>['completed','nonzero_exit'].includes(s.state)&&s.json_valid===true).length;
    const ordered=[...scopes].sort((a,b)=>(a.state==='completed'||a.state==='nonzero_exit'?0:1)-(b.state==='completed'||b.state==='nonzero_exit'?0:1));
    const rows=ordered.map(s=>[esc(s.tool||'scanner'),esc(scannerScope(s.scope)||s.lockfile||s.language||'Run scope not supplied'),badge(scannerScopeLabel(s),s.state!=='completed'||s.json_valid!==true),esc(scannerScopeDetail(s))]);
-   const importText=run.imported_unique_signals==null?'Execution receipts are separate from earlier imported signals.':`${fmt(run.raw_codeql_signals)} CodeQL signals in this run; ${fmt(run.imported_unique_signals)} new signals imported and ${fmt(run.overlapping_existing_signals)} overlapping signals kept once.`;
+   const counts=[];
+   if(run.raw_codeql_signals!=null)counts.push(`${fmt(run.raw_codeql_signals)} CodeQL signals`);
+   if(run.imported_unique_signals!=null)counts.push(`${fmt(run.imported_unique_signals)} new signals imported`);
+   if(run.overlapping_existing_signals!=null)counts.push(`${fmt(run.overlapping_existing_signals)} overlapping signals kept once`);
+   const importText=counts.join(' · ')||'Execution receipts are separate from earlier imported signals.';
    const rest=rows.length>8?`<details>${disclosure('Additional scanner scopes',rows.length-8,'signal')}${table(['Tool','Scope','Execution','Detail'],rows.slice(8))}</details>`:'';
-   const heading=index===scannerRuns.length-1?'Latest pinned scanner run':'Earlier pinned scanner run';
+   const heading=index===scannerRuns.length-1?'Latest pinned scanner run':`Earlier pinned scanner run · ${index+1}`;
    $('#content').insertAdjacentHTML('beforeend',panel(heading,`<p>${fmt(valid)}/${fmt(scopes.length)} scopes produced valid reports. ${esc(importText)}</p>${table(['Tool','Scope','Execution','Detail'],rows.slice(0,8))}${rest}`));
   }
   const sourceCount=review.coverage.source.checked||0;
   $('#content').insertAdjacentHTML('beforeend',panel('Coverage and limits',`<p>Source: ${fmt(sourceCount)} ${sourceCount===1?'file':'files'} checked, ${fmt(review.coverage.source.parsed)} parsed, ${fmt(review.coverage.source.unreadable)} incomplete analyses. Runtime: ${esc(review.coverage.runtime.state.replaceAll('_',' '))}.</p><p>${esc(review.limitations.join(' '))}</p>`));
-  const latestAudit=latestSourceAudit(review);
-  if(latestAudit){
-   const a=latestAudit,c=a.coverage||{};
+  const campaigns=[review.perplexity_audit,...(review.audit_addenda||[])].filter(Boolean);
+  const latestAudit=campaigns.at(-1);
+  for(const [index,a] of [...campaigns.entries()].reverse()){
+   const c=a.coverage||{};
    const cloud=a.execution_environment==='perplexity_agent_sandbox',computer=a.execution_environment==='perplexity_computer_sandbox';
-   const newestByArea=new Map(),visits=new Map();
-   for(const row of a.areas||[]){newestByArea.set(row.prefix,row);visits.set(row.prefix,(visits.get(row.prefix)||0)+1)}
-   const rows=[...newestByArea.values()].slice(-40).map(x=>{
-    const visitsCount=visits.get(x.prefix),pathsCount=x.source_paths_mentioned_in_sandbox?.length||0;
-    const observed=pathsCount?`${fmt(pathsCount)} ${pathsCount===1?'path':'paths'} observed; lines not measured`:'No area paths observed';
-    const state=pathsCount===0&&(cloud||computer)?'visited; no area paths observed':x.gaps?.length?'partially sampled':'sampled; no gaps recorded';
-    return [`<details><summary>${esc(x.prefix)} · ${esc(x.invariants?.length||0)} invariants · ${fmt(visitsCount)} ${visitsCount===1?'visit':'visits'}</summary><small>Latest wave ${esc(x.wave||1)}</small>${(x.invariants||[]).map(item=>`<p>${esc(item)}</p>`).join('')}${(x.gaps||[]).map(item=>`<p class="note warn">Gap: ${esc(item)}</p>`).join('')}</details>`,badge(state,x.gaps?.length>0||pathsCount===0),cloud||computer?esc(observed):esc(x.tool_summary?.read_paths?.length||0)+' files · '+esc(x.tool_summary?.unique_lines_read||0)+' lines',esc(x.gaps?.length||0)+' open gaps'];
-   });
+   const visits=areaHistory(a.areas||[]);
+   const areaRow=history=>{
+    const [x,...earlier]=history,visitsCount=history.length;
+    const pathsCount=cloud||computer?x.source_paths_mentioned_in_sandbox?.length||0:x.tool_summary?.read_paths?.length||0;
+    const observed=pathsCount?`${fmt(pathsCount)} ${pathsCount===1?'path':'paths'} observed · lines not measured`:'No area paths observed';
+    const state=x.state==='failed'?'failed':!pathsCount?'no reads recorded':x.gaps?.length?'partially sampled':'sampled · no gaps recorded';
+    const visit=row=>`<small>Wave ${esc(row.wave??'unknown')} · ${esc(row.state||'status unavailable')}</small>${(row.invariants||[]).map(item=>`<p>${esc(item)}</p>`).join('')}${(row.gaps||[]).map(item=>`<p class="note warn">Gap: ${esc(item)}</p>`).join('')}`;
+    const prior=earlier.length?`<details>${disclosure('Previous visits',earlier.length,'inventory')}${earlier.map(visit).join('')}</details>`:'';
+    return [`<details><summary>${esc(x.prefix)} · ${fmt(visitsCount)} ${visitsCount===1?'visit':'visits'}</summary>${visit(x)}${prior}</details>`,badge(state,x.state==='failed'||x.gaps?.length>0||pathsCount===0),cloud||computer?esc(observed):fmt(pathsCount)+' files · '+fmt(x.tool_summary?.unique_lines_read||0)+' lines',fmt(x.gaps?.length||0)+' gaps'];
+   };
    const validation=a.validation||{};
    const knownTotal=knownAreaTotal(c.areas_discovered,c.areas_touched||0);
    const areaText=knownTotal!==null?`${fmt(c.areas_touched||0)}/${fmt(knownTotal)} areas sampled`:`${fmt(c.areas_touched||0)} areas sampled; repository-wide count not enumerated`;
    const notSampled=knownTotal===null?'not-sampled area count unknown':`${fmt(Math.max(0,knownTotal-(c.areas_touched||0)))} areas not sampled`;
    const openGaps=(a.uncovered_areas||[]).length+(a.areas||[]).reduce((n,area)=>n+(area.gaps||[]).length,0);
-   $('#content').insertAdjacentHTML('beforeend',panel('Latest Perplexity audit campaign',`<p>Wave ${fmt(a.wave)} · ${esc(readableState(a.state||a.status))}. ${esc(auditPathText(a))}; ${areaText}; ${esc(attemptedAreasText(c))}; ${notSampled}. ${fmt(openGaps)} open coverage gaps. Validation: ${esc(readableState(validation.state||c.runtime_validation))}.</p>${table(['Area','Review state','Source reads','Open gaps'],rows)}`));
-  }
-  for(const extra of [review.perplexity_audit,...(review.audit_addenda||[])].filter(row=>row&&row!==latestAudit)){
-   const c=extra.coverage||{},touched=c.areas_touched||0,total=knownAreaTotal(c.areas_discovered,touched),gaps=(extra.uncovered_areas||[]).length+(extra.areas||[]).reduce((n,area)=>n+(area.gaps||[]).length,0);
-   $('#content').insertAdjacentHTML('beforeend',panel('Earlier '+auditLabel(extra),`<p>${total===null?fmt(touched)+' areas sampled; repository-wide count not enumerated':fmt(touched)+'/'+fmt(total)+' areas sampled'} · ${esc(auditPathText(extra))} · ${fmt(gaps)} open gaps. Coverage is tracked separately.${esc(inventoryContrast(extra,latestAudit))}</p>`));
+   const title=a===latestAudit?'Latest Perplexity audit campaign':'Earlier '+auditLabel(a)+' · '+(index+1);
+   const contrast=a===latestAudit?'':esc(inventoryContrast(a,latestAudit));
+   const limits=a.uncovered_areas||[];
+   const notes=limits.length?`<details>${disclosure('Recorded coverage limits',limits.length,'flag')}<ul>${limits.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>`:'';
+   const summary=`<p>Wave ${fmt(a.wave)} · ${esc(readableState(a.state||a.status))}. ${esc(auditPathText(a))}; ${areaText}; ${esc(attemptedAreasText(c))}; ${notSampled}. ${fmt(openGaps)} gap records across all visits. Validation: ${esc(readableState(validation.state||c.runtime_validation))}.${contrast}</p>${notes}`;
+   if(visits.length)pagedTablePanel(title,summary,['Area','Latest state','Latest reads','Latest gaps'],visits,areaRow);
+   else $('#content').insertAdjacentHTML('beforeend',panel(title,summary));
   }
   if(review.threat_model){
    const tm=review.threat_model;

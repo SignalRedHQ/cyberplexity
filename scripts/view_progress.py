@@ -10,6 +10,27 @@ import time
 from spend import billing_summary
 
 
+MAX_REPORT_BYTES = 64 * 1024 * 1024
+
+
+class ReportTooLarge(Exception):
+    """An uncompressed viewer input exceeds the configured size budget."""
+
+
+def read_bounded(stream):
+    data = stream.read(MAX_REPORT_BYTES + 1)
+    if len(data) > MAX_REPORT_BYTES:
+        raise ReportTooLarge()
+    return data
+
+
+def too_large(path):
+    try:
+        return bool(path and not path.is_symlink() and path.stat().st_size > MAX_REPORT_BYTES)
+    except OSError:
+        return False
+
+
 def wave_progress(log, areas):
     wave = total = offset = 0
     for line in log.splitlines():
@@ -57,10 +78,10 @@ def read_checkpoint(path):
         return None
     try:
         with path.open("rb") as stream:
-            if os.fstat(stream.fileno()).st_size > 64 * 1024 * 1024:
+            if os.fstat(stream.fileno()).st_size > MAX_REPORT_BYTES:
                 return None
-            data = json.loads(stream.read(64 * 1024 * 1024))
-    except (OSError, ValueError):
+            data = json.loads(read_bounded(stream))
+    except (OSError, ValueError, ReportTooLarge, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -177,6 +198,7 @@ class Watch:
         path = self.snapshot()
         if self.finished:
             status = "output ready" if path == self.output else "stopped"
+        limited = too_large(self.state) or too_large(self.baseline) or too_large(path)
         state = read_checkpoint(self.state) or {}
         with self.log.open("rb") as stream:
             stream.seek(max(0, os.fstat(stream.fileno()).st_size - 131072))
@@ -188,13 +210,13 @@ class Watch:
         if self.output_billing and self.output_billing["billing"]:
             # The final bill already includes campaign charges.
             billing = billing_fields(self.output_billing, {"api_events": []})
-        elif (self.baseline_billing or {}).get("billing") or state:
+        elif not limited and ((self.baseline_billing or {}).get("billing") or state):
             billing = billing_fields(self.baseline_billing or {}, {"api_events": events, **state})
         else:
             billing = {"reported_usd": None, "unpriced_requests": 0}
         latest = events[-1] if events else {}
         stage = latest.get("stage", "").partition(":")[0]
-        return dict(status=status, last_stage=stage, last_model=latest.get("model"),
+        return dict(status=status, size_limit_bytes=MAX_REPORT_BYTES if limited else None, last_stage=stage, last_model=latest.get("model"),
                     last_endpoint=latest.get("endpoint"), **billing,
                     elapsed=int((self.finished or now)-self.start),
                     tools=tools, updated=int(self.state.stat().st_mtime if state else self.log.stat().st_mtime),

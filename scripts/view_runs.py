@@ -898,7 +898,7 @@ def list_runs(reports):
         if row["status"] == "failed":
             row["log"] = log_tail(path.with_suffix(".stderr.txt"), 1500)
         rows.append(row)
-    return sorted(rows, key=lambda row: -(row["started"] or 0))[:200]
+    return sorted(rows, key=lambda row: -(row["started"] or 0))
 
 
 def progress(watch):
