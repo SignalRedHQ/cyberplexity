@@ -85,6 +85,8 @@ def _env_int(name, default, low, high):
 # the old hard-coded eight-per-lens narrowed pattern discovery with no way to widen it.
 SEMGREP_PLAN_PATTERNS = _env_int("CYBERPLEXITY_SEMGREP_PATTERNS_PER_LENS", 24, 1, 60)
 SEMGREP_MAX_RULES = max(SEMGREP_PLAN_PATTERNS + 4, 12)
+# Areas the decider ranks on a very large checkout; the rest keep their static priority. Configurable.
+DECISION_RANK_AREAS = _env_int("CYBERPLEXITY_DECISION_RANK_AREAS", 480, 80, 4000)
 # USD per million input and output tokens, for endpoints that report tokens but no cost.
 PRICES = {"anthropic/claude-haiku-5-5": (0.10, 0.50), "anthropic/claude-sonnet-5-5": (2.0, 10.0),
     "anthropic/claude-opus-5-5": (4.0, 20.0), "openai/gpt-6-luna": (0.10, 0.50), "google/gemini-3.7-flash": (0.75, 3.75),
@@ -1422,7 +1424,7 @@ class Toolkit:
                 + 6 * min(card["pattern_leads"], 8) + 12 * min(card["scanner_leads"], 5)
                 + 15 * min(card["dependency_leads"], 3)
                 + 12 * min(card["historical_fix_leads"], 3), 1)
-        ordered = sorted(cards, key=lambda card: -card["priority_score"])[:480]
+        ordered = sorted(cards, key=lambda card: -card["priority_score"])[:DECISION_RANK_AREAS]
         for start in range(0, len(ordered) if "decisions" in self.features and len(cards) > 1 else 0, 80):
             shortlist = ordered[start:start + 80]
             state = {"review_lens": lens, "objective": self.brief[:600], "areas": {f"a{index}": {

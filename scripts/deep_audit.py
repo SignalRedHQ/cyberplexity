@@ -40,6 +40,18 @@ class BudgetStop(Exception):
 
 AREA_FILES = 40
 REFERENCE_DRIFT = 6
+
+
+def _env_int(name, default, low, high):
+    try:
+        return max(low, min(high, int(os.environ.get(name, str(default)))))
+    except ValueError:
+        return default
+
+
+# How many candidates one area review may keep. The old hard cap of six silently dropped findings
+# from a candidate-rich area; raise it and make it configurable. Downstream triage and challenge bound cost.
+CANDIDATES_PER_AREA = _env_int("CYBERPLEXITY_CANDIDATES_PER_AREA", 24, 1, 100)
 SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__"}
 EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".php", ".cs", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".proto", ".graphql",
     ".sol", ".vy", ".move", ".cairo"}
@@ -970,7 +982,7 @@ def audit(args):
             expected_leads = {row.get("lead_id") for key in ("dependency_advisories", "historical_fixes")
                 for row in context.get(key, []) if isinstance(row, dict) and row.get("lead_id")}
             lead_reviews, reviewed_leads = [], set()
-            for raw in combined("lead_reviews", 40):
+            for raw in combined("lead_reviews", 64):
                 if not isinstance(raw, dict) or raw.get("lead_id") not in expected_leads:
                     continue
                 lead_id = raw["lead_id"]
@@ -1024,7 +1036,7 @@ def audit(args):
                 area_record.update(model=model, route=route, candidates_by_pass=per_pass,
                     context_leads={key: len(value) for key, value in context.items()})
             pending, seen_ids = [], set()
-            for raw in combined("candidates", 6):
+            for raw in combined("candidates", CANDIDATES_PER_AREA):
                 refs = grounded_refs(raw, inspector)
                 case = enrich_case(raw, prefix, inspector, refs)
                 if case["id"] in judged_ids or case["id"] in seen_ids:
