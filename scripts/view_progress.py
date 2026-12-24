@@ -1,27 +1,17 @@
 """Read-only local viewer attachment to an existing report writer."""
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import time
+import zlib
 
+from report_files import MIB, ReportTooLarge, read_json_file
 from spend import billing_summary
 
 
-MAX_REPORT_BYTES = 64 * 1024 * 1024
-
-
-class ReportTooLarge(Exception):
-    """An uncompressed viewer input exceeds the configured size budget."""
-
-
-def read_bounded(stream):
-    data = stream.read(MAX_REPORT_BYTES + 1)
-    if len(data) > MAX_REPORT_BYTES:
-        raise ReportTooLarge()
-    return data
+MAX_REPORT_BYTES = 64 * MIB
 
 
 def too_large(path):
@@ -77,11 +67,8 @@ def read_checkpoint(path):
     if not path or path.is_symlink() or not path.is_file():
         return None
     try:
-        with path.open("rb") as stream:
-            if os.fstat(stream.fileno()).st_size > MAX_REPORT_BYTES:
-                return None
-            data = json.loads(read_bounded(stream))
-    except (OSError, ValueError, ReportTooLarge, RecursionError):
+        _, data = read_json_file(path, MAX_REPORT_BYTES)
+    except (OSError, EOFError, ValueError, ReportTooLarge, RecursionError, zlib.error):
         return None
     return data if isinstance(data, dict) else None
 

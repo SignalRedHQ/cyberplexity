@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
-import zlib
 import re
-import sys
+import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from report_files import MIB, limit_mib, read_json_file
 import view_progress
 import view_runs
 
@@ -52,54 +52,70 @@ def report_file(raw: str) -> Path | None:
 
 
 
-def reject_nonfinite(value: str):
-    raise ValueError("Non-finite number in JSON")
-
-
 def read_report(path: Path, *, metadata_only=False) -> tuple[bytes, str, dict] | None:
     """Use the same acceptance rules for the catalog and direct downloads."""
     try:
-        if path.suffix != ".gz" and path.stat().st_size > view_progress.MAX_REPORT_BYTES:
-            raise view_progress.ReportTooLarge()
-        opener = gzip.open if path.suffix == ".gz" else open
-        with opener(path, "rb") as stream:
-            payload = view_progress.read_bounded(stream)
-        report = json.loads(payload.decode("utf-8-sig"), parse_constant=reject_nonfinite)
+        payload, report = read_json_file(path, view_progress.MAX_REPORT_BYTES)
         if not isinstance(report, dict) or report.get("schema_version") != 8:
             return None
-        review = report.get("security_review") or {}
-        audits = [review.get("perplexity_audit"), *(review.get("audit_addenda") or [])] if isinstance(review, dict) else []
-        latest = next((item for item in reversed(audits) if isinstance(item, dict)), {})
-        validation = review.get("breachloom_validation") if isinstance(review, dict) else None
-        meta = {"source_campaign_state": latest.get("state") or latest.get("status"),
+        review = report.get("security_review")
+        review = review if isinstance(review, dict) else {}
+        audits = review.get("audit_addenda")
+        latest = next((item for item in reversed(audits) if isinstance(item, dict)), None) if isinstance(audits, list) else None
+        latest = latest or review.get("perplexity_audit")
+        state = (latest.get("state") or latest.get("status")) if isinstance(latest, dict) else None
+        validation = review.get("breachloom_validation")
+        status = validation.get("audit_status") if isinstance(validation, dict) else None
+        meta = {"source_campaign_state": state if isinstance(state, str) else None,
                 "breachloom_attached": isinstance(validation, dict),
-                "breachloom_status": validation.get("audit_status") if isinstance(validation, dict) else None}
+                "breachloom_status": status if isinstance(status, str) else None}
         return (b"" if metadata_only else payload), "AWS audit" if report.get("report_kind") == "aws" else "Source review", meta
     except (OSError, EOFError, ValueError, RecursionError, zlib.error):
         return None
 
 
+# One metadata entry per current file. Never retain report bodies or serve a
+# cached download. Serialize concurrent library refreshes to avoid duplicate reads.
+_catalog_lock = threading.Lock()
+_catalog_entries = {}
+_oversized = object()
+
+
 def catalog() -> dict:
-    rows, oversized = [], []
+    with _catalog_lock:
+        return _list_reports()
+
+
+def _list_reports() -> dict:
+    rows, oversized, current = [], [], {}
     for path in REPORTS.glob("*/*"):
         relative = path.relative_to(REPORTS)
         try:
             if not is_report_path(path):
                 continue
-            modified = path.stat().st_mtime
+            info = path.stat()
         except OSError:
             continue
-        try:
-            result = read_report(path, metadata_only=True)
-        except view_progress.ReportTooLarge:
+        key = (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+               view_progress.MAX_REPORT_BYTES)
+        result = _catalog_entries.get(key)
+        if result is None:
+            try:
+                result = read_report(path, metadata_only=True)
+            except view_progress.ReportTooLarge:
+                result = _oversized
+        if result is None:
+            continue  # Invalid or partial files are retried on the next refresh.
+        current[key] = result
+        if result is _oversized:
             oversized.append(relative.as_posix())
             continue
-        if result is None:
-            continue
         label = path.name.removesuffix(".gz").removesuffix(".json")
-        rows.append((relative.parts[0].lower(), -modified, path.name, {
+        rows.append((relative.parts[0].lower(), -info.st_mtime, path.name, {
             "project": relative.parts[0], "path": relative.as_posix(),
             "label": label.replace("-", " ").replace("_", " "), "kind": result[1], **result[2]}))
+    _catalog_entries.clear()
+    _catalog_entries.update(current)
     return {"reports": [row[-1] for row in sorted(rows, key=lambda row: row[:3])],
             "oversized": sorted(oversized), "size_limit_bytes": view_progress.MAX_REPORT_BYTES}
 
@@ -299,12 +315,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--watch-pid", type=int, help="Follow a running local report writer")
-    parser.add_argument("--max-report-mib", type=int, default=view_progress.MAX_REPORT_BYTES // (1024 * 1024),
+    parser.add_argument("--max-report-mib", type=limit_mib, default=view_progress.MAX_REPORT_BYTES // MIB,
                         help="Maximum size of each decompressed report or checkpoint in MiB (default: %(default)s)")
     args = parser.parse_args()
-    if not 1 <= args.max_report_mib <= (sys.maxsize - 1) // (1024 * 1024):
-        parser.error("--max-report-mib must be positive and fit in the address space")
-    view_progress.MAX_REPORT_BYTES = args.max_report_mib * 1024 * 1024
+    view_progress.MAX_REPORT_BYTES = args.max_report_mib * MIB
     watch = None
     if args.watch_pid:
         from view_progress import Watch

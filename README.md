@@ -139,6 +139,14 @@ For optional Breachloom access set `BREACHLOOM_API_URL` and either `BREACHLOOM_A
 
 ## Reading the report
 
+To open a saved report without a server, export a self-contained HTML file.
+
+```sh
+python3 scripts/render_report_html.py --report reports/example/review.json.gz --output review.html
+```
+
+The exporter accepts `.json` and `.json.gz`. Its default limit is 128 MiB after decompression. Use `--max-report-mib` to change it. Treat the HTML as private because it contains the report data.
+
 Review plan groups unsupported version changes under **Excluded advice** when the referenced package, manifest and action disagree or lack evidence. The check establishes package identity only. Verify the proposed version separately. **Export JSON** retains the original evidence, including excluded text. The harness rejects upgrade recommendations for packages absent from the reviewed manifests.
 
 ### How a source-audit wave uses Perplexity

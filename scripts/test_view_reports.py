@@ -1,6 +1,7 @@
 import gzip
 import importlib.util
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -17,6 +18,46 @@ SPEC.loader.exec_module(viewer)
 
 
 class ViewerTest(unittest.TestCase):
+    def test_catalog_reuses_only_metadata_and_invalidates_changed_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "sample"
+            folder.mkdir()
+            path = folder / "saved.json.gz"
+            data = {"schema_version": 8, "security_review": {"perplexity_audit": {"state": "first"}}}
+            path.write_bytes(gzip.compress(json.dumps(data).encode()))
+            with patch.object(viewer, "REPORTS", root), patch.object(viewer, "read_report", wraps=viewer.read_report) as read:
+                self.assertEqual(viewer.catalog()["reports"][0]["source_campaign_state"], "first")
+                self.assertEqual(viewer.catalog()["reports"][0]["source_campaign_state"], "first")
+                self.assertEqual(read.call_count, 1)
+                self.assertEqual(read.call_args.kwargs, {"metadata_only": True})
+                self.assertEqual(json.loads(viewer.read_report(path)[0]), data)
+                self.assertEqual(read.call_count, 2)
+                old = path.stat()
+                replacement = folder / "next.gz"
+                data["security_review"]["perplexity_audit"]["state"] = "other"
+                replacement.write_bytes(gzip.compress(json.dumps(data).encode()))
+                os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+                replacement.replace(path)
+                self.assertEqual(viewer.catalog()["reports"][0]["source_campaign_state"], "other")
+                self.assertEqual(read.call_count, 3)
+                path.unlink()
+                self.assertEqual(viewer.catalog()["reports"], [])
+                self.assertFalse(viewer._catalog_entries)
+
+    def test_partial_file_does_not_hide_the_rest_of_the_library(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "sample"
+            folder.mkdir()
+            (folder / "legacy.json").write_text('{"schema_version":8,"security_review":{"audit_addenda":7}}')
+            pending = folder / "pending.json"
+            pending.write_text('{"schema_version":')
+            with patch.object(viewer, "REPORTS", root):
+                self.assertEqual([row["label"] for row in viewer.catalog()["reports"]], ["legacy"])
+                pending.write_text('{"schema_version":8}')
+                self.assertEqual(len(viewer.catalog()["reports"]), 2)
+
     def test_catalog_keeps_process_and_audit_states_distinct(self):
         with tempfile.TemporaryDirectory() as temp:
             reports = Path(temp)
@@ -106,6 +147,7 @@ class ViewerTest(unittest.TestCase):
                     for name in ("array.json", "invalid-number.json", "partial.json", "state.json", "broken.json.gz"):
                         with self.assertRaises(HTTPError) as error:
                             urlopen(base + "/reports/project-a/" + name)
+                        self.addCleanup(error.exception.close)
                         self.assertEqual(error.exception.code, 404)
                     with patch.object(viewer.view_progress, "MAX_REPORT_BYTES", 12):
                         limited = viewer.catalog()
@@ -115,12 +157,15 @@ class ViewerTest(unittest.TestCase):
                         self.assertEqual(limited["size_limit_bytes"], 12)
                         with self.assertRaises(HTTPError) as error:
                             urlopen(base + "/reports/project-a/sample%20%231.json.gz")
+                        self.addCleanup(error.exception.close)
                         self.assertEqual(error.exception.code, 413)
                     with self.assertRaises(HTTPError) as blocked:
                         urlopen(base + "/reports/project-a/%2e%2e/review.json")
+                    self.addCleanup(blocked.exception.close)
                     self.assertEqual(blocked.exception.code, 404)
                     with self.assertRaises(HTTPError) as blocked_host:
                         urlopen(Request(base + "/api/reports", headers={"Host": "attacker.example"}))
+                    self.addCleanup(blocked_host.exception.close)
                     self.assertEqual(blocked_host.exception.code, 403)
                 finally:
                     server.shutdown()
