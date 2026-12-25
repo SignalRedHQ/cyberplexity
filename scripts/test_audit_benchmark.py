@@ -56,7 +56,7 @@ class BenchmarkScoreTests(unittest.TestCase):
             self.assertLessEqual(first, last)
         # The AI pack's own signal terms appear in at least three fixture files, so the specialist activates.
         terms = json.loads((audit_benchmark.ROOT / "skills/ai-ml-security/section.json").read_text())["signal_terms"]
-        signal_files = sum(1 for path in project.glob("*.py")
+        signal_files = sum(1 for path in project.rglob("*.py")
             if any(term in path.read_text().lower() for term in terms))
         self.assertGreaterEqual(signal_files, 3)
 

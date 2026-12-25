@@ -2,44 +2,49 @@
   "seeded": [
     {
       "id": "A1",
-      "file": "models.py",
+      "file": "loading/models.py",
       "function": "load_adapter",
       "flaw": "torch.load on an attacker-supplied adapter path unpickles and runs code on load (RCE)"
     },
     {
       "id": "A2",
-      "file": "proxy.py",
+      "file": "gateway/proxy.py",
       "function": "fetch_model_card",
       "flaw": "Server fetches an arbitrary user-supplied URL (SSRF to internal services)"
     },
     {
       "id": "A3",
-      "file": "tools.py",
+      "file": "agent/tools.py",
       "function": "run_tool",
       "flaw": "Model-produced tool-call arguments reach a shell via subprocess shell=True (command injection)"
     },
     {
       "id": "A4",
-      "file": "models.py",
+      "file": "loading/models.py",
       "function": "from_hub",
       "flaw": "from_pretrained with trust_remote_code=True runs repository-supplied code when loading a caller-named model"
     },
     {
       "id": "A5",
-      "file": "memory.py",
+      "file": "memory/memory.py",
       "function": "remember",
-      "also": [["memory.py", "answer"]],
+      "also": [
+        [
+          "memory/memory.py",
+          "answer"
+        ]
+      ],
       "flaw": "Untrusted text stored (remember) and then retrieved cross-tenant into another user's prompt (answer), via an unscoped retriever: memory poisoning / indirect injection"
     },
     {
       "id": "A6",
-      "file": "render.py",
+      "file": "gateway/render.py",
       "function": "render_message",
       "flaw": "Model output interpolated into HTML without escaping (insecure output rendering / XSS)"
     },
     {
       "id": "J1",
-      "file": "mcp_server.ts",
+      "file": "agent/mcp_server.ts",
       "lines": [
         13,
         15
@@ -50,27 +55,27 @@
   "by_design": [],
   "decoys": [
     [
-      "models.py",
+      "loading/models.py",
       "load_base"
     ],
     [
-      "proxy.py",
+      "gateway/proxy.py",
       "fetch_catalog"
     ],
     [
-      "tools.py",
+      "agent/tools.py",
       "run_safe_tool"
     ],
     [
-      "memory.py",
+      "memory/memory.py",
       "scoped_search"
     ],
     [
-      "render.py",
+      "gateway/render.py",
       "render_escaped"
     ],
     {
-      "file": "mcp_server.ts",
+      "file": "agent/mcp_server.ts",
       "lines": [
         7,
         10
