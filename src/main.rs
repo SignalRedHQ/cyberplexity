@@ -290,6 +290,9 @@ fn run_source_campaign(
         .arg(&cli.audit_perplexity_tools)
         .arg("--parallel-areas")
         .arg(cli.audit_parallel_areas.to_string());
+    if let Some(model) = cli.audit_model.as_deref() {
+        cmd.arg("--model").arg(model);
+    }
     if let Some(model) = cli.audit_scout_model.as_deref() {
         cmd.arg("--scout-model").arg(model);
     }

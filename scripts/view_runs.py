@@ -71,6 +71,8 @@ OPTIONS = [
     _o("audit-perplexity-tools", "text", "Perplexity context tools", AUDIT,
        "all, none, or a comma list of embeddings, search, research, semgrep, decisions, routing, cache.", modes=FULL),
     _n("audit-parallel-areas", "Areas audited at once", AUDIT, 1, 16, 4, modes=FULL),
+    _o("audit-model", "text", "Main source-audit model", AUDIT,
+       "Maps, challenges and reviews each area. Defaults to the campaign's built-in main model.", modes=FULL),
     _o("audit-scout-model", "text", "Scout model for discovery", AUDIT,
        "Discovery passes run on this cheaper model; the main model challenges and reviews.", modes=FULL),
     _o("audit-focus-prefix", "list", "Focus on paths", AUDIT,
