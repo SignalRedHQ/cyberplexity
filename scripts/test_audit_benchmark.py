@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 import audit_benchmark
+import deep_audit
 
 
 class BenchmarkScoreTests(unittest.TestCase):
@@ -59,6 +60,14 @@ class BenchmarkScoreTests(unittest.TestCase):
         signal_files = sum(1 for path in project.rglob("*.py")
             if any(term in path.read_text().lower() for term in terms))
         self.assertGreaterEqual(signal_files, 3)
+
+    def test_aigate_fixture_splits_into_several_areas(self):
+        # Module subdirectories make each component its own audit area with its own tool-call budget,
+        # instead of all seven seeded flaws competing for one flat area's cap (the measured 3/7 ceiling).
+        project = audit_benchmark.ROOT / "benchmarks" / "aigate"
+        paths = sorted(str(p.relative_to(project)) for p in project.rglob("*") if p.suffix in (".py", ".ts"))
+        areas = deep_audit.choose_areas(paths, "", {}, 100, [])[0]
+        self.assertGreaterEqual(len(areas), 4)
 
     def test_summarize_ranks_by_recall_then_cost(self):
         results = [
