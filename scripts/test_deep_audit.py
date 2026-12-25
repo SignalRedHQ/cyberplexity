@@ -9,6 +9,17 @@ import deep_audit
 
 
 class AuditEvidenceTests(unittest.TestCase):
+    def test_list_project_files_paginates(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            paths = ["f%03d.py" % i for i in range(250)]
+            insp = deep_audit.Inspector(Path(temp), paths, 50)
+            first = insp.call("list_project_files", {"prefix": "", "offset": 0})
+            self.assertEqual((len(first["paths"]), first["total"], first["next_offset"]), (100, 250, 100))
+            last = insp.call("list_project_files", {"prefix": "", "offset": 200})
+            self.assertEqual((len(last["paths"]), last["next_offset"], last["omitted"]), (50, None, 0))
+
     def test_source_paths_includes_dependency_manifests(self):
         import tempfile
         from pathlib import Path

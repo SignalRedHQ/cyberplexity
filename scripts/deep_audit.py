@@ -49,8 +49,8 @@ EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb",
 MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "package.json", "go.mod", "Cargo.toml", "Pipfile", "build.gradle"}
 RISK_WORDS = ("auth", "access", "permission", "role", "wallet", "payment", "billing", "credit", "settle", "payout", "transfer", "admin", "proxy", "webhook", "upload", "file", "secret", "token")
 TOOLS = [
-    {"type": "function", "name": "list_project_files", "description": "List real source paths under a directory prefix. Read-only.",
-     "parameters": {"type": "object", "properties": {"prefix": {"type": "string"}}, "required": ["prefix"], "additionalProperties": False}, "strict": True},
+    {"type": "function", "name": "list_project_files", "description": "List real source paths under a directory prefix. Returns a page with total and next_offset; call again with that offset for the rest. Read-only.",
+     "parameters": {"type": "object", "properties": {"prefix": {"type": "string"}, "offset": {"type": "integer"}}, "required": ["prefix"], "additionalProperties": False}, "strict": True},
     {"type": "function", "name": "search_project_code", "description": "Literal search in local source. Supply a directory prefix or empty string. Returns bounded path, line, snippet matches. Read-only.",
      "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "prefix": {"type": "string"}, "case_sensitive": {"type": "boolean"}}, "required": ["query", "prefix", "case_sensitive"], "additionalProperties": False}, "strict": True},
     {"type": "function", "name": "read_project_code", "description": "Read up to 100 numbered lines from one real source path. Read-only.",
@@ -316,7 +316,14 @@ class Inspector:
             return {"error": "invalid prefix"}
         if name == "list_project_files":
             matched = sorted(p for p in self.paths if p.startswith(prefix))
-            result = {"paths": matched[:100], "omitted": max(0, len(matched)-100)}
+            try:
+                offset = max(0, int(args.get("offset") or 0))
+            except (TypeError, ValueError):
+                offset = 0
+            page = matched[offset:offset + 100]
+            result = {"paths": page, "total": len(matched), "offset": offset,
+                "next_offset": offset + len(page) if offset + len(page) < len(matched) else None,
+                "omitted": max(0, len(matched) - offset - len(page))}
         elif name == "search_project_code":
             needle = str(args.get("query") or "")
             if not 2 <= len(needle) <= 120 or "\n" in needle:
