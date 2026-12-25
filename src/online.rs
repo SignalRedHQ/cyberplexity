@@ -352,12 +352,35 @@ impl Session {
         if answer.trim().is_empty() {
             return Err("The selection agent returned an empty response.");
         }
-        let result: Value = serde_json::from_str(answer)
-            .map_err(|_| "The selection agent returned invalid JSON.")?;
+        let result =
+            Self::lenient_json(answer).ok_or("The selection agent returned invalid JSON.")?;
         if result["decisions"].as_array().is_none_or(Vec::is_empty) {
             return Err("The selection agent returned no decisions.");
         }
         Ok(result)
+    }
+
+    /// Parse model JSON that a smaller model may have wrapped in a markdown fence or trailing prose,
+    /// so specialist-section selection does not silently fall back just because the JSON was fenced.
+    fn lenient_json(answer: &str) -> Option<Value> {
+        let answer = answer.trim();
+        if let Ok(value) = serde_json::from_str::<Value>(answer) {
+            return Some(value);
+        }
+        let stripped = answer
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_matches('`')
+            .trim();
+        if let Ok(value) = serde_json::from_str::<Value>(stripped) {
+            return Some(value);
+        }
+        // Last resort: the outermost object, ignoring any prose around it.
+        let start = answer.find('{')?;
+        let end = answer.rfind('}')?;
+        (end > start)
+            .then(|| serde_json::from_str::<Value>(&answer[start..=end]).ok())
+            .flatten()
     }
 
     pub fn review_special_section(
@@ -1186,6 +1209,16 @@ mod tests {
         assert!(Session::parse_section_decisions(
             r#"{"decisions":[{"id":"example","activate":false,"evidence_ids":[],"reason":"Not applicable"}]}"#
         ).is_ok());
+    }
+    #[test]
+    fn selector_json_is_accepted_when_fenced_or_wrapped_in_prose() {
+        // A smaller model often fences its JSON or adds a sentence; those must still parse,
+        // or the specialist pack silently fails to activate.
+        let decision = r#"{"decisions":[{"id":"ai-ml-security","activate":true,"evidence_ids":["S-1"],"reason":"ok"}]}"#;
+        let fenced = format!("```json\n{decision}\n```");
+        let prose = format!("Here is my decision:\n{decision}\nDone.");
+        assert!(Session::parse_section_decisions(&fenced).is_ok());
+        assert!(Session::parse_section_decisions(&prose).is_ok());
     }
     #[test]
     fn spend_cutoff_counts_prices_and_estimates_before_the_next_request() {
