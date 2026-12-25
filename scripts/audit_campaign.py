@@ -141,6 +141,16 @@ def area_relevance(area, brief, lens_index=None):
     return (len(path_terms & brief_terms), len(path_terms & lens_terms), area["priority_score"])
 
 
+def low_value_revisits(ranked, visited_prefixes, wanted):
+    """Area prefixes the Decider scored very unlikely to hold a flaw, to drop from this wave — but
+    only once they have already had an audit pass. Skipping a whole area's first pass is
+    under-sampling (the Decider can be wrong, and an unseen area is the cheapest coverage left); a
+    low score only justifies not revisiting it. A focused (wanted) area is never dropped."""
+    return [area["prefix"] for area in ranked
+        if area.get("decision_score", 9) < SKIP_AREA_BELOW
+        and not wanted(area["prefix"]) and area["prefix"] in visited_prefixes]
+
+
 def schedule(areas, history, count, wave, brief="", lens_index=None, focus_prefix=()):
     def focused(area):
         prefix = area["prefix"]
@@ -761,10 +771,12 @@ def run(args):
         if budget.reached:
             state["wave"] -= 1
             break
-        # Decisions judged these very unlikely to hold a flaw: spend the wave elsewhere, and say so.
+        # Decisions judged these very unlikely to hold a flaw: stop revisiting them and say so. An
+        # area that has not been audited even once is kept, so the no-progress pause can never fire
+        # while whole areas remain unseen (that would be under-sampling).
         wanted = lambda prefix: any(prefix == focus or prefix.startswith(focus.rstrip("/") + "/") for focus in args.focus_prefix)
-        unlikely = [area["prefix"] for area in ranked
-            if area.get("decision_score", 9) < SKIP_AREA_BELOW and not wanted(area["prefix"])]
+        visited_prefixes = {row["prefix"] for row in state["areas"] if row.get("state") not in UNANSWERED}
+        unlikely = low_value_revisits(ranked, visited_prefixes, wanted)
         if unlikely and len(unlikely) < len(ranked):
             ranked = [area for area in ranked if area["prefix"] not in unlikely]
             state["areas_deprioritized_by_decisions"] = sorted(set(state.get("areas_deprioritized_by_decisions", [])) | set(unlikely))

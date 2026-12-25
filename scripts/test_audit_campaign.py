@@ -199,6 +199,17 @@ class CampaignTests(unittest.TestCase):
         # No scanner/historical/equivalence dimension appears when those reviews did not run.
         self.assertNotIn("scanner_findings", ledger["dimensions"])
 
+    def test_low_value_revisits_spares_unseen_areas(self):
+        ranked = [{"prefix": "a", "decision_score": 0.3}, {"prefix": "b", "decision_score": 0.3},
+                  {"prefix": "c", "decision_score": 2.0}, {"prefix": "d", "decision_score": 0.3}]
+        visited = {"a", "d"}            # a and d have had a pass; b and c are unseen
+        wanted = lambda prefix: prefix == "d"  # d was explicitly focused
+        dropped = audit_campaign.low_value_revisits(ranked, visited, wanted)
+        # a: low score, visited, not focused -> dropped from revisits.
+        # b: low score but unseen -> kept (a first pass is not under-sampling we skip).
+        # c: high score -> kept. d: focused -> kept despite low score.
+        self.assertEqual(set(dropped), {"a"})
+
     def test_candidate_novelty_coverage_flags_unchecked(self):
         state = {"scanner_triage": {}, "areas": [], "source_supported_candidates": [
             {"id": "C1", "triage": {"public_checked": True}},
