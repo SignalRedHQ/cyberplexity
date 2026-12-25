@@ -260,6 +260,30 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(state["stagnant_waves"], 1)  # Only the focused area is eligible.
         self.assertEqual(state["last_wave_progress"]["new_source_candidates"], 0)
 
+    def test_deeper_reads_progress_but_overlapping_and_repeated_reads_do_not(self):
+        def row(prefix, spans):
+            return {"prefix": prefix, "state": "sampled_with_gaps",
+                "tool_summary": {"read_paths": ["shared.py"], "read_spans": {"shared.py": spans}}}
+        state = {"areas": [row("src/one", [[1, 10]]), row("src/two", [[8, 20]])],
+            "source_supported_candidates": [], "stagnant_waves": 1}
+        eligible = [{"prefix": "src/one"}, {"prefix": "src/two"}]
+        state["areas"].append(row("src/one", [[15, 30], [25, 35], [1, 10]]))
+        audit_campaign.record_wave_progress(state, 2, 0, eligible)
+        self.assertEqual(state["last_wave_progress"]["new_source_files"], 0)
+        self.assertEqual(state["last_wave_progress"]["new_area_passes"], 0)
+        self.assertEqual(state["last_wave_progress"]["new_source_lines"], 15)
+        self.assertEqual(state["stagnant_waves"], 0)
+        state["areas"].append(row("src/two", [[1, 35]]))
+        audit_campaign.record_wave_progress(state, 3, 0, eligible)
+        self.assertEqual(state["last_wave_progress"]["new_source_lines"], 0)
+        self.assertEqual(state["stagnant_waves"], 1)
+
+    def test_recorded_lines_handle_large_disjoint_ranges_and_legacy_summaries(self):
+        rows = [{"tool_summary": {"read_paths": ["old.py"], "unique_lines_read": 500}},
+            {"tool_summary": {"read_spans": {"a.py": [[1, 10**9], [2, 3]],
+                "b.py": [[7, 9], [1, 2], [0, 9], [8, 3], [True, 2], ["1", 4], [3]]}}}]
+        self.assertEqual(audit_campaign.recorded_line_count(rows), 10**9 + 5)
+
     def test_candidate_novelty_coverage_flags_unchecked(self):
         state = {"scanner_triage": {}, "areas": [], "source_supported_candidates": [
             {"id": "C1", "triage": {"public_checked": True}},

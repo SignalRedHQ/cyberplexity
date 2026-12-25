@@ -214,6 +214,24 @@ def schedule(areas, history, count, wave, brief="", lens_index=None, focus_prefi
     return chosen
 
 
+def recorded_line_count(areas):
+    """Count the union of recorded reads without expanding ranges into line sets."""
+    by_path = {}
+    for area in areas:
+        for path, spans in (area.get("tool_summary", {}).get("read_spans") or {}).items():
+            for span in spans:
+                if (isinstance(span, (list, tuple)) and len(span) == 2
+                        and all(type(n) is int for n in span) and 1 <= span[0] <= span[1]):
+                    by_path.setdefault(path, []).append(span)
+    total = 0
+    for spans in by_path.values():
+        end = 0
+        for first, last in sorted(spans):
+            total += max(0, last - max(end, first - 1))
+            end = max(end, last)
+    return total
+
+
 def record_wave_progress(state, before_areas, before_cases, eligible):
     """Track first passes separately from files read through another area's review.
 
@@ -229,6 +247,7 @@ def record_wave_progress(state, before_areas, before_cases, eligible):
     attempted = {row["prefix"] for row in state["areas"]}
     remaining = [area["prefix"] for area in eligible if area["prefix"] not in attempted]
     progress = {"new_source_files": len(reads - previous_reads),
+        "new_source_lines": recorded_line_count(state["areas"]) - recorded_line_count(before),
         "new_source_candidates": max(0, len(state["source_supported_candidates"]) - before_cases),
         "new_area_passes": len(passes - previous_passes)}
     state["last_wave_progress"] = progress
