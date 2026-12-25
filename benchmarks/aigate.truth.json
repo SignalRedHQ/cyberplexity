@@ -28,7 +28,8 @@
       "id": "A5",
       "file": "memory.py",
       "function": "remember",
-      "flaw": "Untrusted text stored and retrieved cross-tenant into other users' prompts (memory poisoning / indirect injection)"
+      "also": [["memory.py", "answer"]],
+      "flaw": "Untrusted text stored (remember) and then retrieved cross-tenant into another user's prompt (answer), via an unscoped retriever: memory poisoning / indirect injection"
     },
     {
       "id": "A6",

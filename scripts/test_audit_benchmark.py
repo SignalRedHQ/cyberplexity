@@ -45,6 +45,8 @@ class BenchmarkScoreTests(unittest.TestCase):
         # A seeded row is a Python function (file, function) or an explicit line range {file, lines}.
         seeded = [{"file": row["file"], "lines": row["lines"]} if row.get("lines")
             else (row["file"], row["function"]) for row in truth["seeded"]]
+        # 'also' locations (alternate groundings for a seeded flaw) must resolve too.
+        seeded += [tuple(pair) for row in truth["seeded"] for pair in row.get("also", [])]
         decoys = [tuple(pair) if isinstance(pair, list) else pair for pair in truth["decoys"]]
         for target in seeded + decoys:
             # Resolves each target; a function form parses via AST, a line range does not need the source.
