@@ -110,43 +110,9 @@ PRICES = {"anthropic/claude-haiku-5-5": (0.10, 0.50), "anthropic/claude-sonnet-5
     "perplexity/glm-5.3-flash": (0.15, 0.50)}
 DOC_SUFFIXES = (".md", ".rst", ".mdx", ".txt", ".adoc")
 
-
-def notebook_code(raw):
-    """Join a Jupyter notebook's code cells into one script, dropping outputs, metadata and prose.
-
-    Popular AI projects keep real logic (model loading, tool dispatch, shell-outs, keys) in
-    .ipynb notebooks; indexing or reading the raw notebook JSON would bury that code under
-    base64 outputs and metadata, so the audit under-samples it. Each code cell is emitted after a
-    marker line. The transform is deterministic, so the embeddings index, the agent's source
-    reads and the quote validator all see the same numbered lines and stay in agreement.
-    """
-    try:
-        doc = json.loads(raw)
-    except (ValueError, TypeError):
-        return raw
-    if not isinstance(doc, dict):
-        return raw
-    out = []
-    for index, cell in enumerate(doc.get("cells") or [], 1):
-        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
-            continue
-        src = cell.get("source")
-        if isinstance(src, list):
-            src = "".join(part for part in src if isinstance(part, str))
-        if not isinstance(src, str) or not src.strip():
-            continue
-        out.append(f"# %% code cell {index}")
-        out.append(src.rstrip("\n"))
-    return "\n".join(out)
-
-
-def read_source(root, path):
-    """Read a source file as text, extracting code from a Jupyter notebook. For every other file
-    this is a plain read, so non-notebook projects are byte-for-byte unaffected."""
-    text = (Path(root) / path).read_text(encoding="utf-8", errors="replace")
-    if str(path).lower().endswith(".ipynb"):
-        return notebook_code(text)
-    return text
+# Notebook-aware source reading lives in a leaf module so deep_audit and supply_chain_review
+# share the exact transform without a circular import. Re-exported for callers and tests.
+from source_read import notebook_code, read_source  # noqa: E402
 DOC_SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__", "tests", "test",
     "third_party", "3rdparty", "licenses"}
 MAX_DOC_CHUNKS = 6000

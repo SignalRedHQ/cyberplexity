@@ -86,6 +86,18 @@ class SupplyChainReviewTests(unittest.TestCase):
             self.assertEqual(parents[("PyPI", "childpkg")], {"parentpkg"})
             self.assertEqual(parents[("PyPI", "uvchild")], {"uvparent"})
 
+    def test_import_sites_finds_imports_inside_a_notebook(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            notebook = json.dumps({"cells": [
+                {"cell_type": "markdown", "source": ["# load a model"]},
+                {"cell_type": "code", "source": ["import torch\n", "torch.load(path)"]}]})
+            (root / "demo.ipynb").write_text(notebook, encoding="utf-8")
+            # Read raw, the import sits inside a JSON string and the line-anchored pattern misses it;
+            # read as extracted code, the reachability scan finds it.
+            hits = review.import_sites(root, ["demo.ipynb"], "torch", "PyPI")
+            self.assertEqual([h["path"] for h in hits], ["demo.ipynb"])
+
     def test_import_sites_maps_pypi_dist_name_to_import_name(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

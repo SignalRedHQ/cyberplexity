@@ -18,6 +18,8 @@ except ModuleNotFoundError:  # Python 3.10 in some cloud images
     import tomli as tomllib
 from urllib import error, request
 
+import source_read  # notebook-aware reading, shared leaf module (no circular import)
+
 OSV = "https://api.osv.dev/v1/querybatch"
 ECOSYSTEMS = {"Cargo.lock": "crates.io", "Cargo.toml": "crates.io",
     "package-lock.json": "npm", "package.json": "npm", "go.mod": "Go",
@@ -464,7 +466,7 @@ def import_sites(root, paths, package, ecosystem, limit=12):
     hits = []
     for path in paths:
         try:
-            body = (Path(root) / path).read_text(encoding="utf-8", errors="replace")
+            body = source_read.read_source(root, path)  # notebook imports live in code cells, not raw JSON
         except OSError:
             continue
         match = pattern.search(body)

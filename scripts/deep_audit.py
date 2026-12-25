@@ -20,7 +20,7 @@ import sys
 import time
 from urllib import error, request
 
-import audit_context  # shared source reader (notebook-aware); no circular import
+import source_read  # shared notebook-aware source reader (leaf module, no circular import)
 
 def api_base(environment=None):
     """Where Perplexity API requests go: the public API, or the origin named by PERPLEXITY_API_BASE.
@@ -344,7 +344,7 @@ class Inspector:
                 if not file:
                     continue
                 try:
-                    lines = audit_context.read_source(self.root, path).splitlines()
+                    lines = source_read.read_source(self.root, path).splitlines()
                 except OSError:
                     continue
                 for line_no, line in enumerate(lines, 1):
@@ -366,7 +366,7 @@ class Inspector:
             first, count = args.get("start_line"), args.get("line_count")
             if not file or not isinstance(first, int) or not isinstance(count, int) or first < 1 or not 1 <= count <= 100:
                 return {"error": "invalid path or line range"}
-            lines = audit_context.read_source(self.root, path).splitlines()
+            lines = source_read.read_source(self.root, path).splitlines()
             if first > len(lines):
                 return {"error": "line outside file", "total_lines": len(lines)}
             requested_last = min(len(lines), first+count-1)
@@ -406,7 +406,7 @@ class Inspector:
         file = self.safe(path)
         if not file:
             return None
-        lines = audit_context.read_source(self.root, path).splitlines()
+        lines = source_read.read_source(self.root, path).splitlines()
         # The quote must be an exact piece of a line that was read. A line number that is a few
         # lines off is corrected to the nearest read line that really contains the quote.
         for candidate in sorted(range(line - REFERENCE_DRIFT, line + REFERENCE_DRIFT + 1), key=lambda n: abs(n - line)):
