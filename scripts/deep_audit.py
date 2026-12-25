@@ -44,7 +44,11 @@ AREA_FILES = 40
 REFERENCE_DRIFT = 6
 
 SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__"}
-EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".php", ".cs", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".proto", ".graphql",
+# .mjs/.cjs/.mts/.cts are the ES-module and CommonJS flavours of JS/TS; Node AI projects
+# (MCP servers, LLM proxies) use them, and the Rust inventory already recognises them, so the
+# Python audit must read them too or it under-samples that code.
+EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
+    ".java", ".rb", ".php", ".cs", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".proto", ".graphql",
     ".sol", ".vy", ".move", ".cairo", ".ipynb"}
 # Dependency manifests the agent can read to correlate an advisory with the pinned version and its
 # usage; included even though their extension is not a code one. Lockfiles are left to the OSV stage.

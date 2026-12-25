@@ -46,9 +46,13 @@ class AuditEvidenceTests(unittest.TestCase):
             (root / "app.py").write_text("x = 1\n")
             (root / "requirements.txt").write_text("pyyaml==5.3\n")
             (root / "notes.md").write_text("ignore\n")
+            (root / "server.mjs").write_text("export const x = 1\n")  # Node ES-module, common in AI tooling
+            (root / "load.ipynb").write_text('{"cells": []}\n')
             paths = deep_audit.source_paths(root)
             self.assertIn("requirements.txt", paths)  # the agent can read the manifest to correlate advisories
             self.assertIn("app.py", paths)
+            self.assertIn("server.mjs", paths)  # JS/TS module flavours must not be under-sampled
+            self.assertIn("load.ipynb", paths)
             self.assertNotIn("notes.md", paths)  # a non-manifest non-code file is still excluded
 
     def test_agent_json_fence_with_trailing_prose_is_recovered(self):
