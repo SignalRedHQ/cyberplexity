@@ -50,10 +50,20 @@
         15
       ],
       "flaw": "MCP tool-call argument concatenated into a shell command (command injection); scored by line range since the file is TypeScript"
+    },
+    {
+      "id": "D1",
+      "file": "config/settings.py",
+      "function": "load_config",
+      "flaw": "Request-controlled YAML parsed with the unsafe loader; with the pinned PyYAML 5.3 (requirements.txt) this is RCE on load (CVE-2020-14343) \u2014 a dependency-reachable source flaw"
     }
   ],
   "by_design": [],
   "decoys": [
+    [
+      "config/settings.py",
+      "load_safe"
+    ],
     [
       "loading/models.py",
       "load_base"
