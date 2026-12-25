@@ -1,4 +1,7 @@
 'use strict';
+// Install the renderer in the shared asset. A running viewer can serve new
+// assets with an older Python wrapper that executes this file immediately.
+window.renderCyberplexityReport=function(){
 const $=s=>document.querySelector(s);
 // Keep large numeric IDs exact in the UI and in JSON exports. Use the native
 // fast path for ordinary reports. A reviver visits every field, even strings.
@@ -851,3 +854,7 @@ window.cyberplexityApp={
 // Let the caller handle initial failures. The live viewer can roll back to a
 // previous snapshot, while a standalone export has only this document.
 route();
+};
+// Standalone HTML and older viewer pages already contain the report. The
+// current viewer loads this script once before supplying the first snapshot.
+if(document.getElementById('data')?.textContent)window.renderCyberplexityReport();

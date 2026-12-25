@@ -67,7 +67,7 @@ class ViewerBrowserTest(unittest.TestCase):
         self.page.route("http://**/*", lambda route: route.abort())
         self.page.goto(path.as_uri() + "#" + section)
 
-    def viewer(self, section, *, catalog=None, query="", wait_for="#counter"):
+    def viewer(self, section, *, catalog=None, query="", wait_for="#counter", renderer=None):
         """Serve only the viewer assets and simulated local records, without a live server."""
         self.asset_loads = 0
         self.report_requests = []
@@ -91,7 +91,8 @@ class ViewerBrowserTest(unittest.TestCase):
                 return route.fulfill(json=self.report)
             if path == "/assets/app.js":
                 self.asset_loads += 1
-                return route.fulfill(body=view_reports.viewer_script(), content_type="text/javascript")
+                script = view_reports.viewer_script() if renderer is None else renderer
+                return route.fulfill(body=script, content_type="text/javascript")
             if path == "/":
                 return route.fulfill(path=ROOT / "viewer/index.html")
             if path.startswith("/assets/"):
@@ -107,6 +108,36 @@ class ViewerBrowserTest(unittest.TestCase):
         self.page.route("**/*", serve)
         self.page.goto("https://viewer.example/" + query + "#" + section)
         self.page.locator(wait_for).wait_for()
+
+    def test_running_server_with_older_immediate_wrapper(self):
+        # Long-running servers read the updated assets from disk but keep
+        # their original Python wrapper until restarted.
+        script = b"(()=>{\n" + view_reports.standard_script() + b"\n})();\n"
+        self.viewer("inventory", renderer=script)
+        self.assertEqual(self.page.locator("#project").inner_text(), "Sample")
+        self.report["project"] = "Updated"
+        self.assertTrue(self.page.evaluate("refreshReport('example/report.json')"))
+        self.assertEqual(self.page.locator("#project").inner_text(), "Updated")
+        self.assertEqual(self.page.locator("dialog.report-reader").count(), 1)
+        self.assertEqual(self.asset_loads, 1)
+
+    def test_running_server_with_previous_function_wrapper(self):
+        script = b"window.renderCyberplexityReport = function(){\n" + view_reports.standard_script() + b"\n};\n"
+        self.viewer("inventory", renderer=script)
+        self.assertEqual(self.page.locator("dialog.report-reader").count(), 1)
+        self.assertTrue(self.page.evaluate("refreshReport('example/report.json')"))
+        self.assertEqual(self.page.locator("dialog.report-reader").count(), 1)
+        self.assertEqual(self.asset_loads, 1)
+
+    def test_renderer_that_does_not_start_can_be_retried(self):
+        self.viewer("inventory", renderer=b"'use strict';", wait_for='#content h1:text-is("Report unavailable")')
+        page = self.page
+        self.assertIn("restart the local viewer", page.locator("#content").inner_text())
+        page.route("**/assets/app.js", lambda r: r.fulfill(
+            body=view_reports.viewer_script(), content_type="text/javascript"))
+        page.locator("#live-refresh").click()
+        page.locator("#counter").wait_for()
+        self.assertEqual(page.locator("#project").inner_text(), "Sample")
 
     def test_stale_library_links_do_not_open_an_unrelated_report(self):
         self.viewer("inventory", query="?project=missing", wait_for='#content h1:text-is("Report unavailable")')

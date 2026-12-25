@@ -34,8 +34,8 @@ def standard_script() -> bytes:
 
 
 def viewer_script() -> bytes:
-    """Install the shared renderer once. Each snapshot gets a fresh function scope."""
-    return b"window.renderCyberplexityReport = function(){\n" + standard_script() + b"\n};\n"
+    """The shared asset registers its own renderer, independent of the server version."""
+    return standard_script()
 
 
 def is_report_path(path: Path) -> bool:

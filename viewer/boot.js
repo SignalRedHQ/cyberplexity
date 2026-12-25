@@ -93,14 +93,15 @@ let renderer;
 function loadRenderer(){
  if(!renderer)renderer=new Promise((resolve,reject)=>{
   const script=document.createElement('script');
-  const failed=()=>{
+  const failed=message=>{
    renderer=null;
    script.remove();
-   reject(new Error('The report renderer could not be loaded.'));
+   reject(new Error(message));
   };
   script.src='/assets/app.js';
-  script.onload=()=>typeof window.renderCyberplexityReport==='function'?resolve():failed();
-  script.onerror=failed;
+  script.onload=()=>typeof window.renderCyberplexityReport==='function'?resolve():
+   failed('The report renderer did not start. Reload the page. If this persists, restart the local viewer.');
+  script.onerror=()=>failed('Could not load the report renderer. Check that the local viewer is running and reload the page.');
   document.body.append(script);
  });
  return renderer;
