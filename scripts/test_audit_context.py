@@ -254,6 +254,15 @@ class ToolkitTest(unittest.TestCase):
         for term in ("ssrf", "prototype pollution", "ssti"):
             self.assertIn(term, audit_context.BUG_ISSUE_TERMS)
 
+    @unittest.skipUnless(os.environ.get("CYBERPLEXITY_LIVE_TESTS"), "live network test; set CYBERPLEXITY_LIVE_TESTS=1")
+    def test_security_advisory_leads_live(self):
+        # Opt-in: the free GitHub security-advisories API returns a real AI project's published GHSAs.
+        kit = self.toolkit({"search"})
+        kit.forge = "langchain-ai/langchain"
+        leads = kit.security_advisory_leads()
+        self.assertTrue(leads)  # the project has published advisories
+        self.assertTrue(all(lead.get("ghsa_id") for lead in leads))
+
     def test_tracker_bug_leads_stops_at_the_time_budget(self):
         kit = self.toolkit({"search"})
         kit.forge = "octo/widget"
