@@ -20,6 +20,8 @@ import sys
 import time
 from urllib import error, request
 
+import audit_context  # shared source reader (notebook-aware); no circular import
+
 def api_base(environment=None):
     """Where Perplexity API requests go: the public API, or the origin named by PERPLEXITY_API_BASE.
 
@@ -43,7 +45,7 @@ REFERENCE_DRIFT = 6
 
 SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__"}
 EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".php", ".cs", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".proto", ".graphql",
-    ".sol", ".vy", ".move", ".cairo"}
+    ".sol", ".vy", ".move", ".cairo", ".ipynb"}
 # Dependency manifests the agent can read to correlate an advisory with the pinned version and its
 # usage; included even though their extension is not a code one. Lockfiles are left to the OSV stage.
 MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "package.json", "go.mod", "Cargo.toml", "Pipfile", "build.gradle"}
@@ -342,7 +344,7 @@ class Inspector:
                 if not file:
                     continue
                 try:
-                    lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+                    lines = audit_context.read_source(self.root, path).splitlines()
                 except OSError:
                     continue
                 for line_no, line in enumerate(lines, 1):
@@ -364,7 +366,7 @@ class Inspector:
             first, count = args.get("start_line"), args.get("line_count")
             if not file or not isinstance(first, int) or not isinstance(count, int) or first < 1 or not 1 <= count <= 100:
                 return {"error": "invalid path or line range"}
-            lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = audit_context.read_source(self.root, path).splitlines()
             if first > len(lines):
                 return {"error": "line outside file", "total_lines": len(lines)}
             requested_last = min(len(lines), first+count-1)
@@ -404,7 +406,7 @@ class Inspector:
         file = self.safe(path)
         if not file:
             return None
-        lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = audit_context.read_source(self.root, path).splitlines()
         # The quote must be an exact piece of a line that was read. A line number that is a few
         # lines off is corrected to the nearest read line that really contains the quote.
         for candidate in sorted(range(line - REFERENCE_DRIFT, line + REFERENCE_DRIFT + 1), key=lambda n: abs(n - line)):

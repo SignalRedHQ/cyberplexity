@@ -689,5 +689,36 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(result["usd_per_supported_candidate"], 0.703)
 
 
+class NotebookSourceTest(unittest.TestCase):
+    def _nb(self):
+        return json.dumps({"cells": [
+            {"cell_type": "markdown", "source": ["# title\n", "prose, not code"]},
+            {"cell_type": "code", "source": ["import torch\n", "torch.load(path)"],
+             "outputs": [{"data": {"image/png": "BASE64NOISE" * 50}}]},
+            {"cell_type": "code", "source": "", "outputs": []},
+            {"cell_type": "code", "source": "run('rm -rf ' + user_input)"}]})
+
+    def test_notebook_code_extracts_only_code_cells(self):
+        code = audit_context.notebook_code(self._nb())
+        self.assertIn("torch.load(path)", code)
+        self.assertIn("run('rm -rf ' + user_input)", code)
+        self.assertNotIn("prose, not code", code)      # markdown dropped
+        self.assertNotIn("BASE64NOISE", code)          # outputs dropped
+        self.assertEqual(code, audit_context.notebook_code(self._nb()))  # deterministic
+        self.assertEqual(code.count("# %% code cell"), 2)  # empty code cell skipped
+
+    def test_notebook_code_tolerates_non_notebook_json_and_garbage(self):
+        self.assertEqual(audit_context.notebook_code("not json {{"), "not json {{")
+        self.assertEqual(audit_context.notebook_code("[1,2,3]"), "[1,2,3]")
+
+    def test_read_source_leaves_plain_files_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("x = 1\n# keep @ me\n", encoding="utf-8")
+            self.assertEqual(audit_context.read_source(root, "a.py"), "x = 1\n# keep @ me\n")
+            (root / "n.ipynb").write_text(self._nb(), encoding="utf-8")
+            self.assertIn("torch.load(path)", audit_context.read_source(root, "n.ipynb"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -109,6 +109,44 @@ PRICES = {"anthropic/claude-haiku-5-5": (0.10, 0.50), "anthropic/claude-sonnet-5
     "anthropic/claude-opus-5-5": (4.0, 20.0), "openai/gpt-6-luna": (0.10, 0.50), "google/gemini-3.7-flash": (0.75, 3.75),
     "perplexity/glm-5.3-flash": (0.15, 0.50)}
 DOC_SUFFIXES = (".md", ".rst", ".mdx", ".txt", ".adoc")
+
+
+def notebook_code(raw):
+    """Join a Jupyter notebook's code cells into one script, dropping outputs, metadata and prose.
+
+    Popular AI projects keep real logic (model loading, tool dispatch, shell-outs, keys) in
+    .ipynb notebooks; indexing or reading the raw notebook JSON would bury that code under
+    base64 outputs and metadata, so the audit under-samples it. Each code cell is emitted after a
+    marker line. The transform is deterministic, so the embeddings index, the agent's source
+    reads and the quote validator all see the same numbered lines and stay in agreement.
+    """
+    try:
+        doc = json.loads(raw)
+    except (ValueError, TypeError):
+        return raw
+    if not isinstance(doc, dict):
+        return raw
+    out = []
+    for index, cell in enumerate(doc.get("cells") or [], 1):
+        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+            continue
+        src = cell.get("source")
+        if isinstance(src, list):
+            src = "".join(part for part in src if isinstance(part, str))
+        if not isinstance(src, str) or not src.strip():
+            continue
+        out.append(f"# %% code cell {index}")
+        out.append(src.rstrip("\n"))
+    return "\n".join(out)
+
+
+def read_source(root, path):
+    """Read a source file as text, extracting code from a Jupyter notebook. For every other file
+    this is a plain read, so non-notebook projects are byte-for-byte unaffected."""
+    text = (Path(root) / path).read_text(encoding="utf-8", errors="replace")
+    if str(path).lower().endswith(".ipynb"):
+        return notebook_code(text)
+    return text
 DOC_SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__", "tests", "test",
     "third_party", "3rdparty", "licenses"}
 MAX_DOC_CHUNKS = 6000
@@ -400,7 +438,7 @@ class Toolkit:
         chunks = []
         for path in paths:
             try:
-                lines = (self.root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+                lines = read_source(self.root, path).splitlines()
             except OSError:
                 continue
             for first in range(0, max(1, len(lines)), step):
@@ -617,7 +655,7 @@ class Toolkit:
     def code(self, hit, inspector=None, max_lines=CHUNK_LINES):
         """Numbered source for a ranked chunk; registered as read so quotes can be grounded."""
         try:
-            lines = (self.root / hit["path"]).read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = read_source(self.root, hit["path"]).splitlines()
         except OSError:
             return None
         first = hit["first_line"]
@@ -761,7 +799,7 @@ class Toolkit:
         windows = []
         for path in self.paths:
             try:
-                text = (self.root / path).read_text(encoding="utf-8", errors="replace")
+                text = read_source(self.root, path)
             except OSError:
                 continue
             lowered = text.lower()
@@ -1070,7 +1108,7 @@ class Toolkit:
         found = []
         for path in self.paths:
             try:
-                match = pattern.search((self.root / path).read_text(encoding="utf-8", errors="replace"))
+                match = pattern.search(read_source(self.root, path))
             except OSError:
                 continue
             if match:
@@ -1140,7 +1178,7 @@ class Toolkit:
         names = []
         for ref in case.get("references", [])[:3]:
             try:
-                lines = (self.root / ref["path"]).read_text(encoding="utf-8", errors="replace").splitlines()
+                lines = read_source(self.root, ref["path"]).splitlines()
             except (OSError, KeyError, TypeError):
                 continue
             cited = min(len(lines), int(ref.get("line") or 1)) - 1
@@ -1856,7 +1894,7 @@ class Toolkit:
         excerpts = []
         for ref in case.get("references", [])[:6]:
             try:
-                lines = (self.root / ref["path"]).read_text(encoding="utf-8", errors="replace").splitlines()
+                lines = read_source(self.root, ref["path"]).splitlines()
             except OSError:
                 continue
             first, last = max(1, ref["line"] - 8), min(len(lines), ref["line"] + 8)
@@ -1932,7 +1970,7 @@ class Toolkit:
         lines = []
         for path in area.get("sample_paths", [])[:10]:
             try:
-                head = (self.root / path).read_text(encoding="utf-8", errors="replace")[:400]
+                head = read_source(self.root, path)[:400]
             except OSError:
                 continue
             first = next((line.strip(" \"'#/*") for line in head.splitlines() if len(line.strip(" \"'#/*")) > 8), "")

@@ -71,6 +71,24 @@ class AuditEvidenceTests(unittest.TestCase):
             self.assertIsNone(inspector.reference({"path": "src/handler.go", "line": 3, "quote": "transfer()"}))
             self.assertIsNone(inspector.reference({"path": "src/handler.go", "line": 2, "quote": "transfer()"}))
 
+    def test_notebook_is_served_as_extracted_code_and_quotes_validate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            notebook = json.dumps({"cells": [
+                {"cell_type": "markdown", "source": ["# demo"]},
+                {"cell_type": "code", "source": ["import torch\n", "torch.load(user_path)"]}]})
+            (root / "load.ipynb").write_text(notebook, encoding="utf-8")
+            inspector = deep_audit.Inspector(root, ["load.ipynb"])
+            result = inspector.call("read_project_code",
+                {"path": "load.ipynb", "start_line": 1, "line_count": 20})
+            self.assertIn("torch.load(user_path)", result["content"])  # code cell served
+            self.assertNotIn("# demo", result["content"])              # markdown not served
+            line = next(n for n, text in enumerate(result["content"].splitlines(), 1)
+                if "torch.load(user_path)" in text)
+            # A quote from the extracted code validates against the same numbered representation.
+            self.assertIsNotNone(inspector.reference(
+                {"path": "load.ipynb", "line": line, "quote": "torch.load(user_path)"}))
+
     def test_rejected_byte_budget_does_not_count_as_read(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
