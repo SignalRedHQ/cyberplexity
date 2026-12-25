@@ -70,8 +70,11 @@ SCOUT_MODEL = "anthropic/claude-haiku-5-5"
 CHUNK_LINES, CHUNK_STEP, CHUNK_CHARS, MAX_CHUNKS = 60, 45, 2400, 40000
 CONTEXT_USD_PER_URL = 0.001
 SPECIALIST_CHARS = 7000
+# Semgrep language keys the agent may target. C/C++ (memory-safety bugs in native code and deps),
+# and bash (shell entrypoints: command injection, unsafe curl|bash) match audited extensions that
+# previously had no SAST path. An unsupported key degrades to a counted per-rule error, not a crash.
 SEMGREP_LANGUAGES = ("python", "javascript", "typescript", "go", "java", "rust", "ruby", "php", "csharp", "solidity",
-    "cairo")
+    "cairo", "c", "cpp", "bash")
 
 
 def _env_int(name, default, low, high):
