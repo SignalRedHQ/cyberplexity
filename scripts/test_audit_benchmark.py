@@ -38,21 +38,23 @@ class BenchmarkScoreTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["precision_on_known"], round(2 / 3, 3))
 
     def test_aigate_fixture_is_benchmark_ready(self):
-        bench = audit_benchmark.ROOT / "benchmarks"
-        truth = json.loads((bench / "aigate.truth.json").read_text())
+        # Resolve exactly as the benchmark does: paths are relative to --project (benchmarks/aigate),
+        # not to benchmarks/. (A double-prefix here once slipped past because the test used the wrong root.)
+        project = audit_benchmark.ROOT / "benchmarks" / "aigate"
+        truth = json.loads((audit_benchmark.ROOT / "benchmarks" / "aigate.truth.json").read_text())
         # A seeded row is a Python function (file, function) or an explicit line range {file, lines}.
         seeded = [{"file": row["file"], "lines": row["lines"]} if row.get("lines")
             else (row["file"], row["function"]) for row in truth["seeded"]]
         decoys = [tuple(pair) if isinstance(pair, list) else pair for pair in truth["decoys"]]
         for target in seeded + decoys:
             # Resolves each target; a function form parses via AST, a line range does not need the source.
-            file, first, last = audit_benchmark.span_of(bench, target)
+            file, first, last = audit_benchmark.span_of(project, target)
             expected = target["file"] if isinstance(target, dict) else target[0]
             self.assertEqual(file, expected)
             self.assertLessEqual(first, last)
         # The AI pack's own signal terms appear in at least three fixture files, so the specialist activates.
         terms = json.loads((audit_benchmark.ROOT / "skills/ai-ml-security/section.json").read_text())["signal_terms"]
-        signal_files = sum(1 for path in (bench / "aigate").glob("*.py")
+        signal_files = sum(1 for path in project.glob("*.py")
             if any(term in path.read_text().lower() for term in terms))
         self.assertGreaterEqual(signal_files, 3)
 
