@@ -44,6 +44,9 @@ REFERENCE_DRIFT = 6
 SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__"}
 EXTENSIONS = {".go", ".py", ".rs", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".php", ".cs", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".proto", ".graphql",
     ".sol", ".vy", ".move", ".cairo"}
+# Dependency manifests the agent can read to correlate an advisory with the pinned version and its
+# usage; included even though their extension is not a code one. Lockfiles are left to the OSV stage.
+MANIFEST_NAMES = {"requirements.txt", "pyproject.toml", "package.json", "go.mod", "Cargo.toml", "Pipfile", "build.gradle"}
 RISK_WORDS = ("auth", "access", "permission", "role", "wallet", "payment", "billing", "credit", "settle", "payout", "transfer", "admin", "proxy", "webhook", "upload", "file", "secret", "token")
 TOOLS = [
     {"type": "function", "name": "list_project_files", "description": "List real source paths under a directory prefix. Read-only.",
@@ -425,7 +428,7 @@ def source_paths(root, exclude=()):
             and not any((d if relative == "." else f"{relative}/{d}") == prefix for prefix in exclude)]
         for name in names:
             file = Path(base) / name
-            if file.suffix.lower() not in EXTENSIONS or file.is_symlink():
+            if (file.suffix.lower() not in EXTENSIONS and file.name not in MANIFEST_NAMES) or file.is_symlink():
                 continue
             try:
                 if file.stat().st_size > 1024 * 1024:

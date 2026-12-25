@@ -9,6 +9,19 @@ import deep_audit
 
 
 class AuditEvidenceTests(unittest.TestCase):
+    def test_source_paths_includes_dependency_manifests(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "app.py").write_text("x = 1\n")
+            (root / "requirements.txt").write_text("pyyaml==5.3\n")
+            (root / "notes.md").write_text("ignore\n")
+            paths = deep_audit.source_paths(root)
+            self.assertIn("requirements.txt", paths)  # the agent can read the manifest to correlate advisories
+            self.assertIn("app.py", paths)
+            self.assertNotIn("notes.md", paths)  # a non-manifest non-code file is still excluded
+
     def test_agent_json_fence_with_trailing_prose_is_recovered(self):
         response = {"output": [{"type": "message", "content": [{"type": "output_text",
             "text": '```json\n{"candidates":[],"gaps":["Guard unread"]}\n```\nFurther prose.'}]}]}
