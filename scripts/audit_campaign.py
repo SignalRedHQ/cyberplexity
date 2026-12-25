@@ -158,10 +158,11 @@ def schedule(areas, history, count, wave, brief="", lens_index=None, focus_prefi
             for focus in focus_prefix))
     if focus_prefix:
         areas = [area for area in areas if focused(area)]
+    attempts = Counter(row["prefix"] for row in history)
     history = [row for row in history if row.get("state") not in UNANSWERED]  # an area that never answered is still unseen
     visits = Counter(row["prefix"] for row in history)
     unseen = [area for area in areas if not visits[area["prefix"]]]
-    unseen.sort(key=lambda area: (-focused(area),
+    unseen.sort(key=lambda area: (-focused(area), attempts[area["prefix"]],
         *(-value for value in area_relevance(area, brief, lens_index))))
     recent = {area["prefix"]: [row for row in history if row["prefix"] == area["prefix"]][-1]
               for area in areas if visits[area["prefix"]]}
@@ -211,6 +212,27 @@ def schedule(areas, history, count, wave, brief="", lens_index=None, focus_prefi
         chosen.extend(area for area in unseen if area["prefix"] not in present)
         chosen = chosen[:count]
     return chosen
+
+
+def record_wave_progress(state, before_areas, before_cases, eligible):
+    """Track first passes separately from files read through another area's review.
+
+    A failed pass is an attempt, not coverage. Once every eligible area has
+    been attempted, repeated failures may still trigger the no-progress pause.
+    Time, spend, request and wave limits remain independent stop conditions.
+    """
+    before = state["areas"][:before_areas]
+    previous_reads = {p for row in before for p in row.get("tool_summary", {}).get("read_paths", [])}
+    reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}
+    previous_passes = {row["prefix"] for row in before if row.get("state") not in UNANSWERED}
+    passes = {row["prefix"] for row in state["areas"] if row.get("state") not in UNANSWERED}
+    attempted = {row["prefix"] for row in state["areas"]}
+    remaining = [area["prefix"] for area in eligible if area["prefix"] not in attempted]
+    progress = {"new_source_files": len(reads - previous_reads),
+        "new_source_candidates": max(0, len(state["source_supported_candidates"]) - before_cases),
+        "new_area_passes": len(passes - previous_passes)}
+    state["last_wave_progress"] = progress
+    state["stagnant_waves"] = 0 if any(progress.values()) or remaining else state.get("stagnant_waves", 0) + 1
 
 
 def merge_unique(existing, incoming):
@@ -772,8 +794,7 @@ def run(args):
             state["wave"] -= 1
             break
         # Decisions judged these very unlikely to hold a flaw: stop revisiting them and say so. An
-        # area that has not been audited even once is kept, so the no-progress pause can never fire
-        # while whole areas remain unseen (that would be under-sampling).
+        # area that has not returned an answer is kept for its first successful pass.
         wanted = lambda prefix: any(prefix == focus or prefix.startswith(focus.rstrip("/") + "/") for focus in args.focus_prefix)
         visited_prefixes = {row["prefix"] for row in state["areas"] if row.get("state") not in UNANSWERED}
         unlikely = low_value_revisits(ranked, visited_prefixes, wanted)
@@ -782,7 +803,11 @@ def run(args):
             state["areas_deprioritized_by_decisions"] = sorted(set(state.get("areas_deprioritized_by_decisions", [])) | set(unlikely))
         chosen = schedule(ranked, state["areas"], args.areas_per_wave, state["wave"], brief,
             lens_index, args.focus_prefix)
-        before_reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}
+        if not chosen:
+            state["wave"] -= 1
+            state["status"] = "paused_no_eligible_areas"
+            break
+        before_areas = len(state["areas"])
         before_cases = len(state["source_supported_candidates"])
         workers = max(1, min(getattr(args, "parallel_areas", 1), len(chosen) or 1))
         # Split what is left of the request budget across this wave's areas before any of them starts.
@@ -863,13 +888,8 @@ def run(args):
                 state["status"] = "paused_request_budget"
         if state["status"].startswith("paused_"):
             break
-        after_reads = {p for row in state["areas"] for p in row.get("tool_summary", {}).get("read_paths", [])}
-        state["last_wave_progress"] = {"new_source_files": len(after_reads-before_reads),
-            "new_source_candidates": len(state["source_supported_candidates"])-before_cases}
-        if not any(state["last_wave_progress"].values()):
-            state["stagnant_waves"] = state.get("stagnant_waves", 0)+1
-        else:
-            state["stagnant_waves"] = 0
+        eligible = [area for area in catalog if not args.focus_prefix or wanted(area["prefix"])]
+        record_wave_progress(state, before_areas, before_cases, eligible)
         if args.max_stagnant_waves and state["stagnant_waves"] >= args.max_stagnant_waves:
             state["status"] = "paused_no_progress"
             break

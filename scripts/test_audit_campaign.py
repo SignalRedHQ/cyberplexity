@@ -210,6 +210,56 @@ class CampaignTests(unittest.TestCase):
         # c: high score -> kept. d: focused -> kept despite low score.
         self.assertEqual(set(dropped), {"a"})
 
+    def test_first_area_passes_progress_even_when_files_were_already_read(self):
+        catalog = [{"prefix": name, "priority_score": 1, "decision_score": 0.3}
+            for name in ("src/one", "src/two", "src/three")]
+        state = {"areas": [], "source_supported_candidates": [], "stagnant_waves": 2}
+        for wave in range(1, 4):
+            visited = {row["prefix"] for row in state["areas"]}
+            skipped = audit_campaign.low_value_revisits(catalog, visited, lambda _: False)
+            chosen = audit_campaign.schedule([a for a in catalog if a["prefix"] not in skipped],
+                state["areas"], 1, wave)
+            before = len(state["areas"])
+            state["areas"].append({"prefix": chosen[0]["prefix"], "state": "sampled_with_gaps",
+                "tool_summary": {"read_paths": ["src/shared.py"]}})
+            audit_campaign.record_wave_progress(state, before, 0, catalog)
+            self.assertEqual(state["stagnant_waves"], 0)
+            self.assertEqual(state["last_wave_progress"]["new_area_passes"], 1)
+        self.assertEqual(len({row["prefix"] for row in state["areas"]}), 3)
+        self.assertEqual(state["last_wave_progress"]["new_source_files"], 0)
+        for expected in (1, 2):
+            before = len(state["areas"])
+            state["areas"].append(copy.deepcopy(state["areas"][0]))
+            audit_campaign.record_wave_progress(state, before, 0, catalog)
+            self.assertEqual(state["stagnant_waves"], expected)
+
+    def test_failures_do_not_starve_unattempted_areas_or_count_as_coverage(self):
+        catalog = [{"prefix": name, "priority_score": 100-index, "decision_score": 2}
+            for index, name in enumerate(("src/one", "src/two", "src/three"))]
+        state = {"areas": [], "source_supported_candidates": []}
+        for wave in range(1, 4):
+            before = len(state["areas"])
+            chosen = audit_campaign.schedule(catalog, state["areas"], 1, wave)
+            self.assertEqual(chosen[0]["prefix"], catalog[wave-1]["prefix"])
+            state["areas"].append({"prefix": chosen[0]["prefix"], "state": "failed"})
+            audit_campaign.record_wave_progress(state, before, 0, catalog)
+            self.assertEqual(state["last_wave_progress"]["new_area_passes"], 0)
+            self.assertEqual(state["stagnant_waves"], int(wave == 3))
+        before = len(state["areas"])
+        state["areas"].append({"prefix": "src/one", "state": "failed"})
+        audit_campaign.record_wave_progress(state, before, 0, catalog)
+        self.assertEqual(state["stagnant_waves"], 2)
+
+    def test_no_progress_uses_eligible_scope_and_candidate_decrease_is_not_progress(self):
+        row = {"prefix": "src/one", "state": "sampled_with_gaps"}
+        state = {"areas": [row], "source_supported_candidates": [], "stagnant_waves": 0}
+        catalog = [{"prefix": "src/one"}, {"prefix": "src/two"}]
+        audit_campaign.record_wave_progress(state, 1, 1, catalog)
+        self.assertEqual(state["stagnant_waves"], 0)  # An eligible area remains unattempted.
+        audit_campaign.record_wave_progress(state, 1, 1, catalog[:1])
+        self.assertEqual(state["stagnant_waves"], 1)  # Only the focused area is eligible.
+        self.assertEqual(state["last_wave_progress"]["new_source_candidates"], 0)
+
     def test_candidate_novelty_coverage_flags_unchecked(self):
         state = {"scanner_triage": {}, "areas": [], "source_supported_candidates": [
             {"id": "C1", "triage": {"public_checked": True}},
@@ -220,6 +270,54 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(review["coverage"]["candidate_novelty"], {"supported": 3, "novelty_checked": 1})
         self.assertTrue(any("novelty-checked" in action for action in review["next_actions"]))
         self.assertEqual(audit_campaign.completeness_ledger(review)["dimensions"]["candidate_novelty"], "partial")
+
+    def test_campaign_loop_covers_areas_then_stops_and_respects_budgets(self):
+        scenarios = [({}, "paused_no_progress", 7),
+            ({"max_waves": 1}, "wave_complete_continue_available", 1),
+            ({"max_requests": 4}, "paused_request_budget", 1),
+            ({"focus_prefix": ["absent"], "max_requests": 12}, "paused_no_eligible_areas", 0)]
+        for overrides, status, passes in scenarios:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "sample.py").write_text("value = 1\n")
+                baseline = root / "baseline.json"
+                baseline.write_text(json.dumps({"schema_version": 8, "inventory": {"manifests": []},
+                    "security_review": {"findings": [], "coverage": {}, "risk_summary": {}}}))
+                catalog = [{"prefix": f"src/{n}", "priority_score": 3-n,
+                    "file_count": 1, "all_paths": ["sample.py"], "sample_paths": ["sample.py"]}
+                    for n in range(3)]
+                args = SimpleNamespace(project=root, report=baseline, state=root / "state.json",
+                    output=root / "report.json", audit_brief=None, env_file=None, model="test",
+                    focus_prefix=[], max_minutes=0, max_requests=0, perplexity_tools="none",
+                    max_waves=10, areas_per_wave=1, max_stagnant_waves=2, area_minutes=1,
+                    max_tool_calls=4, min_files_per_area=1, passes_per_area=1,
+                    validation="none", skip_final_review=True)
+                for key, value in overrides.items():
+                    setattr(args, key, value)
+                reviewed = []
+                def answer(options):
+                    prefix = options.focus_prefix[0]
+                    reviewed.append(prefix)
+                    return {"areas": [{"prefix": prefix, "state": "sampled_with_gaps",
+                        "gaps": ["Further review needed"], "tool_summary": {"read_paths": ["sample.py"]}}],
+                        "source_supported_candidates": [], "unresolved_hypotheses": [],
+                        "rejected_candidates": [], "errors": [],
+                        "api_events": [{"endpoint": "agent"} for _ in range(4)]}
+                with patch.object(audit_campaign.deep_audit, "choose_areas", return_value=(catalog, 3)), \
+                        patch.object(audit_campaign.deep_audit, "audit", side_effect=answer), \
+                        patch.object(audit_campaign.supply_chain_review, "query_osv", return_value={
+                            "state": "complete", "advisory_matches": [], "errors": []}), \
+                        patch.object(audit_campaign.supply_chain_review, "historical_fixes", return_value={}):
+                    state = audit_campaign.run(args)
+                self.assertEqual(state["status"], status)
+                self.assertEqual(len(reviewed), passes)
+                self.assertEqual(json.loads(args.state.read_text())["status"], status)
+                self.assertTrue(args.output.is_file())
+                if not overrides:
+                    self.assertEqual(set(reviewed), {a["prefix"] for a in catalog})
+                    self.assertEqual(state["stagnant_waves"], 2)
+                if not passes:
+                    self.assertEqual(state["wave"], 0)
 
     def test_tracker_issue_leads_are_covered_and_in_the_ledger(self):
         state = {"scanner_triage": {}, "areas": [
