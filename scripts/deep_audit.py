@@ -51,8 +51,8 @@ RISK_WORDS = ("auth", "access", "permission", "role", "wallet", "payment", "bill
 TOOLS = [
     {"type": "function", "name": "list_project_files", "description": "List real source paths under a directory prefix. Returns a page with total and next_offset; call again with that offset for the rest. Read-only.",
      "parameters": {"type": "object", "properties": {"prefix": {"type": "string"}, "offset": {"type": "integer"}}, "required": ["prefix"], "additionalProperties": False}, "strict": True},
-    {"type": "function", "name": "search_project_code", "description": "Literal search in local source. Supply a directory prefix or empty string. Returns bounded path, line, snippet matches. Read-only.",
-     "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "prefix": {"type": "string"}, "case_sensitive": {"type": "boolean"}}, "required": ["query", "prefix", "case_sensitive"], "additionalProperties": False}, "strict": True},
+    {"type": "function", "name": "search_project_code", "description": "Literal search in local source. Supply a directory prefix or empty string. Returns a page of path, line, snippet matches with next_offset; call again with that offset for more. Read-only.",
+     "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "prefix": {"type": "string"}, "case_sensitive": {"type": "boolean"}, "offset": {"type": "integer"}}, "required": ["query", "prefix", "case_sensitive"], "additionalProperties": False}, "strict": True},
     {"type": "function", "name": "read_project_code", "description": "Read up to 100 numbered lines from one real source path. Read-only.",
      "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "line_count": {"type": "integer"}}, "required": ["path", "start_line", "line_count"], "additionalProperties": False}, "strict": True},
 ]
@@ -329,6 +329,11 @@ class Inspector:
             if not 2 <= len(needle) <= 120 or "\n" in needle:
                 return {"error": "invalid literal query"}
             self.searches.append(needle)
+            try:
+                offset = max(0, int(args.get("offset") or 0))
+            except (TypeError, ValueError):
+                offset = 0
+            limit = offset + 24  # scan far enough to serve this page and know whether more remain
             hits = []
             for path in sorted(self.paths):
                 if not path.startswith(prefix):
@@ -345,11 +350,14 @@ class Inspector:
                     term = needle if args.get("case_sensitive") else needle.lower()
                     if term in haystack:
                         hits.append({"path": path, "line": line_no, "snippet": line[:240]})
-                        if len(hits) >= 24:
+                        if len(hits) > limit:
                             break
-                if len(hits) >= 24:
+                if len(hits) > limit:
                     break
-            result = {"matches": hits, "truncated": len(hits) >= 24}
+            page = hits[offset:offset + 24]
+            result = {"matches": page, "offset": offset,
+                "next_offset": offset + len(page) if len(hits) > offset + len(page) else None,
+                "truncated": len(hits) > offset + len(page)}
         elif name == "read_project_code":
             path = str(args.get("path") or "")
             file = self.safe(path)

@@ -20,6 +20,24 @@ class AuditEvidenceTests(unittest.TestCase):
             last = insp.call("list_project_files", {"prefix": "", "offset": 200})
             self.assertEqual((len(last["paths"]), last["next_offset"], last["omitted"]), (50, None, 0))
 
+    def test_search_project_code_paginates(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "big.py").write_text("\n".join("needle_%d = 1" % i for i in range(50)) + "\n")
+            insp = deep_audit.Inspector(root, ["big.py"], 50)
+
+            def search(offset):
+                return insp.call("search_project_code",
+                    {"query": "needle", "prefix": "", "case_sensitive": False, "offset": offset})
+
+            first = search(0)
+            self.assertEqual((len(first["matches"]), first["next_offset"]), (24, 24))
+            self.assertEqual((len(search(24)["matches"]), search(24)["next_offset"]), (24, 48))
+            last = search(48)
+            self.assertEqual((len(last["matches"]), last["next_offset"]), (2, None))
+
     def test_source_paths_includes_dependency_manifests(self):
         import tempfile
         from pathlib import Path
