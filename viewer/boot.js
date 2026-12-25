@@ -38,8 +38,9 @@
   runView(catalog,params);
   if(projectView(catalog,params,picker,content))return;
   const project=params.get('project');
-  const selected=requested===null?(project===null?rows[0]:null):
-   rows.find(row=>row.path===requested&&(project===null||row.project===project));
+  const choice=requested===null&&project===null?await defaultReport(rows):
+   {row:rows.find(row=>row.path===requested&&(project===null||row.project===project))};
+  const selected=choice.row;
   if(!selected){
    const available=picker.options.length>0;
    const missing=new Option(available?'Choose a report or project':'No reports available','',true,true);
@@ -52,12 +53,10 @@
     (available?'Choose another entry above.':'Check the link or refresh the library.'));
   }
   picker.value=picker.dataset.current=selected.path;
-  if(selected.watch)await monitor(selected.path);
-  const response=await fetch('/reports/'+selected.path.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
-  // A live run's report stays empty until its first checkpoint, so an empty body means "not yet".
+  if(selected.watch)await monitor(selected.path,choice.progress);
+  const {response,body,missing}=choice.snapshot??await readSnapshot(selected.path);
   if(response.status===413)throw new Error(sizeNotice(catalog.size_limit_bytes));
-  const body=response.ok?await response.text():'';
-  if((!response.ok||!body.trim())&&selected.watch){
+  if(missing&&selected.watch){
    const box=document.createElement('div'),heading=document.createElement('h1'),detail=document.createElement('p');
    box.className='hero';heading.textContent='No report yet';
    detail.textContent='The first checkpoint appears here once the run writes it. If the run has ended, the log above says why.';
@@ -68,7 +67,7 @@
    document.getElementById('section').textContent=selected.label;
    return;
   }
-  if(!response.ok||!body.trim())throw new Error('The selected JSON report could not be loaded.');
+  if(!response.ok||missing)throw new Error('The selected JSON report could not be loaded.');
   try{checkReport(JSON.parse(body))}catch(error){
    if(error instanceof SyntaxError)throw new Error('The selected JSON report is not valid JSON.');
    throw error;
@@ -77,6 +76,31 @@
   renderReport(body);
  }catch(error){fail(error.message||String(error));}
 })();
+
+async function readSnapshot(key){
+ const response=await fetch('/reports/'+key.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
+ const body=response.ok?await response.text():'';
+ return {response,body,missing:response.status===404||(response.ok&&!body.trim())};
+}
+
+async function readProgress(key){
+ const response=await fetch('/api/progress?report='+encodeURIComponent(key),{cache:'no-store'});
+ if(!response.ok)throw new Error('Progress is unavailable.');
+ return response.json();
+}
+
+// The library lists monitors first. Only the unqualified home page may skip
+// one, and only if it has no readable file and is no longer reporting activity.
+async function defaultReport(rows){
+ for(const [index,row] of rows.entries()){
+  if(!row.watch||index===rows.length-1)return {row};
+  const progress=await readProgress(row.path).catch(()=>null);
+  if(!['unknown','stopped','output ready'].includes(progress?.status))return {row,progress};
+  const snapshot=await readSnapshot(row.path);
+  if(!snapshot.missing)return {row,progress,snapshot};
+ }
+ return {};
+}
 
 function checkReport(report){
  if(report?.schema_version!==8)throw new Error('Unsupported report schema. Expected a Cyberplexity schema 8 report.');
@@ -143,10 +167,9 @@ async function refreshReport(key,force=false,cancelled=()=>false){
    document.activeElement?.matches('input,select,textarea')||
    document.querySelector('#content details[open]')||window.getSelection()?.toString()));
  if(blocked())return false;
- const response=await fetch('/reports/'+key.split('/').map(encodeURIComponent).join('/'),{cache:'no-store'});
+ const {response,body}=await readSnapshot(key);
  if(response.status===413)throw new Error('The new file exceeds the viewer size limit. Restart with a larger --max-report-mib value.');
  if(!response.ok)throw new Error('The new snapshot is not ready yet.');
- const body=await response.text();
  checkReport(JSON.parse(body));
  await loadRenderer();
  if(blocked())return false;
@@ -201,7 +224,7 @@ function progressLabels(p){
  return {status,wave,count,events,saved,hideBar:Boolean(p.size_limit_bytes||(!p.total&&terminal))};
 }
 
-async function monitor(key){
+async function monitor(key,firstProgress){
  const el=name=>document.getElementById('live-'+name);
  const monitorPanel=document.getElementById('monitor');
  monitorPanel.hidden=false;
@@ -230,13 +253,11 @@ async function monitor(key){
   const seconds=elapsed+(running?Math.floor((Date.now()-stamp)/1000):0);
   el('time').textContent=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(v=>String(v).padStart(2,'0')).join(':');
  };
- async function update(){
+ async function update(prefetched){
   if(paused||pending)return;
   pending=true;
   try{
-   const response=await fetch('/api/progress?report='+encodeURIComponent(key),{cache:'no-store'});
-   if(!response.ok)throw new Error();
-   const p=await response.json();
+   const p=prefetched??await readProgress(key);
    if(paused)return;
    stamp=Date.now();elapsed=p.elapsed;running=p.status==='running';clock();
    const labels=progressLabels(p);
@@ -285,7 +306,7 @@ async function monitor(key){
    running=false;
   }else update();
  };
- await update();
+ await update(firstProgress);
  setInterval(update,5000);
  setInterval(clock,1000);
 }

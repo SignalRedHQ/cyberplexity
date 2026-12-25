@@ -67,15 +67,19 @@ class ViewerBrowserTest(unittest.TestCase):
         self.page.route("http://**/*", lambda route: route.abort())
         self.page.goto(path.as_uri() + "#" + section)
 
-    def viewer(self, section, *, catalog=None, query="", wait_for="#counter", renderer=None):
+    def viewer(self, section, *, catalog=None, query="", wait_for="#counter", renderer=None, progress=None):
         """Serve only the viewer assets and simulated local records, without a live server."""
         self.asset_loads = 0
         self.report_requests = []
+        self.progress_requests = 0
         if catalog is None:
             catalog = {"reports": [{"path": "example/report.json", "label": "Test",
                                     "watch": True, "project": "example"}]}
         self.progress = {"status": "running", "snapshot": "first", "updated": 1, "elapsed": 10,
                          "tools": [], "wave": 1, "total": 3, "done": 0, "events": 0, "passes": 0, "errors": 0}
+
+        if progress is not None:
+            self.progress.update(progress)
 
         def serve(route):
             path = urlsplit(route.request.url).path
@@ -84,11 +88,14 @@ class ViewerBrowserTest(unittest.TestCase):
             if path == "/api/runs":
                 return route.fulfill(json={"runs": []})
             if path == "/api/progress":
+                self.progress_requests += 1
                 return route.fulfill(json=self.progress)
             if path.startswith("/reports/"):
                 self.report_requests.append(path)
             if path == "/reports/example/report.json":
                 return route.fulfill(json=self.report)
+            if path == "/reports/example/pending.json":
+                return route.fulfill(status=404, body="")
             if path == "/assets/app.js":
                 self.asset_loads += 1
                 script = view_reports.viewer_script() if renderer is None else renderer
@@ -138,6 +145,41 @@ class ViewerBrowserTest(unittest.TestCase):
         page.locator("#live-refresh").click()
         page.locator("#counter").wait_for()
         self.assertEqual(page.locator("#project").inner_text(), "Sample")
+
+    def library_with_pending_report(self):
+        return {"reports": [
+            {"project": "example", "path": "example/pending.json", "label": "Pending", "watch": True},
+            {"project": "example", "path": "example/report.json", "label": "Saved"},
+        ]}
+
+    def test_default_skips_unavailable_monitor_but_explicit_link_still_opens_it(self):
+        # A stale progress record can retain a timestamp after the file goes away.
+        self.viewer("inventory", catalog=self.library_with_pending_report(), progress={"status": "unknown"})
+        page = self.page
+        self.assertEqual(page.locator("#report-picker").input_value(), "example/report.json")
+        self.assertEqual(page.locator("#project").inner_text(), "Sample")
+        self.assertTrue(page.locator("#monitor").is_hidden())
+        self.assertEqual(self.report_requests, ["/reports/example/pending.json", "/reports/example/report.json"])
+        page.locator("#report-picker").select_option("example/pending.json")
+        page.get_by_role("heading", name="No report yet").wait_for()
+        self.assertTrue(page.locator("#monitor").is_visible())
+        self.assertEqual(page.locator("#report-picker").input_value(), "example/pending.json")
+
+    def test_active_monitor_stays_visible_before_first_checkpoint(self):
+        self.viewer("inventory", catalog=self.library_with_pending_report(), progress={"snapshot": None},
+                    wait_for='#content h1:text-is("No report yet")')
+        self.assertEqual(self.report_requests, ["/reports/example/pending.json"])
+        self.assertEqual(self.progress_requests, 1)
+        self.assertEqual(self.page.locator("#monitor").get_attribute("data-status"), "running")
+
+    def test_default_keeps_a_readable_monitor_even_if_status_is_unknown(self):
+        catalog = self.library_with_pending_report()
+        catalog["reports"][0]["path"] = "example/report.json"
+        catalog["reports"][1]["path"] = "example/next.json"
+        self.viewer("inventory", catalog=catalog, progress={"status": "unknown"})
+        self.assertEqual(self.report_requests, ["/reports/example/report.json"])
+        self.assertEqual(self.progress_requests, 1)
+        self.assertTrue(self.page.locator("#monitor").is_visible())
 
     def test_stale_library_links_do_not_open_an_unrelated_report(self):
         self.viewer("inventory", query="?project=missing", wait_for='#content h1:text-is("Report unavailable")')
