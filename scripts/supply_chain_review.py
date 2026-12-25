@@ -37,6 +37,17 @@ PARSED_JS_LOCKS = ("yarn.lock", "pnpm-lock.yaml")
 PNPM_PACKAGE = re.compile(r"""\s+['"]?/?(@?[\w.-]+(?:/[\w.-]+)?)@([0-9][^:'"()\s]*)""")
 GO_SUM_LINE = re.compile(r"^(\S+)\s+(v\S+?)(?:/go\.mod)?\s+h1:")
 NPM_NAME = re.compile(r"^@?[\w.-]+(?:/[\w.-]+)?$")
+# PyPI distribution name -> Python import name, for the common cases where they differ; otherwise the
+# import is derived from the package name. Without this, a dependency's advisory never finds its usage
+# (e.g. the PyYAML advisory looks for "import pyyaml" while code does "import yaml").
+PYPI_IMPORT_NAMES = {
+    "pyyaml": "yaml", "pillow": "PIL", "beautifulsoup4": "bs4", "scikit-learn": "sklearn",
+    "scikit-image": "skimage", "opencv-python": "cv2", "opencv-python-headless": "cv2",
+    "python-dateutil": "dateutil", "protobuf": "google.protobuf", "faiss-cpu": "faiss",
+    "faiss-gpu": "faiss", "pycryptodome": "Crypto", "python-jose": "jose", "pyjwt": "jwt",
+    "pymupdf": "fitz", "python-multipart": "multipart", "msgpack-python": "msgpack",
+    "sentencepiece": "sentencepiece", "huggingface-hub": "huggingface_hub",
+}
 YARN_SPEC = re.compile(r'(@?[^@\s]+?)@')
 YARN_VERSION = re.compile(r'\s+version:?\s+"?([0-9][^"\s]*)"?')
 SKIP_DIRS = {".git", "node_modules", "target", "vendor", ".venv", "dist", "build", ".cache"}
@@ -445,7 +456,8 @@ def import_sites(root, paths, package, ecosystem, limit=12):
         pattern = re.compile(r'\b(?:use|extern\s+crate)\s+' + re.escape(module) + r'\b|\b'
             + re.escape(module) + r'::')
     else:
-        pattern = re.compile(r'^\s*(?:from|import)\s+' + re.escape(module) + r'(?:\b|\.)', re.M)
+        py_module = PYPI_IMPORT_NAMES.get(package.lower(), module)  # import name may differ from the dist name
+        pattern = re.compile(r'^\s*(?:from|import)\s+' + re.escape(py_module) + r'(?:\b|\.)', re.M)
     hits = []
     for path in paths:
         try:

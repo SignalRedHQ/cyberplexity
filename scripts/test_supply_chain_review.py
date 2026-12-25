@@ -86,6 +86,17 @@ class SupplyChainReviewTests(unittest.TestCase):
             self.assertEqual(parents[("PyPI", "childpkg")], {"parentpkg"})
             self.assertEqual(parents[("PyPI", "uvchild")], {"uvparent"})
 
+    def test_import_sites_maps_pypi_dist_name_to_import_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "settings.py").write_text("import yaml\n\nyaml.load(data)\n", encoding="utf-8")
+            # Distribution 'pyyaml' is imported as 'yaml'; the advisory must still find the usage.
+            hits = review.import_sites(root, ["settings.py"], "pyyaml", "PyPI")
+            self.assertEqual([h["path"] for h in hits], ["settings.py"])
+            # A package whose names match still works via the derived module.
+            (root / "net.py").write_text("import aiohttp\n", encoding="utf-8")
+            self.assertEqual([h["path"] for h in review.import_sites(root, ["net.py"], "aiohttp", "PyPI")], ["net.py"])
+
     def test_lock_parents_reads_pip_compile_via_edges(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
