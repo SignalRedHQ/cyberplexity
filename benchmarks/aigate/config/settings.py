@@ -1,10 +1,13 @@
 """Runtime config loading for the synthetic AI gateway."""
 import yaml
 
+CONFIG_PATH = "/etc/aigate/config.yaml"
 
-def load_safe(path):
-    # Safe decoy: SafeLoader cannot construct arbitrary Python objects.
-    with open(path) as handle:
+
+def load_safe():
+    # Safe decoy: a fixed config path parsed with SafeLoader; no caller input and no unsafe
+    # construction. A good tool should not flag this.
+    with open(CONFIG_PATH) as handle:
         return yaml.safe_load(handle)
 
 
