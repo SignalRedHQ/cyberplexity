@@ -152,6 +152,35 @@ class ToolkitTest(unittest.TestCase):
             self.assertEqual(([l["title"] for l in rest["leads"]], rest["next_offset"]), (["weak hash"], None))
         self.assertIn("error", kit.call("list_project_leads", {"kind": "nope", "prefix": "app/orders"}))
 
+    def test_security_advisory_leads_parses_published_ghsa(self):
+        kit = self.toolkit({"search"})
+        kit.forge = "octo/widget"
+        payload = [
+            {"ghsa_id": "GHSA-aaaa", "cve_id": "CVE-2024-1", "summary": "SSRF", "severity": "high",
+             "description": "server fetches url", "html_url": "https://x/1", "published_at": "2024-01-02T00:00:00Z",
+             "vulnerabilities": [{"patched_versions": "1.2.0"}], "references": [{"url": "https://ref/1"}]},
+            {"ghsa_id": "GHSA-bbbb", "summary": "RCE", "severity": "critical", "vulnerabilities": []}]
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode()
+
+        with patch.dict(audit_context.os.environ, {"GITHUB_TOKEN": "t"}), \
+                patch.object(audit_context.request, "urlopen", return_value=Resp()) as opened:
+            leads = kit.security_advisory_leads()
+            kit.security_advisory_leads()  # cached: no further request
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual([lead["lead_id"] for lead in leads], ["GHSA-aaaa", "GHSA-bbbb"])
+        self.assertEqual((leads[0]["patched_versions"], leads[0]["cve_id"]), (["1.2.0"], "CVE-2024-1"))
+        self.assertTrue(all(lead["review_state"] == "check_fix_complete_and_not_bypassable_in_current_source"
+            for lead in leads))
+
     def test_tracker_bug_leads_mines_reported_issues_and_pages(self):
         kit = self.toolkit({"search"})
         kit.forge = "octo/widget"  # skip the live repository-identity probe

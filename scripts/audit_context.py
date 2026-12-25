@@ -90,6 +90,7 @@ CODE_PAGE = 8        # find_related_code results (each carries source)
 DOC_PAGE = 5         # find_project_docs passages
 SCANNER_PAGE = 30    # scanner/dependency leads shown per area
 ISSUE_PAGE = 5       # reported tracker-issue leads shown per area
+ADVISORY_PAGE = 5    # the project's own published security advisories shown per area
 # Security-relevant words to mine the project's own issue tracker for reported-but-maybe-unfixed bugs.
 # Kept to a multiple of ISSUE_TERMS_PER_QUERY so no extra forge request is spent on a near-empty group.
 BUG_ISSUE_TERMS = ("security", "vulnerability", "exploit", "overflow", "injection",
@@ -267,6 +268,7 @@ class Toolkit:
         self.scanner_triage = None
         self.forge, self.tracker, self.opposing = None, {}, {}
         self.bug_leads = None
+        self.security_advisories = None
         self.forge_pace, self.forge_last = threading.Lock(), 0.0
         self.cache_key = "cyberplexity-audit-" + hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
         if "embeddings" in self.features:
@@ -1320,6 +1322,72 @@ class Toolkit:
                 self.bug_leads = leads
         return leads
 
+    def security_advisory_leads(self):
+        """The project's own published GitHub security advisories (GHSA/CVE): confirmed past vulnerabilities
+        with a patched version. Each is a lead to check whether the fix is complete in the current source
+        or still bypassable on a related path — a loosely patched issue.
+        """
+        if self.security_advisories is not None:
+            return self.security_advisories
+        repository = self.forge_repository() if "search" in self.features else None
+        if not repository:
+            self.security_advisories = []
+            return self.security_advisories
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "cyberplexity-audit"}
+        if os.environ.get("GITHUB_TOKEN"):
+            headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
+        leads, ok = [], False
+        for page in range(1, 11):  # published advisories, 100 per page, GitHub's own listing (not a search)
+            if self.deadline and time.monotonic() >= self.deadline:
+                break
+            url = f"https://api.github.com/repos/{repository}/security-advisories?per_page=100&page={page}&state=published"
+            if "Authorization" not in headers:
+                with self.forge_pace:
+                    wait = self.forge_last + FORGE_INTERVAL - time.monotonic()
+                    if wait > 0:
+                        time.sleep(wait)
+                    self.forge_last = time.monotonic()
+            started = time.monotonic()
+            event = {"stage": "tracker:security_advisories", "endpoint": "forge", "model": None,
+                "usage": {"cost": {"total_cost": 0.0, "basis": "free_api"}}}
+            try:
+                with request.urlopen(request.Request(url, headers=headers), timeout=30) as response:
+                    rows = json.load(response)
+                event["status"] = 200
+            except (error.URLError, TimeoutError, ValueError) as exc:
+                event["status"] = getattr(exc, "code", None)
+                rows = None
+                if event["status"] in (403, 429):
+                    with self.lock:
+                        message = ("Security-advisory listing was rate limited; set GITHUB_TOKEN. "
+                            "Published-advisory leads may be incomplete.")
+                        if message not in self.errors:
+                            self.errors.append(message)
+            event["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            with self.lock:
+                self.events.append(event)
+            if not isinstance(rows, list):
+                break  # 404 (advisories disabled), error, or unexpected shape
+            ok = True
+            for row in rows:
+                if not isinstance(row, dict) or not row.get("ghsa_id"):
+                    continue
+                patched = sorted({str(v.get("patched_versions") or "") for v in row.get("vulnerabilities") or []
+                    if isinstance(v, dict) and v.get("patched_versions")})
+                leads.append({"lead_id": row["ghsa_id"], "ghsa_id": row["ghsa_id"], "cve_id": row.get("cve_id"),
+                    "summary": str(row.get("summary") or "")[:200], "severity": row.get("severity"),
+                    "description": str(row.get("description") or "")[:600], "url": row.get("html_url"),
+                    "published": str(row.get("published_at") or "")[:10], "patched_versions": patched,
+                    "references": [ref.get("url") for ref in row.get("references") or []
+                        if isinstance(ref, dict) and str(ref.get("url") or "").startswith("https://")][:6],
+                    "review_state": "check_fix_complete_and_not_bypassable_in_current_source"})
+            if len(rows) < 100:
+                break
+        with self.lock:
+            if ok:
+                self.security_advisories = leads
+        return leads
+
     def research_notes(self, prefix, limit=5):
         """Baseline Search and Context passages, most relevant to this area first."""
         research = self.report.get("research") or {}
@@ -1600,6 +1668,8 @@ class Toolkit:
         if kind == "tracker_issues":
             # Reported bugs are repo-wide, not scoped by path: the agent verifies each where it applies.
             return self.tracker_bug_leads()
+        if kind == "security_advisories":
+            return self.security_advisory_leads()  # the project's own published GHSA/CVE advisories
         return []
 
     def area_context(self, area, lens):
@@ -1636,6 +1706,7 @@ class Toolkit:
         if "research" in self.features:
             shown("scanner_and_dependency_leads", "scanner", SCANNER_PAGE)
             shown("tracker_issue_leads", "tracker_issues", ISSUE_PAGE)
+            shown("security_advisory_leads", "security_advisories", ADVISORY_PAGE)
             context["public_research"] = self.research_notes(prefix)
         return {key: value for key, value in context.items() if value}
 
@@ -1725,7 +1796,7 @@ class Toolkit:
                 kind = str(args.get("kind") or "")
                 sizes = {"dependency_advisories": DEP_PAGE, "historical_fixes": HIST_PAGE,
                     "pattern_matches": PATTERN_PAGE, "scanner": SCANNER_PAGE,
-                    "tracker_issues": ISSUE_PAGE}
+                    "tracker_issues": ISSUE_PAGE, "security_advisories": ADVISORY_PAGE}
                 if kind not in sizes:
                     return {"error": "kind must be one of " + ", ".join(sizes)}
                 try:
