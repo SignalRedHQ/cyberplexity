@@ -147,6 +147,8 @@ def main():
         help="Repeatable. TOOLS is a --perplexity-tools value. Default: legacy=none and full=all")
     parser.add_argument("--out", type=Path, default=ROOT / "target/benchmark")
     parser.add_argument("--baseline", type=Path, help="Reuse an existing baseline report")
+    parser.add_argument("--section", action="append", default=[],
+        help="Force a specialist section into the baseline so every config measures it (repeatable)")
     parser.add_argument("--audit-brief", type=Path)
     parser.add_argument("--exclude-prefix", action="append", default=[])
     parser.add_argument("--tool-cache", type=Path, help="Reuse an embedding index folder across runs")
@@ -167,9 +169,13 @@ def main():
     baseline = args.baseline
     if baseline is None:
         baseline = out / "baseline.json"
+        # Section selection runs in the baseline; forcing a section here lets every config measure a
+        # specialist pack, which otherwise never activates in the benchmark's reused-baseline flow.
+        base_cmd = [str(ROOT / "target/release/cyberplexity"), str(args.project), "--threat-analysis"]
+        for section in args.section:
+            base_cmd += ["--section", section]
         with baseline.open("wb") as stream:
-            done = subprocess.run([str(ROOT / "target/release/cyberplexity"), str(args.project), "--threat-analysis"],
-                stdout=stream, stderr=subprocess.PIPE, cwd=ROOT)
+            done = subprocess.run(base_cmd, stdout=stream, stderr=subprocess.PIPE, cwd=ROOT)
         if not baseline.stat().st_size:
             raise SystemExit("Baseline failed: " + done.stderr.decode()[-800:])
     configs = [item.split("=", 1) for item in (args.config or ["legacy=none", "full=all"])]
