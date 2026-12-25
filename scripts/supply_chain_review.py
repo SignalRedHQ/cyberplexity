@@ -47,6 +47,9 @@ PYPI_IMPORT_NAMES = {
     "faiss-gpu": "faiss", "pycryptodome": "Crypto", "python-jose": "jose", "pyjwt": "jwt",
     "pymupdf": "fitz", "python-multipart": "multipart", "msgpack-python": "msgpack",
     "sentencepiece": "sentencepiece", "huggingface-hub": "huggingface_hub",
+    # AI-infra packages whose import name diverges from the distribution name.
+    "grpcio": "grpc", "python-dotenv": "dotenv", "websocket-client": "websocket",
+    "google-generativeai": "google.generativeai", "google-cloud-aiplatform": "google.cloud.aiplatform",
 }
 YARN_SPEC = re.compile(r'(@?[^@\s]+?)@')
 YARN_VERSION = re.compile(r'\s+version:?\s+"?([0-9][^"\s]*)"?')
