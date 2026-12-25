@@ -366,6 +366,10 @@ def completeness_ledger(review):
     if advisories is not None:
         dims["security_advisory_leads"] = ("complete"
             if advisories.get("reviewed", 0) >= advisories.get("surfaced", 0) else "partial")
+    novelty = coverage.get("candidate_novelty")
+    if novelty is not None:
+        dims["candidate_novelty"] = ("complete"
+            if novelty.get("novelty_checked", 0) >= novelty.get("supported", 0) else "partial")
     hist = coverage.get("historical_fix_review")
     if hist is not None:
         total = hist.get("fixes_in_current_source") or 0
@@ -438,6 +442,18 @@ def add_supply_coverage(review, state):
         if surfaced - checked:
             review.setdefault("next_actions", []).append(
                 f"{len(surfaced - checked)} reported tracker issue(s) were not reviewed against the current source.")
+
+    # Whether each supported candidate was checked against public sources and the tracker for novelty,
+    # so an already-known issue is not reported as new. public_checked is True vacuously for a private
+    # project (nothing public to check), so this only flags genuinely-unchecked candidates.
+    supported = state.get("source_supported_candidates") or []
+    if supported:
+        checked = sum(1 for case in supported if (case.get("triage") or {}).get("public_checked"))
+        review["coverage"]["candidate_novelty"] = {"supported": len(supported), "novelty_checked": checked}
+        if checked < len(supported):
+            review.setdefault("next_actions", []).append(
+                f"{len(supported) - checked} supported candidate(s) were not novelty-checked against public "
+                "sources and the tracker; some may already be publicly known.")
 
     advisory_leads = state.get("security_advisory_leads") or []
     if advisory_leads:

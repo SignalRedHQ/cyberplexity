@@ -199,6 +199,17 @@ class CampaignTests(unittest.TestCase):
         # No scanner/historical/equivalence dimension appears when those reviews did not run.
         self.assertNotIn("scanner_findings", ledger["dimensions"])
 
+    def test_candidate_novelty_coverage_flags_unchecked(self):
+        state = {"scanner_triage": {}, "areas": [], "source_supported_candidates": [
+            {"id": "C1", "triage": {"public_checked": True}},
+            {"id": "C2", "triage": {"public_checked": False}},
+            {"id": "C3"}]}  # no triage: never novelty-checked
+        review = {"coverage": {}}
+        audit_campaign.add_supply_coverage(review, state)
+        self.assertEqual(review["coverage"]["candidate_novelty"], {"supported": 3, "novelty_checked": 1})
+        self.assertTrue(any("novelty-checked" in action for action in review["next_actions"]))
+        self.assertEqual(audit_campaign.completeness_ledger(review)["dimensions"]["candidate_novelty"], "partial")
+
     def test_tracker_issue_leads_are_covered_and_in_the_ledger(self):
         state = {"scanner_triage": {}, "areas": [
             {"prefix": "app", "lead_reviews": [
