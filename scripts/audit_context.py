@@ -44,6 +44,7 @@ import threading
 import time
 from urllib import error, parse, request
 
+import model_prices
 import supply_chain_review
 
 _semgrep_runs = itertools.count(1)
@@ -87,6 +88,11 @@ def _env_int(name, default, low, high):
 # How many Semgrep patterns the scout plans per lens, and the most the runner accepts. Configurable:
 # the old hard-coded eight-per-lens narrowed pattern discovery with no way to widen it.
 SEMGREP_PLAN_PATTERNS = _env_int("CYBERPLEXITY_SEMGREP_PATTERNS_PER_LENS", 24, 1, 60)
+# Lines of an area's own source given to every review pass before any tool round. The same
+# bundle is reproduced for the same area and lens-independent, so its prompt prefix is cached
+# across waves and the agent does not spend a tool round re-reading files it already has.
+# 0 restores the old lens-ranked seed.
+AREA_SOURCE_LINES = _env_int("CYBERPLEXITY_AREA_SOURCE_LINES", 4000, 0, 50000)
 # Page sizes for paginated tool results; the agent pages past them, so they are not caps on accessible data.
 MATCH_PAGE = 40      # run_semgrep_pattern matches (lightweight)
 CODE_PAGE = 8        # find_related_code results (each carries source)
@@ -173,7 +179,8 @@ RULES = ("You are performing a real source security audit, not a generic vulnera
     "intended, a known limitation, or outside the project's security model before you call it a flaw. "
     "Behavior the documentation describes as intended, or that needs an actor the documentation already trusts with that "
     "power, is not a candidate: record it under gaps as 'by design' with the document path. "
-    "Code given to you under 'Relevant code' is already read: do not read it again. "
+    "Code given to you under 'Area source' or 'Relevant code' is already read: do not read it again. "
+    "Use tools for unread line ranges, callers and guards outside the area. "
     "Return the required JSON, with at most three high-value candidates and concise lists.")
 
 
@@ -323,9 +330,10 @@ class Toolkit:
                     if route is not None:
                         result["_route"] = route
                         event["route"] = route
-                    rate = PRICES.get(str(result.get("model")))
-                    if price is None and rate and "prompt_tokens" in usage:
-                        price = lambda u, rate=rate: ((u.get("prompt_tokens") or 0) * rate[0] + (u.get("completion_tokens") or 0) * rate[1]) / 1e6
+                    if price is None:
+                        computed = model_prices.usage_cost(str(result.get("model") or body.get("model") or ""), usage)
+                        if computed is not None:
+                            price = lambda _usage, cost=computed: cost
                     reported = usage.get("cost")
                     if (not isinstance(reported, (int, float)) and not isinstance(usage.get("total_cost"), (int, float))
                             and not (isinstance(reported, dict) and isinstance(reported.get("total_cost"), (int, float))) and price):
@@ -660,6 +668,40 @@ class Toolkit:
                 seeded.append({"path": hit["path"], "first_line": hit["first_line"], "code": text})
                 used += size
         return seeded
+
+    def area_source(self, area, inspector, max_lines=None):
+        """A stable, lens-independent bundle of the area's own source.
+
+        Every review wave for the same area sees the same ordered files and line spans, so
+        the prompt prefix can be cached and the agent does not start over by re-reading the
+        same code. Files are taken whole until the line budget; the rest stay reachable
+        through the tools. The area's ranked sample comes first, then path order. Marked as
+        read so quoted lines stay groundable.
+        """
+        max_lines = AREA_SOURCE_LINES if max_lines is None else max_lines
+        if max_lines <= 0 or "cache" not in self.features:
+            return []
+        own = set(area.get("all_paths") or [])
+        preferred = [path for path in area.get("sample_paths") or [] if path in own]
+        preferred_set = set(preferred)
+        paths = preferred + [path for path in sorted(own) if path not in preferred_set]
+        rows, used = [], 0
+        for path in paths:
+            if used >= max_lines:
+                break
+            try:
+                total = len(read_source(self.root, path).splitlines())
+            except OSError:
+                continue
+            if total < 1:
+                continue
+            count = min(total, max_lines - used)
+            text = self.code({"path": path, "first_line": 1, "last_line": count}, inspector, count)
+            if text:
+                rows.append({"path": path, "first_line": 1, "last_line": count,
+                    **({"total_lines": total, "truncated": True} if count < total else {}), "code": text})
+                used += count
+        return rows
 
     def recorded_elsewhere(self, prefix, limit=30):
         """Titles other areas have already recorded, so this area does not spend effort restating them."""

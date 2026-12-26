@@ -105,6 +105,27 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(outside["related_code_outside_area"][0]["path"], "app/common/authz.py")
         self.assertEqual(inspector.call("find_related_code", {"question": "x", "prefix": "../etc"}), {"error": "invalid prefix"})
 
+    def test_area_source_is_stable_whole_file_code_for_the_prompt_prefix(self):
+        kit = self.toolkit({"cache"})
+        area = {"all_paths": ["app/orders/views.py", "app/common/authz.py"],
+            "sample_paths": ["app/common/authz.py"]}
+        inspector = deep_audit.Inspector(self.root, self.paths, 8)
+        rows = kit.area_source(area, inspector)
+        self.assertEqual([row["path"] for row in rows], ["app/common/authz.py", "app/orders/views.py"])
+        self.assertEqual(rows[0]["first_line"], 1)
+        self.assertEqual(rows[0]["last_line"], 12)
+        self.assertIn("def require_owner", rows[0]["code"])
+        self.assertNotIn("truncated", rows[0])
+        self.assertIn((1, 12), inspector.read_spans["app/common/authz.py"])
+        # The same area gives the same ordered source on the next wave, not a new lens sample.
+        self.assertEqual(kit.area_source(area, deep_audit.Inspector(self.root, self.paths, 8)),
+            kit.area_source(area, deep_audit.Inspector(self.root, self.paths, 8)))
+        limited = kit.area_source(area, deep_audit.Inspector(self.root, self.paths, 8), max_lines=3)
+        self.assertEqual(len(limited), 1)
+        self.assertEqual((limited[0]["last_line"], limited[0]["total_lines"], limited[0]["truncated"]),
+            (3, 12, True))
+        self.assertEqual(self.toolkit({"embeddings"}).area_source(area, None), [])
+
     def test_research_batches_search_then_reads_pages(self):
         kit = self.toolkit({"search"})
         result = kit.call("research_public_sources", {"queries": ["yaml full_load 5.3", "CVE yaml"], "sites": ["https://NVD.nist.gov/"]})
