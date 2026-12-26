@@ -48,6 +48,28 @@ class ModelPriceTests(unittest.TestCase):
             model_prices.usage_cost("anthropic/claude-sonnet-5-5", usage, fallback=True),
             model_prices.usage_cost("anthropic/claude-sonnet-5-5", usage))
 
+    def test_cache_stats_reports_hit_ratio_over_events(self):
+        events = [
+            {"usage": {"input_tokens": 1_000, "input_tokens_details": {"cached_tokens": 800}}},
+            {"usage": {"prompt_tokens": 1_000, "prompt_tokens_details": {"cache_read_input_tokens": 200}}},
+            {"usage": {"output_tokens": 50}},   # no input: ignored
+            {"status": 429},                    # no usage: ignored
+        ]
+        stats = model_prices.cache_stats(events)
+        self.assertEqual(stats["input_tokens"], 2_000)
+        self.assertEqual(stats["cached_input_tokens"], 1_000)
+        self.assertEqual(stats["cache_hit_ratio"], 0.5)
+        self.assertEqual(stats["requests_with_usage"], 2)
+
+    def test_cache_stats_empty_is_none_ratio_not_crash(self):
+        stats = model_prices.cache_stats([])
+        self.assertIsNone(stats["cache_hit_ratio"])
+        self.assertEqual(stats["input_tokens"], 0)
+        # cached is clamped to never exceed the request's input total.
+        clamped = model_prices.cache_stats([{"usage": {"input_tokens": 100,
+            "input_tokens_details": {"cached_tokens": 10_000}}}])
+        self.assertEqual(clamped["cached_input_tokens"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -100,3 +100,27 @@ def usage_cost(model, usage, fallback=False):
     cost = (uncached * row["input"] + cached * row["cache_read"]
             + written * row["input"] * write_multiplier + total_output * row["output"])
     return round(cost / 1_000_000, 8)
+
+
+def cache_stats(events):
+    """Prefix-cache coverage across a run's usage events: how much re-sent input was read
+    from cache rather than billed fresh. A high ratio is what makes the cached tool loop
+    cheap; a low one means the cache is missing and the loop is paying full input rates.
+    """
+    total_input = cached = with_usage = 0
+    for event in events if isinstance(events, list) else []:
+        usage = event.get("usage") if isinstance(event, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        tokens_in = _tokens(usage, "input_tokens", "prompt_tokens")
+        if not tokens_in:
+            continue
+        detail = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
+        if not isinstance(detail, dict):
+            detail = {}
+        total_input += tokens_in
+        cached += min(_tokens(detail, "cached_tokens", "cache_read_input_tokens"), tokens_in)
+        with_usage += 1
+    return {"input_tokens": total_input, "cached_input_tokens": cached,
+        "cache_hit_ratio": round(cached / total_input, 3) if total_input else None,
+        "requests_with_usage": with_usage}

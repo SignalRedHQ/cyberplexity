@@ -1279,6 +1279,9 @@ def audit(args):
         "areas_discovered": total_areas, "source_paths_read": len({p for a in output["areas"] for p in a.get("tool_summary", {}).get("read_paths", [])}),
         "areas_with_open_gaps": [a["prefix"] for a in output["areas"] if a.get("gaps")],
         "areas_below_read_target": [a["prefix"] for a in areas if a["prefix"] not in {r["prefix"] for r in output["areas"] if r.get("read_target_met") is True}]}
+    # Prefix-cache coverage: the cached tool loop is only cheap when re-sent input reads from
+    # cache. Surface the ratio so a run (and the benchmark) can confirm the cost win is real.
+    output["coverage"]["cache"] = model_prices.cache_stats(output["api_events"])
     output["finished_at"] = now()
     output["state"] = "completed_with_gaps" if reviewed < total_areas or output["errors"] else "completed"
     review = report["security_review"]
@@ -1297,6 +1300,10 @@ def audit(args):
     if checkpoint.exists() and len(output["areas"]) >= len(areas):
         checkpoint.unlink()
     print(f"Wrote {args.output}: {reviewed}/{total_areas} areas, {len(output['source_supported_candidates'])} source-supported candidates, {len(output['unresolved_hypotheses'])} unresolved", file=sys.stderr)
+    cache = output["coverage"]["cache"]
+    if cache["cache_hit_ratio"] is not None:
+        print(f"Cache: {cache['cache_hit_ratio']:.0%} of {cache['input_tokens']} input tokens read from cache "
+            f"across {cache['requests_with_usage']} requests", file=sys.stderr)
     return output
 
 
