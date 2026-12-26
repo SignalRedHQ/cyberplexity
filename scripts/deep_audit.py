@@ -43,12 +43,14 @@ class BudgetStop(Exception):
 
 AREA_FILES = 40
 REFERENCE_DRIFT = 6
-# The old 5,500 cap was regularly consumed by reasoning before the JSON answer, which read as
-# "Agent returned no parseable JSON answer" and lost the pass. Output is billed only when used.
+# A cap that is too low is consumed by reasoning before the JSON answer, which reads as
+# "Agent returned no parseable JSON answer" and loses the pass. 5,500 failed often; 10,000
+# still truncated two large llm-guard area reviews, both exactly at the cap. Output is billed
+# only when used, so a 16,000 ceiling costs nothing on the many requests that stop sooner.
 try:
-    AGENT_OUTPUT_TOKENS = max(1000, min(64000, int(os.environ.get("CYBERPLEXITY_AGENT_OUTPUT_TOKENS", "10000"))))
+    AGENT_OUTPUT_TOKENS = max(1000, min(64000, int(os.environ.get("CYBERPLEXITY_AGENT_OUTPUT_TOKENS", "16000"))))
 except ValueError:
-    AGENT_OUTPUT_TOKENS = 10000
+    AGENT_OUTPUT_TOKENS = 16000
 # Agent-initiated web research is the most expensive tool per call (one batched Search plus
 # Context pages). Give each area review a small number of calls and let the agent batch its
 # questions; the project's own tracker/advisory leads and the baseline research still arrive
