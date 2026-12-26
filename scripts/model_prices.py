@@ -43,6 +43,17 @@ RATES = {
 }
 
 
+# When a run names a model we have no rate for, pricing it at the most expensive known
+# model keeps the spend limit conservative (it errs toward stopping early) instead of
+# treating the cost as zero and never tripping. Highest input+output rate wins the pick.
+FALLBACK_MODEL = max(RATES, key=lambda name: RATES[name]["input"] + RATES[name]["output"])
+
+
+def is_priced(model):
+    """Whether MODEL has its own rate row (not just the conservative fallback)."""
+    return str(model or "") in RATES
+
+
 def rates(model, input_tokens=0):
     """The rate row for MODEL at this input size, or None when it is unknown."""
     row = RATES.get(str(model or ""))
@@ -61,12 +72,14 @@ def _tokens(usage, *keys):
     return 0
 
 
-def usage_cost(model, usage):
+def usage_cost(model, usage, fallback=False):
     """USD cost of one Response/Chat Completions usage object, or None if unpriced.
 
     Cached reads and cache writes are subsets of total input (both OpenAI
     formats report the total inclusive of cache buckets). Uncached input is
     the residual; a cache write is billed once at the model's write premium.
+    When fallback is set, an unknown model is priced at FALLBACK_MODEL's rate
+    rather than returning None, so a caller's spend limit never goes blind.
     """
     if not isinstance(usage, dict):
         return None
@@ -78,6 +91,8 @@ def usage_cost(model, usage):
     cached = _tokens(detail, "cached_tokens", "cache_read_input_tokens")
     written = _tokens(detail, "cache_write_tokens", "cache_creation_input_tokens")
     row = rates(model, total_input)
+    if not row and fallback:
+        row = rates(FALLBACK_MODEL, total_input)
     if not row:
         return None
     uncached = max(0, total_input - cached - written)
