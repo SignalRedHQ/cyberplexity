@@ -67,7 +67,11 @@ FEATURES = ("embeddings", "docs", "search", "research", "semgrep", "decisions", 
 EMBED_MODEL, EMBED_USD_PER_TOKEN = "pplx-embed-v2-context-0.6b", 0.02 / 1e6
 DECIDER, DECIDER_USD_PER_TOKEN = "pplx-decider-latest", 0.02 / 1e6
 SEARCH_USD = 0.005
-SCOUT_MODEL = "anthropic/claude-haiku-5-5"
+# Discovery defaults to gpt-6-luna. A request above 100k input tokens crosses
+# Haiku's price tier (input $0.50/M, output $2.50/M instead of $0.10/$0.50);
+# gpt-6-luna has its tier at 272k input tokens and reads the Orchestrator cache.
+# Haiku remains available with --audit-scout-model for prompts under 100k.
+SCOUT_MODEL = "openai/gpt-6-luna"
 CHUNK_LINES, CHUNK_STEP, CHUNK_CHARS, MAX_CHUNKS = 60, 45, 2400, 40000
 CONTEXT_USD_PER_URL = 0.001
 SPECIALIST_CHARS = 7000
