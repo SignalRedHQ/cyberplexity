@@ -8,6 +8,46 @@ import unittest
 import deep_audit
 
 
+class PruneToolHistoryTests(unittest.TestCase):
+    def test_keeps_tool_items_and_first_user_drops_reasoning(self):
+        conversation = [
+            {"type": "message", "role": "user", "content": "task"},
+            {"type": "reasoning", "content": "a very long chain of thought " * 50},
+            {"type": "function_call", "call_id": "c1", "name": "read_source_file", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "file body line 1\nline 2"},
+            {"type": "message", "role": "assistant", "content": "interim notes " * 30},
+            {"type": "function_call", "call_id": "c2", "name": "search_project_code", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c2", "output": "hit"},
+        ]
+        pruned = deep_audit.prune_tool_history(conversation)
+        kinds = [(i.get("type"), i.get("call_id")) for i in pruned]
+        # Every function_call / function_call_output survives, in order, with call_ids intact.
+        self.assertEqual(kinds, [
+            ("message", None), ("function_call", "c1"), ("function_call_output", "c1"),
+            ("function_call", "c2"), ("function_call_output", "c2"),
+        ])
+        # The re-billed reasoning and assistant text are gone.
+        self.assertFalse(any(i.get("type") == "reasoning" for i in pruned))
+        self.assertFalse(any(i.get("role") == "assistant" for i in pruned))
+        # Pairing is preserved: each output still follows its call.
+        calls = [i["call_id"] for i in pruned if i.get("type") == "function_call"]
+        outs = [i["call_id"] for i in pruned if i.get("type") == "function_call_output"]
+        self.assertEqual(calls, outs)
+        self.assertIsNot(pruned, conversation)  # pure: returns a new list
+
+    def test_only_first_user_message_kept(self):
+        conversation = [
+            {"type": "message", "role": "user", "content": "first"},
+            {"type": "function_call", "call_id": "c1", "name": "x", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "o"},
+            {"type": "message", "role": "user", "content": "a later user turn that should not appear"},
+        ]
+        pruned = deep_audit.prune_tool_history(conversation)
+        users = [i for i in pruned if i.get("role") == "user"]
+        self.assertEqual(len(users), 1)
+        self.assertEqual(users[0]["content"], "first")
+
+
 class AuditEvidenceTests(unittest.TestCase):
     def test_list_project_files_paginates(self):
         import tempfile

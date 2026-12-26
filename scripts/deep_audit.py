@@ -248,7 +248,7 @@ class Agent:
         raise RuntimeError("Unreachable retry state")
 
     def run(self, prompt, schema, stage, inspector=None, max_calls=20, model=None,
-            instructions=None, tools=(), cache_key=None, cache_prompt=False):
+            instructions=None, tools=(), cache_key=None, cache_prompt=False, trim_history=False):
         if cache_prompt:
             # Measured: across the rounds of a tool loop only system instructions are read back from
             # the prompt cache; a user message is re-billed as a cache write every round. So the
@@ -283,7 +283,12 @@ class Agent:
                 output = inspector.call(call.get("name", ""), args)
                 conversation.append({"type": "function_call_output", "call_id": call.get("call_id"),
                     "output": json.dumps(output, ensure_ascii=False)})
-            payload["input"] = conversation
+            # Perplexity re-bills the whole input array each tool round (no conversation-prefix cache),
+            # so re-sent assistant reasoning/text items are pure waste; the function_call and
+            # function_call_output items (which carry the files the model read) are what the next round
+            # needs. trim_history drops only the former, keeping tool continuity intact. Default off so
+            # live behaviour is unchanged until a run opts in.
+            payload["input"] = prune_tool_history(conversation) if trim_history else conversation
             response = self.post(payload, stage)
         if any(item.get("type") == "function_call" for item in response.get("output", [])):
             raise RuntimeError("Agent exhausted local tool round budget")
@@ -1208,6 +1213,30 @@ def main():
         audit(args)
     except (OSError, ValueError, RuntimeError, BudgetStop) as exc:
         parser.exit(2, f"deep_audit: {exc}\n")
+
+
+def prune_tool_history(conversation):
+    """Return a copy of a tool-loop conversation with only the items the next round needs.
+
+    The Perplexity Agent endpoint re-bills the whole input array every tool round (it caches
+    system instructions, not the growing conversation), so each re-sent assistant reasoning or
+    text block is paid for again with nothing gained. Tool-call continuity needs only the first
+    user turn plus every ``function_call`` and its matching ``function_call_output`` (which carry
+    the file spans the model read). This drops the rest. It never removes a ``function_call`` or
+    ``function_call_output`` and never reorders, so call_id pairing is preserved.
+    """
+    kept, seen_user = [], False
+    for item in conversation:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        kind = item.get("type")
+        if kind in ("function_call", "function_call_output"):
+            kept.append(item)
+        elif kind == "message" and item.get("role") == "user" and not seen_user:
+            kept.append(item)
+            seen_user = True
+    return kept
 
 
 if __name__ == "__main__":
