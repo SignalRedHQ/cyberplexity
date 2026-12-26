@@ -327,7 +327,8 @@ def final_review(args, state, toolkit, root, paths, deadline, requests_left=None
     waiting = [case for case in state["source_supported_candidates"] if "final_review" not in case]
     if not waiting or time.monotonic() >= deadline or requests_left == 0:
         return
-    agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline, requests_left or 0,
+    agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""),
+        getattr(args, "final_model", None) or args.model, deadline, requests_left or 0,
         getattr(toolkit, "spend_limit", None))
     agent.trim_history = getattr(args, "trim_history", False)
     lookup = getattr(toolkit, "publicity", None)
@@ -989,7 +990,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="Enriched Cyberplexity JSON")
     parser.add_argument("--audit-brief", type=Path)
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
-    parser.add_argument("--model", default="anthropic/claude-sonnet-5-5")
+    parser.add_argument("--model", default="openai/gpt-6-luna")
     parser.add_argument("--areas-per-wave", type=int, default=12)
     parser.add_argument("--max-waves", type=int, default=1, help="0 keeps scheduling waves")
     parser.add_argument("--max-minutes", type=int, default=60, help="0 has no wall-clock limit")
@@ -1017,6 +1018,7 @@ def main():
     parser.add_argument("--perplexity-tools", default="all",
         help="Context tools for each wave: all, none, or a comma list (" + ", ".join(audit_context.FEATURES) + "); prefix '-' to remove one")
     parser.add_argument("--scout-model", help="Cheaper model for discovery passes; the main model challenges and reviews")
+    parser.add_argument("--final-model", help="Model for the last significance review; defaults to --model")
     parser.add_argument("--trim-history", action="store_true", help="Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs (on a fixed budget the cheaper rounds buy more coverage; measured: higher recall, not lower total cost)")
     parser.add_argument("--parallel-areas", type=int, default=4, help="Areas audited at once within a wave")
     parser.add_argument("--tool-cache", type=Path,

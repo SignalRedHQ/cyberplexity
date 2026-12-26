@@ -103,6 +103,8 @@ def run_config(name, tools, args, baseline, out):
         command += ["--exclude-prefix", prefix]
     if args.scout_model:
         command += ["--scout-model", args.scout_model]
+    if args.final_model:
+        command += ["--final-model", args.final_model]
     if args.audit_brief:
         command += ["--audit-brief", str(args.audit_brief)]
     started = time.monotonic()
@@ -152,8 +154,9 @@ def main():
     parser.add_argument("--audit-brief", type=Path)
     parser.add_argument("--exclude-prefix", action="append", default=[])
     parser.add_argument("--tool-cache", type=Path, help="Reuse an embedding index folder across runs")
-    parser.add_argument("--model", default="anthropic/claude-sonnet-5-5")
+    parser.add_argument("--model", default="openai/gpt-6-luna")
     parser.add_argument("--scout-model")
+    parser.add_argument("--final-model", help="Model for the last significance review")
     parser.add_argument("--waves", type=int, default=1)
     parser.add_argument("--areas", type=int, default=12)
     parser.add_argument("--passes", type=int, default=2)

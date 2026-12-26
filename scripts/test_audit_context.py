@@ -105,6 +105,13 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(outside["related_code_outside_area"][0]["path"], "app/common/authz.py")
         self.assertEqual(inspector.call("find_related_code", {"question": "x", "prefix": "../etc"}), {"error": "invalid prefix"})
 
+    def test_agent_research_is_capped_per_area(self):
+        kit = self.toolkit({"search"})
+        inspector = deep_audit.Inspector(self.root, self.paths, 8, extra=kit.call, research_limit=1)
+        args = {"queries": ["yaml full_load 5.3"], "sites": []}
+        self.assertNotIn("error", inspector.call("research_public_sources", args))
+        self.assertIn("research call budget", inspector.call("research_public_sources", args)["error"])
+
     def test_area_source_is_stable_whole_file_code_for_the_prompt_prefix(self):
         kit = self.toolkit({"cache"})
         area = {"all_paths": ["app/orders/views.py", "app/common/authz.py"],

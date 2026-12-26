@@ -67,7 +67,7 @@ FEATURES = ("embeddings", "docs", "search", "research", "semgrep", "decisions", 
 EMBED_MODEL, EMBED_USD_PER_TOKEN = "pplx-embed-v2-context-0.6b", 0.02 / 1e6
 DECIDER, DECIDER_USD_PER_TOKEN = "pplx-decider-latest", 0.02 / 1e6
 SEARCH_USD = 0.005
-SCOUT_MODEL = "anthropic/claude-haiku-5-5"
+SCOUT_MODEL = "openai/gpt-6-luna"
 CHUNK_LINES, CHUNK_STEP, CHUNK_CHARS, MAX_CHUNKS = 60, 45, 2400, 40000
 CONTEXT_USD_PER_URL = 0.001
 SPECIALIST_CHARS = 7000
@@ -260,7 +260,7 @@ def cost_of(event):
 
 class Toolkit:
     def __init__(self, key, root, paths, report, brief="", features=FEATURES, cache_dir=None,
-                 deep_model="anthropic/claude-sonnet-5-5", scout_model=SCOUT_MODEL, deadline=None, exclude=(),
+                 deep_model="openai/gpt-6-luna", scout_model=SCOUT_MODEL, deadline=None, exclude=(),
                  request_limit=0, spend_limit=None):
         self.spend_limit = spend_limit
         self.key, self.root, self.paths = key, Path(root), list(paths)
