@@ -254,6 +254,7 @@ class Agent:
         self.spend_limit = spend_limit
         self.max_requests = max_requests
         self.events = []
+        self._unpriced = set()  # models already warned about, so the notice prints once each
         # The Agent endpoint re-bills the whole conversation every tool round. The
         # Orchestrator Responses endpoint shares the OpenAI Responses shape and caches a
         # conversation prefix, so the same loop pays cache-read rates for what it re-sends.
@@ -286,9 +287,17 @@ class Agent:
                     if self.backend == "orchestrator":
                         # Responses reports token buckets, not a cost; price them with the
                         # cache-aware rates so the spend limit and report see the real bill.
-                        computed = model_prices.usage_cost(str(result.get("model") or payload.get("model") or ""), usage)
+                        model_name = str(result.get("model") or payload.get("model") or "")
+                        computed = model_prices.usage_cost(model_name, usage, fallback=True)
                         if computed is not None and not isinstance(usage.get("cost"), (int, float, dict)):
-                            usage["cost"] = {"total_cost": computed, "basis": "list_rate"}
+                            priced = model_prices.is_priced(model_name)
+                            usage["cost"] = {"total_cost": computed,
+                                "basis": "list_rate" if priced else "list_rate_fallback"}
+                            if not priced and model_name not in self._unpriced:
+                                self._unpriced.add(model_name)
+                                print(f"deep_audit: no price entry for model {model_name!r}; billing it at the "
+                                    f"{model_prices.FALLBACK_MODEL} rate to keep the spend limit conservative. "
+                                    "Add it to model_prices.RATES for an accurate cost.", file=sys.stderr, flush=True)
                     event = {"stage": stage, "status": resp.status,
                         "elapsed_ms": int((time.monotonic()-started)*1000), "usage": usage,
                         "model": result.get("model", self.model)}
