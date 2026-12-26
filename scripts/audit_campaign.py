@@ -329,6 +329,7 @@ def final_review(args, state, toolkit, root, paths, deadline, requests_left=None
         return
     agent = deep_audit.Agent(os.environ.get("PERPLEXITY_API_KEY", ""), args.model, deadline, requests_left or 0,
         getattr(toolkit, "spend_limit", None))
+    agent.trim_history = getattr(args, "trim_history", False)
     lookup = getattr(toolkit, "publicity", None)
     if lookup:
         # Only candidates that survived the challenge are looked up on the public web and in the tracker.
@@ -862,6 +863,7 @@ def run(args):
                 exclude_prefix=getattr(args, "exclude_prefix", None),
                 audit_lens=lens, max_requests=remaining_requests,
                 toolkit=toolkit, perplexity_tools="none", spend_limit=budget,
+                trim_history=getattr(args, "trim_history", False),
                 known_candidates=[case for family in ("source_supported_candidates", "unresolved_hypotheses",
                     "rejected_candidates") for case in state[family] if stands(case, state)])
             print(f"  [{position}/{len(chosen)}] {area['prefix']}", file=sys.stderr, flush=True)
@@ -1015,6 +1017,7 @@ def main():
     parser.add_argument("--perplexity-tools", default="all",
         help="Context tools for each wave: all, none, or a comma list (" + ", ".join(audit_context.FEATURES) + "); prefix '-' to remove one")
     parser.add_argument("--scout-model", help="Cheaper model for discovery passes; the main model challenges and reviews")
+    parser.add_argument("--trim-history", action="store_true", help="Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs (lower cost; recall-neutral)")
     parser.add_argument("--parallel-areas", type=int, default=4, help="Areas audited at once within a wave")
     parser.add_argument("--tool-cache", type=Path,
         help="Folder for the reusable embedding index (default: a per-checkout folder under ~/.cache/cyberplexity)")

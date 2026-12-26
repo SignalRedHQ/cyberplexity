@@ -135,6 +135,9 @@ pub struct Cli {
     /// Cheaper model for discovery passes; the main model challenges and reviews
     #[arg(long, requires = "full", value_name = "MODEL")]
     pub audit_scout_model: Option<String>,
+    /// Drop re-billed assistant reasoning/text from each tool-loop round (lower cost; recall-neutral)
+    #[arg(long, requires = "full")]
+    pub audit_trim_history: bool,
     /// Source-audit validation engine after a wave
     #[arg(long, requires = "full", default_value = "auto", value_parser = ["auto", "none", "local", "sandbox", "breachloom"])]
     pub audit_validation: String,

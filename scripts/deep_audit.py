@@ -249,6 +249,7 @@ class Agent:
 
     def run(self, prompt, schema, stage, inspector=None, max_calls=20, model=None,
             instructions=None, tools=(), cache_key=None, cache_prompt=False, trim_history=False):
+        trim_history = trim_history or getattr(self, "trim_history", False)
         if cache_prompt:
             # Measured: across the rounds of a tool loop only system instructions are read back from
             # the prompt cache; a user message is re-billed as a cache write every round. So the
@@ -825,6 +826,7 @@ def audit(args):
         raise ValueError("No supported source areas were found")
     agent = Agent(key, args.model, time.monotonic()+args.max_minutes*60,
         getattr(args, "max_requests", 0), getattr(args, "spend_limit", None))
+    agent.trim_history = getattr(args, "trim_history", False)
     toolkit = getattr(args, "toolkit", None)
     if toolkit is None and getattr(args, "perplexity_tools", "none") != "none":
         import audit_context
@@ -1204,6 +1206,7 @@ def main():
     parser.add_argument("--perplexity-tools", default="all",
         help="Context tools for each wave: all, none, or a comma list (embeddings, docs, search, research, semgrep, decisions, routing, cache)")
     parser.add_argument("--scout-model", help="Cheaper model for discovery passes; the main model challenges and reviews")
+    parser.add_argument("--trim-history", action="store_true", help="Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs (lower cost; recall-neutral)")
     args = parser.parse_args()
     if (not 1 <= args.max_areas <= 100 or not 1 <= args.max_minutes <= 240
             or not 4 <= args.max_tool_calls <= 48 or not 1 <= args.min_files_per_area <= 48
