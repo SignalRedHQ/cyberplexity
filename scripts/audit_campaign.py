@@ -70,6 +70,19 @@ LENSES = (
     "cross-service flows, asynchronous jobs, webhooks, callbacks and deployment assumptions",
 )
 LENS_KEYS = ("auth", "input", "state", "secrets", "business", "cross_service")
+
+
+def review_lens(lens):
+    """The focus given to one area review. CYBERPLEXITY_LENS_MODE=all asks every review to
+    cover all six lenses (the wave's lens is only its starting point), instead of one lens
+    per wave. It is an experiment until the cost/recall tradeoff is measured."""
+    mode = str(os.environ.get("CYBERPLEXITY_LENS_MODE") or "").strip().lower()
+    if mode in ("all", "1", "true", "yes"):
+        return ("cover all of these security lenses in this review, starting where this wave's lens points: "
+            + "; ".join(LENSES))
+    return lens
+
+
 LENS_TERMS = (
     ("auth", "authorization", "permission", "rbac", "tenant", "ownership", "role"),
     ("input", "ssrf", "injection", "parser", "upload", "file", "url", "command", "deserialization"),
@@ -862,7 +875,7 @@ def run(args):
                 min_files_per_area=args.min_files_per_area, passes_per_area=args.passes_per_area,
                 focus_prefix=[area["prefix"]], resume=False, prior_state=args.state,
                 exclude_prefix=getattr(args, "exclude_prefix", None),
-                audit_lens=lens, max_requests=remaining_requests,
+                audit_lens=review_lens(lens), max_requests=remaining_requests,
                 toolkit=toolkit, perplexity_tools="none", spend_limit=budget,
                 trim_history=getattr(args, "trim_history", False),
                 known_candidates=[case for family in ("source_supported_candidates", "unresolved_hypotheses",

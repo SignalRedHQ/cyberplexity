@@ -12,6 +12,14 @@ import audit_campaign
 
 
 class CampaignTests(unittest.TestCase):
+    def test_lens_mode_can_cover_all_lenses_in_one_review(self):
+        with patch.dict(audit_campaign.os.environ, {"CYBERPLEXITY_LENS_MODE": "all"}):
+            lens = audit_campaign.review_lens(audit_campaign.LENSES[0])
+        for item in audit_campaign.LENSES:
+            self.assertIn(item, lens)
+        with patch.dict(audit_campaign.os.environ, {"CYBERPLEXITY_LENS_MODE": ""}):
+            self.assertEqual(audit_campaign.review_lens(audit_campaign.LENSES[0]), audit_campaign.LENSES[0])
+
     def test_single_verdict_is_open_to_rejudgement_for_one_wave_only(self):
         case = {"id": "P-9", "state": "rejected_by_source_challenge"}
         state = {"wave": 3, "unresolved_hypotheses": [], "rejected_candidates": [case], "candidate_history": []}

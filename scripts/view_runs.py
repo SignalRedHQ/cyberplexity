@@ -74,7 +74,7 @@ OPTIONS = [
     _o("audit-model", "text", "Main source-audit model", AUDIT,
        "Challenges and reviews each area. Defaults to openai/gpt-6-luna.", modes=FULL),
     _o("audit-scout-model", "text", "Scout model for discovery", AUDIT,
-       "Discovery passes run on this model. Defaults to openai/gpt-6-luna.", modes=FULL),
+       "Discovery passes run on this model. Defaults to anthropic/claude-haiku-5-5.", modes=FULL),
     _o("audit-final-model", "text", "Final-review model", AUDIT,
        "Last significance review; defaults to --audit-model.", modes=FULL),
     _o("audit-trim-history", "bool", "Trim tool-loop history", AUDIT,
