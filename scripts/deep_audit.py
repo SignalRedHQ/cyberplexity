@@ -20,6 +20,7 @@ import sys
 import time
 from urllib import error, request
 
+import model_prices
 import source_read  # shared notebook-aware source reader (leaf module, no circular import)
 
 def api_base(environment=None):
@@ -42,6 +43,12 @@ class BudgetStop(Exception):
 
 AREA_FILES = 40
 REFERENCE_DRIFT = 6
+# The old 5,500 cap was regularly consumed by reasoning before the JSON answer, which read as
+# "Agent returned no parseable JSON answer" and lost the pass. Output is billed only when used.
+try:
+    AGENT_OUTPUT_TOKENS = max(1000, min(64000, int(os.environ.get("CYBERPLEXITY_AGENT_OUTPUT_TOKENS", "10000"))))
+except ValueError:
+    AGENT_OUTPUT_TOKENS = 10000
 
 SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__"}
 # .mjs/.cjs/.mts/.cts are the ES-module and CommonJS flavours of JS/TS; Node AI projects
@@ -200,12 +207,55 @@ def parse_answer(response):
         return parsed
 
 
+def replay_items(items):
+    """Conversation items safe to send back to the Responses endpoint.
+
+    A Responses output item carries server-assigned ids and status flags. Sending
+    those back changes the token prefix enough that the prompt cache misses, so
+    keep only the fields that describe the call or the text. Reasoning items are
+    dropped: tool continuity needs the calls and their outputs, not the prior
+    chain, and replaying them is not portable across providers.
+    """
+    kept = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "function_call":
+            kept.append({"type": "function_call", "call_id": item.get("call_id"),
+                "name": item.get("name"), "arguments": item.get("arguments")})
+        elif kind == "message" and item.get("role") in ("assistant", "user", "system", "developer"):
+            content = item.get("content")
+            if isinstance(content, str):
+                content = [{"type": "output_text", "text": content}]
+            elif isinstance(content, list):
+                content = [{"type": "output_text", "text": str(part.get("text") or "")}
+                    for part in content if isinstance(part, dict) and part.get("type") in ("output_text", "text")]
+            else:
+                content = []
+            if content:
+                kept.append({"type": "message", "role": item["role"], "content": content})
+    return kept
+
+
 class Agent:
-    def __init__(self, key, model, deadline, max_requests=0, spend_limit=None):
+    def __init__(self, key, model, deadline, max_requests=0, spend_limit=None, backend=None):
         self.key, self.model, self.deadline = key, model, deadline
         self.spend_limit = spend_limit
         self.max_requests = max_requests
         self.events = []
+        # The Agent endpoint re-bills the whole conversation every tool round. The
+        # Orchestrator Responses endpoint shares the OpenAI Responses shape and caches a
+        # conversation prefix, so the same loop pays cache-read rates for what it re-sends.
+        # Keep the Agent endpoint as the fallback for environments that only expose it.
+        self.backend = str(backend or os.environ.get("CYBERPLEXITY_AGENT_BACKEND") or "orchestrator").strip().lower()
+        if self.backend not in ("agent", "orchestrator"):
+            raise ValueError("CYBERPLEXITY_AGENT_BACKEND must be 'agent' or 'orchestrator'")
+
+    def url(self):
+        if self.backend == "orchestrator":
+            return api_base() + "/orchestrator/v1/responses"
+        return API
 
     def post(self, payload, stage):
         if time.monotonic() >= self.deadline:
@@ -217,13 +267,20 @@ class Agent:
             if self.spend_limit is not None and self.spend_limit.reached:
                 raise BudgetStop("Spend limit reached")
             started = time.monotonic()
-            req = request.Request(API, data=data, headers={"Authorization": "Bearer " + self.key,
+            req = request.Request(self.url(), data=data, headers={"Authorization": "Bearer " + self.key,
                 "Content-Type": "application/json"}, method="POST")
             try:
                 with request.urlopen(req, timeout=min(120, max(5, self.deadline-time.monotonic()))) as resp:
                     result = json.load(resp)
+                    usage = result.get("usage", {}) if isinstance(result.get("usage"), dict) else {}
+                    if self.backend == "orchestrator":
+                        # Responses reports token buckets, not a cost; price them with the
+                        # cache-aware rates so the spend limit and report see the real bill.
+                        computed = model_prices.usage_cost(str(result.get("model") or payload.get("model") or ""), usage)
+                        if computed is not None and not isinstance(usage.get("cost"), (int, float, dict)):
+                            usage["cost"] = {"total_cost": computed, "basis": "list_rate"}
                     event = {"stage": stage, "status": resp.status,
-                        "elapsed_ms": int((time.monotonic()-started)*1000), "usage": result.get("usage", {}),
+                        "elapsed_ms": int((time.monotonic()-started)*1000), "usage": usage,
                         "model": result.get("model", self.model)}
                     if self.spend_limit is not None:
                         self.spend_limit.record(event)
@@ -250,24 +307,41 @@ class Agent:
     def run(self, prompt, schema, stage, inspector=None, max_calls=20, model=None,
             instructions=None, tools=(), cache_key=None, cache_prompt=False, trim_history=False):
         trim_history = trim_history or getattr(self, "trim_history", False)
-        if cache_prompt:
-            # Measured: across the rounds of a tool loop only system instructions are read back from
-            # the prompt cache; a user message is re-billed as a cache write every round. So the
-            # whole stable prompt goes into instructions and the user turn is one line.
+        if cache_prompt and self.backend != "orchestrator":
+            # Measured on the Agent endpoint: across the rounds of a tool loop only system
+            # instructions are read back from the prompt cache; a user message is re-billed as a
+            # cache write every round. So the whole stable prompt goes into instructions and the
+            # user turn is one line. The Orchestrator caches the conversation prefix itself, so
+            # there the stable instructions stay stable and the varying task stays in the input.
             instructions = (instructions + "\n\n" if instructions else "") + prompt
             prompt = "Carry out the task in your instructions and return the required JSON."
-        payload = {"model": model or self.model, "input": prompt, "max_steps": 5,
-            "reasoning": {"effort": "medium"}, "max_output_tokens": 5500,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "audit_result", "schema": schema}}}
-        if instructions:
-            # Stable rules live in system instructions so every pass and area reuses one cached prefix.
-            payload["instructions"] = instructions
-        if cache_key:
-            payload["prompt_cache_key"] = cache_key
-        if inspector is not None:
-            payload["tools"] = TOOLS + list(tools)
-            payload["max_tool_calls"] = max_calls
-        conversation = [{"type": "message", "role": "user", "content": prompt}]
+        if self.backend == "orchestrator":
+            payload = {"model": model or self.model, "input": prompt, "max_output_tokens": AGENT_OUTPUT_TOKENS,
+                "reasoning": {"effort": "medium"},
+                "text": {"format": {"type": "json_schema", "name": "audit_result", "schema": schema}}}
+            if instructions:
+                payload["instructions"] = instructions
+            if cache_key:
+                payload["prompt_cache_key"] = cache_key
+            if inspector is not None:
+                payload["tools"] = TOOLS + list(tools)
+                payload["tool_choice"] = "auto"
+            conversation = [{"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": prompt}]}]
+            payload["input"] = conversation
+        else:
+            payload = {"model": model or self.model, "input": prompt, "max_steps": 5,
+                "reasoning": {"effort": "medium"}, "max_output_tokens": AGENT_OUTPUT_TOKENS,
+                "response_format": {"type": "json_schema", "json_schema": {"name": "audit_result", "schema": schema}}}
+            if instructions:
+                # Stable rules live in system instructions so every pass and area reuses one cached prefix.
+                payload["instructions"] = instructions
+            if cache_key:
+                payload["prompt_cache_key"] = cache_key
+            if inspector is not None:
+                payload["tools"] = TOOLS + list(tools)
+                payload["max_tool_calls"] = max_calls
+            conversation = [{"type": "message", "role": "user", "content": prompt}]
         response = self.post(payload, stage)
         for _ in range(max_calls):
             calls = [item for item in response.get("output", []) if item.get("type") == "function_call"]
@@ -275,7 +349,8 @@ class Agent:
                 break
             if inspector is None:
                 raise RuntimeError("Unexpected function call")
-            conversation.extend(response["output"])
+            conversation.extend(replay_items(response["output"]) if self.backend == "orchestrator"
+                                else response["output"])
             for call in calls:
                 try:
                     args = json.loads(call.get("arguments", "{}"))
@@ -899,8 +974,9 @@ def audit(args):
         if toolkit:
             context = toolkit.area_context(area, lens)
             cached = "cache" in toolkit.features
+            source = toolkit.area_source(area, inspector)
             seeded = []
-            if not previously_read:
+            if not source and not previously_read:
                 try:
                     seeded = toolkit.seed(area, lens, inspector)
                 except (RuntimeError, ValueError) as exc:
@@ -914,8 +990,18 @@ def audit(args):
                 f"Existing static leads (possibly incomplete): {json.dumps(summarize_evidence(report, prefix))}\n"
                 f"Context leads from Embeddings, Semgrep, scanners, dependency advisories and prior security-fix diffs (unverified): {json.dumps(context, ensure_ascii=False)}\n"
                 "For each supplied dependency advisory or historical fix, return a lead_reviews entry keyed by its lead_id. Trace caller, guard and attacker input before concluding a dependency path is reachable; an import alone is not enough. For a historical fix, do both checks and list the ones you finished in checks_completed: 'patched_path_bypass' (the repaired path still permits a bypass) and 'similar_paths' (other current paths miss the repaired invariant); leave checks_completed empty for a dependency lead. Use unknown and a specific gap if you cannot finish. Quote source lines you actually read and name the next focused check, choosing a language-appropriate verifier such as Miri for Rust undefined behavior. A lead review is not a confirmed vulnerability. When a context key ending '_more' is present, more leads of that kind exist than were shown: call list_project_leads with its kind, this area's prefix (and lens for pattern_matches) and the given offset to page the rest. For a reported-issue lead (tracker_issue_leads, or list_project_leads kind=tracker_issues) whose subject falls in this area, return a lead_reviews entry keyed by its lead_id: confirm whether the bug exists in the current source and, for a closed issue or merged fix, whether the repair is complete or still bypassable on a related path — a loosely patched issue is a finding. A reported issue is a lead, not a confirmed vulnerability. For a security-advisory lead (security_advisory_leads, or list_project_leads kind=security_advisories), the project already published this vulnerability with a patched version: follow the advisory's references (especially a linked fix commit or pull request, via research_public_sources when offered) to locate the patched code, then read that path and its neighbours in the current source and check whether the fix is complete and not bypassable on a related or newly added path — a loosely patched advisory is a finding; return a lead_reviews entry keyed by its lead_id (the GHSA id).\n"
-                "In equivalence_reviews, transfer vulnerability classes reported in comparable projects of this kind onto this code: name the pattern and where it is known (source), then record whether an equivalent path exists here (applies: equivalent_found, not_applicable or unknown) with quoted lines. Use research_public_sources for peer findings when that tool is offered. Record at least the classes most relevant to this area; an empty list means you found none worth transferring.\n"
-                + (f"Relevant code, already read and quotable: {json.dumps(seeded, ensure_ascii=False)}\n" if seeded else ""))
+                "In equivalence_reviews, transfer vulnerability classes reported in comparable projects of this kind onto this code: name the pattern and where it is known (source), then record whether an equivalent path exists here (applies: equivalent_found, not_applicable or unknown) with quoted lines. Use research_public_sources for peer findings when that tool is offered. Record at least the classes most relevant to this area; an empty list means you found none worth transferring.\n")
+            code_rows = source or seeded
+            if code_rows:
+                label = ("Area source, already read and quotable (cite these numbered lines): "
+                    if source else "Relevant code, already read and quotable: ")
+                code_text = label + json.dumps(code_rows, ensure_ascii=False)
+                if instructions is not None:
+                    # The area source is the same for every wave of this area, so it belongs in
+                    # the stable prefix and can be read from the prompt cache instead of re-bought.
+                    instructions += "\n\n" + code_text
+                else:
+                    task += "\n" + code_text
             for row in known_cases:
                 toolkit.remember(row)
             prompt = task if instructions else toolkit.instructions() + "\n" + task

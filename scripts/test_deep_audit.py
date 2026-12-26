@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Focused tests for evidence gates in the Perplexity source audit."""
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import deep_audit
 
@@ -46,6 +49,88 @@ class PruneToolHistoryTests(unittest.TestCase):
         users = [i for i in pruned if i.get("role") == "user"]
         self.assertEqual(len(users), 1)
         self.assertEqual(users[0]["content"], "first")
+
+
+class AgentBackendTests(unittest.TestCase):
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"], "additionalProperties": False}
+
+    def reply(self, payload):
+        response = io.BytesIO(json.dumps(payload).encode())
+        response.status, response.headers = 200, {}
+        return response
+
+    def test_orchestrator_loop_replays_slim_tool_items_and_prices_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "a.py").write_text("first = 1\nsecond = 2\nthird = 3\n")
+            inspector = deep_audit.Inspector(root, ["a.py"], 4)
+            agent = deep_audit.Agent("key", "openai/gpt-6-luna", float("inf"), backend="orchestrator")
+            call = {"type": "function_call", "id": "fc_1", "status": "completed", "call_id": "c1",
+                "name": "read_project_code", "arguments": json.dumps(
+                    {"path": "a.py", "start_line": 1, "line_count": 3})}
+            responses = [
+                {"model": "openai/gpt-6-luna", "output": [
+                    {"type": "reasoning", "id": "r1", "content": [{"type": "reasoning_text", "text": "notes"}]}, call],
+                 "usage": {"input_tokens": 1000, "output_tokens": 10,
+                     "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 900}}},
+                {"model": "openai/gpt-6-luna", "output": [
+                    {"type": "message", "id": "m1", "status": "completed", "role": "assistant",
+                     "content": [{"type": "output_text", "text": "{\"ok\": true}", "annotations": []}]}],
+                 "usage": {"input_tokens": 1100, "output_tokens": 5,
+                     "input_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 0}}}]
+            with patch.object(deep_audit.request, "urlopen", side_effect=[self.reply(row) for row in responses]) as opened:
+                answer = agent.run("task", self.schema, "test", inspector, max_calls=2,
+                    instructions="Stable rules", cache_prompt=True)
+        self.assertEqual(answer, {"ok": True})
+        self.assertEqual(opened.call_count, 2)
+        self.assertTrue(opened.call_args_list[0].args[0].full_url.endswith("/orchestrator/v1/responses"))
+        first = json.loads(opened.call_args_list[0].args[0].data)
+        self.assertEqual(first["instructions"], "Stable rules")  # the varying task stays in the input
+        self.assertEqual(first["input"][0]["content"][0]["text"], "task")
+        self.assertEqual(first["text"]["format"]["type"], "json_schema")
+        self.assertNotIn("max_steps", first)
+        self.assertIn("tools", first)
+        second = json.loads(opened.call_args_list[1].args[0].data)
+        replayed = second["input"][1]
+        self.assertEqual(set(replayed), {"type", "call_id", "name", "arguments"})
+        self.assertEqual(second["input"][2]["type"], "function_call_output")
+        self.assertFalse(any(item.get("type") == "reasoning" for item in second["input"]))
+        usage = agent.events[0]["usage"]
+        self.assertEqual(usage["cost"]["basis"], "list_rate")
+        self.assertAlmostEqual(usage["cost"]["total_cost"], 0.0001275)  # 100 fresh + 900 write + 10 out
+        self.assertEqual(agent.events[1]["usage"]["cost"]["basis"], "list_rate")
+
+    def test_agent_endpoint_remains_a_working_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            inspector = deep_audit.Inspector(Path(temp), [], 4)
+            agent = deep_audit.Agent("key", "openai/gpt-6-luna", float("inf"), backend="agent")
+            response = {"model": "openai/gpt-6-luna", "output": [{"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "{\"ok\": true}"}]}], "usage": {}}
+            with patch.object(deep_audit.request, "urlopen", return_value=self.reply(response)) as opened:
+                answer = agent.run("task", self.schema, "test", inspector, instructions="Stable rules",
+                    cache_prompt=True)
+        self.assertEqual(answer, {"ok": True})
+        self.assertTrue(opened.call_args_list[0].args[0].full_url.endswith("/v1/agent"))
+        payload = json.loads(opened.call_args_list[0].args[0].data)
+        self.assertEqual(payload["max_steps"], 5)
+        self.assertIn("Stable rules", payload["instructions"])
+        self.assertIn("task", payload["instructions"])
+        self.assertEqual(payload["input"], "Carry out the task in your instructions and return the required JSON.")
+
+    def test_unknown_backend_is_rejected(self):
+        with self.assertRaises(ValueError):
+            deep_audit.Agent("key", "model", float("inf"), backend="telepathy")
+
+    def test_replay_drops_server_fields(self):
+        items = [{"type": "function_call", "id": "fc", "status": "completed", "call_id": "c",
+                  "name": "x", "arguments": "{}"},
+                 {"type": "reasoning", "id": "r", "content": []},
+                 {"type": "message", "id": "m", "role": "assistant",
+                  "content": [{"type": "output_text", "text": "note", "annotations": []}]}]
+        self.assertEqual(deep_audit.replay_items(items), [
+            {"type": "function_call", "call_id": "c", "name": "x", "arguments": "{}"},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "note"}]}])
 
 
 class AuditEvidenceTests(unittest.TestCase):
