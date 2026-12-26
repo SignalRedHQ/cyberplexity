@@ -296,6 +296,9 @@ fn run_source_campaign(
     if let Some(model) = cli.audit_scout_model.as_deref() {
         cmd.arg("--scout-model").arg(model);
     }
+    if let Some(model) = cli.audit_final_model.as_deref() {
+        cmd.arg("--final-model").arg(model);
+    }
     if cli.audit_trim_history {
         cmd.arg("--trim-history");
     }

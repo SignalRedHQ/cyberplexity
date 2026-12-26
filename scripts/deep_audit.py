@@ -49,6 +49,14 @@ try:
     AGENT_OUTPUT_TOKENS = max(1000, min(64000, int(os.environ.get("CYBERPLEXITY_AGENT_OUTPUT_TOKENS", "10000"))))
 except ValueError:
     AGENT_OUTPUT_TOKENS = 10000
+# Agent-initiated web research is the most expensive tool per call (one batched Search plus
+# Context pages). Give each area review a small number of calls and let the agent batch its
+# questions; the project's own tracker/advisory leads and the baseline research still arrive
+# through the area context. 0 means no per-area cap.
+try:
+    AGENT_RESEARCH_CALLS = max(0, min(20, int(os.environ.get("CYBERPLEXITY_AGENT_RESEARCH_CALLS", "2"))))
+except ValueError:
+    AGENT_RESEARCH_CALLS = 2
 
 SKIP = {".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "__pycache__"}
 # .mjs/.cjs/.mts/.cts are the ES-module and CommonJS flavours of JS/TS; Node AI projects
@@ -372,10 +380,11 @@ class Agent:
 
 
 class Inspector:
-    def __init__(self, root, paths, max_calls=24, max_bytes=128 * 1024, extra=None):
+    def __init__(self, root, paths, max_calls=24, max_bytes=128 * 1024, extra=None, research_limit=0):
         self.root, self.paths = root, set(paths)
         self.max_calls, self.max_bytes = max_calls, max_bytes
         self.extra = extra  # optional handler for tools beyond list, search and read
+        self.research_limit = research_limit
         self.tool_counts = Counter()
         self.calls, self.shared_bytes = 0, 0
         self.read_spans = defaultdict(list)
@@ -401,6 +410,8 @@ class Inspector:
             return {"error": "tool call budget exhausted"}
         self.calls += 1
         self.tool_counts[name] += 1
+        if name == "research_public_sources" and self.research_limit and self.tool_counts[name] > self.research_limit:
+            return {"error": "research call budget for this area is exhausted; batch remaining questions or use the leads already supplied"}
         prefix = str(args.get("prefix") or "")
         if prefix.startswith("/") or ".." in prefix or len(prefix) > 180:
             return {"error": "invalid prefix"}
@@ -945,7 +956,8 @@ def audit(args):
             break
         prefix = area["prefix"]
         print(f"[{index}/{len(areas)}] Auditing {prefix}", file=sys.stderr, flush=True)
-        inspector = Inspector(root, paths, args.max_tool_calls, extra=toolkit.call if toolkit else None)
+        inspector = Inspector(root, paths, args.max_tool_calls, extra=toolkit.call if toolkit else None,
+            research_limit=AGENT_RESEARCH_CALLS if toolkit and "search" in toolkit.features else 0)
         previous = [row for row in prior_records if row.get("prefix") == prefix
             and row.get("state") not in ("failed", "stopped_by_budget")]
         previously_read = {path for row in previous for path in row.get("tool_summary", {}).get("read_paths", [])}
@@ -1277,7 +1289,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="New enriched Cyberplexity JSON")
     parser.add_argument("--audit-brief", type=Path, help="Objective, scope and special invariants")
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
-    parser.add_argument("--model", default="anthropic/claude-sonnet-5-5")
+    parser.add_argument("--model", default="openai/gpt-6-luna")
     parser.add_argument("--max-requests", type=int, default=0, help="0 means no per-invocation API call cap")
     parser.add_argument("--audit-lens", default="trace the most consequential invariants")
     parser.add_argument("--max-areas", type=int, default=24)

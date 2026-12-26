@@ -551,6 +551,21 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(len(chosen), 4)
         self.assertGreaterEqual(len([prefix for prefix in chosen if prefix in ("pkg/m4", "pkg/m5", "pkg/m6", "pkg/m7")]), 2)
 
+    def test_final_review_can_use_its_own_significance_model(self):
+        state = {"source_supported_candidates": [{"id": "P-1", "area": "pkg",
+            "state": "source_supported_candidate"}], "unresolved_hypotheses": [], "rejected_candidates": [],
+            "api_events": []}
+        args = SimpleNamespace(model="challenge-model", final_model="final-model", parallel_areas=1)
+        seen = []
+        class FakeAgent:
+            def __init__(self, *arguments, **options):
+                seen.append(arguments[1])
+                self.events = []
+        with patch.object(audit_campaign.deep_audit, "Agent", FakeAgent), \
+                patch.object(audit_campaign.deep_audit, "final_review", return_value={}):
+            audit_campaign.final_review(args, state, object(), Path("."), [], float("inf"))
+        self.assertEqual(seen, ["final-model"])
+
     def test_final_review_overturns_disproved_and_by_design_candidates(self):
         cases = [{"id": f"P-{n}", "area": "pkg", "state": "source_supported_candidate"} for n in range(1, 8)]
         cases[4]["final_review"] = {"verdict": "supported"}
