@@ -168,14 +168,17 @@ The report records spend per tool, what each contributed and the documented secu
 
 Public lookups happen only when the audited folder is the root of a checkout whose origin is a public GitHub repository; a project with no public identity is never searched for. For such a project the candidate's one-line title and the first 140 characters of its violating condition go to Perplexity Search with the repository name, and that repository's issues and pull requests are searched for names taken from the cited code (identifiers on the cited line, enclosing function and class names, the file name; never the candidate's text), because web search indexes trackers late. Two lookups do not depend on that identity: the OSV exact-version review, which sends package names and versions to OSV, and the Agent's own `research_public_sources` tool, whose queries the model writes. Set `GITHUB_TOKEN` to lift the anonymous tracker rate limit; remove `search` from the Perplexity tool list to disable Perplexity web lookups. The OSV and local Git-history stages remain part of a Full campaign.
 
-`python3 scripts/audit_benchmark.py` measures the workflow on the seeded fixture in `benchmarks/`, or on any checkout with `--project`. On the fixture's 13 seeded flaws, one wave with identical budgets gave (December 2026):
+`python3 scripts/audit_benchmark.py` measures the workflow on the seeded fixture in `benchmarks/`, or on any checkout with `--project`. On the fixture's 13 seeded flaws, one wave, two passes, 14 tool calls and a 5-minute cap gave (December 2026):
 
-| Workflow | Seeded flaws found (of 13) | Supported candidates | Supported matching no seeded flaw | Spend | Wall time |
+| Configuration | Seeded flaws found (of 13) | Supported candidates | Decoys or other false supports | Spend | Wall time |
 | --- | --- | --- | --- | --- | --- |
-| Agent loop only (`none`), one run | 12 | 43 | 6 | $3.04 | 17 min |
-| All tools, four runs | 12, 13, 12, 13 | 15, 15, 16, 14 | 1, 0, 1, 0 | $0.71–0.81 | 4–5 min |
+| Current default: haiku discovery, gpt-6-luna challenge, area preload, research cap | 11 | 14 | 0 | $0.19 | 5.7 min |
+| Ablation: gpt-6-luna discovery, no research cap | 9 | 9 | 0 | $0.24 | 5.5 min |
+| Ablation: gpt-6-luna discovery, no area preload | 8 | 8 | 0 | $0.22 | 5.1 min |
+| Ablation: gpt-6-luna discovery, gpt-6.1-sol challenge | 3 | 3 | 0 | $0.52 | 5.3 min |
+| Agent loop only (`--perplexity-tools none`), earlier single run at the default budget | 12 | 43 | 6 | $3.04 | 17 min |
 
-The all-tools figures are four runs of nearly the same code; the plain-loop figure is a single run, so treat that row as indicative. The all-tools runs that missed a flaw each missed a different one, so a difference of one is noise. About half of the all-tools spend is the challenge, a third the final review and a tenth discovery on the scout model; Embeddings, Decisions, Search, Context and the Orchestrator together cost under $0.10. The plain loop audits one area at a time and does not deduplicate, which accounts for most of its wall time and candidate count. A fixture this small says little about yield on a large codebase: there, expect most waves to end with every candidate rejected.
+The first four rows use the same fixture, baseline and budgets; only the stated lever changes. Each missed seeded flaw was seen and left unresolved because a challenge did not finish inside the cap, not because the area was never read. Supported candidates include repeats of one flaw; the recall column counts unique seeded flaws. The plain-loop row is an earlier run with a much larger budget and one area at a time, kept only to show the cost and false-positive difference, not as an equal-budget comparison. On this fixture the cached Responses loop keeps about two thirds of input in cache reads, the research cap cut web research to two calls for a whole wave, and the smaller challenge models cost less and supported more than gpt-6.1-sol. A fixture this small says little about yield on a large codebase: there, expect most waves to end with every candidate rejected.
 
 ## Review roles and skills
 
