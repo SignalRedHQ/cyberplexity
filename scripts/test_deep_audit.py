@@ -95,6 +95,7 @@ class AgentBackendTests(unittest.TestCase):
         self.assertEqual(first["instructions"], "Stable rules")  # the varying task stays in the input
         self.assertEqual(first["input"][0]["content"][0]["text"], "task")
         self.assertEqual(first["text"]["format"]["type"], "json_schema")
+        self.assertEqual(first["max_output_tokens"], deep_audit.AGENT_OUTPUT_TOKENS)
         self.assertNotIn("max_steps", first)
         self.assertIn("tools", first)
         second = json.loads(opened.call_args_list[1].args[0].data)
