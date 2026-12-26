@@ -239,7 +239,9 @@ def recorded_line_count(areas):
     total = 0
     for spans in by_path.values():
         end = 0
-        for first, last in sorted(spans):
+        # JSON gives the spans back as lists while a live pass records tuples; sort the
+        # pairs as tuples so a resumed campaign does not compare the two types.
+        for first, last in sorted((span[0], span[1]) for span in spans):
             total += max(0, last - max(end, first - 1))
             end = max(end, last)
     return total

@@ -286,6 +286,12 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(state["last_wave_progress"]["new_source_lines"], 0)
         self.assertEqual(state["stagnant_waves"], 1)
 
+    def test_recorded_lines_sort_tuples_and_json_lists_together(self):
+        # A resumed campaign reads its spans back from JSON as lists, while the passes of
+        # the current run are appended as tuples; both must sort together.
+        rows = [{"tool_summary": {"read_spans": {"a.py": [[1, 10], (5, 20)], "b.py": [((3, 4)), [7, 8]]}}}]
+        self.assertEqual(audit_campaign.recorded_line_count(rows), 20 + 2 + 2)
+
     def test_recorded_lines_handle_large_disjoint_ranges_and_legacy_summaries(self):
         rows = [{"tool_summary": {"read_paths": ["old.py"], "unique_lines_read": 500}},
             {"tool_summary": {"read_spans": {"a.py": [[1, 10**9], [2, 3]],
