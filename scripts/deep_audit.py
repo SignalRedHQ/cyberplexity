@@ -1206,7 +1206,7 @@ def main():
     parser.add_argument("--perplexity-tools", default="all",
         help="Context tools for each wave: all, none, or a comma list (embeddings, docs, search, research, semgrep, decisions, routing, cache)")
     parser.add_argument("--scout-model", help="Cheaper model for discovery passes; the main model challenges and reviews")
-    parser.add_argument("--trim-history", action="store_true", help="Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs (lower cost; recall-neutral)")
+    parser.add_argument("--trim-history", action="store_true", help="Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs (on a fixed budget the cheaper rounds buy more coverage; measured: higher recall, not lower total cost)")
     args = parser.parse_args()
     if (not 1 <= args.max_areas <= 100 or not 1 <= args.max_minutes <= 240
             or not 4 <= args.max_tool_calls <= 48 or not 1 <= args.min_files_per_area <= 48

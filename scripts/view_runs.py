@@ -76,7 +76,7 @@ OPTIONS = [
     _o("audit-scout-model", "text", "Scout model for discovery", AUDIT,
        "Discovery passes run on this cheaper model; the main model challenges and reviews.", modes=FULL),
     _o("audit-trim-history", "bool", "Trim tool-loop history", AUDIT,
-       "Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs. Lower cost, recall-neutral.", modes=FULL),
+       "Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs. On a fixed budget the cheaper rounds buy more coverage; measured: higher recall, not lower total cost.", modes=FULL),
     _o("audit-focus-prefix", "list", "Focus on paths", AUDIT,
        "Limits iterative area selection. Other stages can still read and share files outside these paths.", modes=FULL),
     _o("audit-exclude-prefix", "list", "Exclude paths", AUDIT,
