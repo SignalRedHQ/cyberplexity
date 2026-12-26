@@ -379,6 +379,12 @@ class Agent:
         return parse_answer(response)
 
 
+def area_research_budget(previous):
+    """Research calls allowed in an area review. The first review of an area gets the
+    budget; revisits see the area source and the leads already gathered, so they get none."""
+    return AGENT_RESEARCH_CALLS if not previous else 0
+
+
 class Inspector:
     def __init__(self, root, paths, max_calls=24, max_bytes=128 * 1024, extra=None, research_limit=0):
         self.root, self.paths = root, set(paths)
@@ -956,11 +962,12 @@ def audit(args):
             break
         prefix = area["prefix"]
         print(f"[{index}/{len(areas)}] Auditing {prefix}", file=sys.stderr, flush=True)
-        inspector = Inspector(root, paths, args.max_tool_calls, extra=toolkit.call if toolkit else None,
-            research_limit=AGENT_RESEARCH_CALLS if toolkit and "search" in toolkit.features else 0)
         previous = [row for row in prior_records if row.get("prefix") == prefix
             and row.get("state") not in ("failed", "stopped_by_budget")]
         previously_read = {path for row in previous for path in row.get("tool_summary", {}).get("read_paths", [])}
+        inspector = Inspector(root, paths, args.max_tool_calls, extra=toolkit.call if toolkit else None,
+            research_limit=(area_research_budget(previous)
+                if toolkit and "search" in toolkit.features else 0))
         area_files = [path for path in area["all_paths"] if size_of(root / path) >= 40]  # an empty module is nothing to read
         own = set(area_files)
         def files_read():

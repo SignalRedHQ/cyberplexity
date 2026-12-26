@@ -51,6 +51,12 @@ class PruneToolHistoryTests(unittest.TestCase):
         self.assertEqual(users[0]["content"], "first")
 
 
+class ResearchBudgetTests(unittest.TestCase):
+    def test_only_first_area_reviews_get_agent_research(self):
+        self.assertEqual(deep_audit.area_research_budget([]), deep_audit.AGENT_RESEARCH_CALLS)
+        self.assertEqual(deep_audit.area_research_budget([{"prefix": "pkg"}]), 0)
+
+
 class AgentBackendTests(unittest.TestCase):
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}},
         "required": ["ok"], "additionalProperties": False}
