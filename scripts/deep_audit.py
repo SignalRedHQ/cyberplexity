@@ -248,6 +248,56 @@ def replay_items(items):
     return kept
 
 
+# A request priced above a model's threshold pays the next tier's rates for the whole
+# request. Haiku's threshold is 100k tokens ($0.10/$0.50 -> $0.50/$2.50); gpt-6-luna's is
+# 272k and its Orchestrator requests read the prompt cache. When a discovery request would
+# cross the cheaper model's threshold, the rest of that pass runs on the main model.
+TIER_GUARD_FRACTION = 0.95
+
+
+def tier_guard_enabled():
+    """Whether a discovery request above its model's cheap tier moves to the main model."""
+    return os.environ.get("CYBERPLEXITY_TIER_GUARD", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def tier_guard_first_request():
+    """Whether a first discovery request may move to the main model. Keeping the first
+    request on the discovery model preserves its initial candidate pass; a follow-up
+    round can still switch once the exact input size is known."""
+    return os.environ.get("CYBERPLEXITY_TIER_GUARD_FIRST", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def tier_guard_model(model, fallback, input_tokens, margin=1.0):
+    """Model to use for one request: the fallback when the model's price tier would bind.
+
+    `margin` lets a character-based estimate err toward switching: the request is charged at
+    the higher tier if it lands above the threshold, so an estimate is scaled up instead of
+    trusting a tokenizer guess.
+    """
+    model, fallback = str(model or ""), str(fallback or "")
+    if not model or not fallback or model == fallback or input_tokens is None:
+        return model
+    row = model_prices.rates(model)
+    if not row or not row.get("threshold"):
+        return model
+    if input_tokens * margin <= float(row["threshold"]) * TIER_GUARD_FRACTION:
+        return model
+    fallback_row = model_prices.rates(fallback)
+    if not fallback_row:
+        return model
+    fallback_threshold = float(fallback_row.get("threshold") or float("inf"))
+    if fallback_threshold <= float(row["threshold"]):
+        return model
+    return fallback
+
+
+def _input_tokens(response):
+    """The request's input token count from a Responses/Agent reply, or None."""
+    usage = response.get("usage") if isinstance(response, dict) else None
+    value = usage.get("input_tokens") if isinstance(usage, dict) else None
+    return value if isinstance(value, int) else None
+
+
 class Agent:
     def __init__(self, key, model, deadline, max_requests=0, spend_limit=None, backend=None):
         self.key, self.model, self.deadline = key, model, deadline
@@ -268,7 +318,7 @@ class Agent:
             return api_base() + "/orchestrator/v1/responses"
         return API
 
-    def post(self, payload, stage):
+    def post(self, payload, stage, stage_model=None):
         if time.monotonic() >= self.deadline:
             raise BudgetStop("Time budget reached")
         if self.max_requests and len(self.events) >= self.max_requests:
@@ -300,7 +350,8 @@ class Agent:
                                     "Add it to model_prices.RATES for an accurate cost.", file=sys.stderr, flush=True)
                     event = {"stage": stage, "status": resp.status,
                         "elapsed_ms": int((time.monotonic()-started)*1000), "usage": usage,
-                        "model": result.get("model", self.model)}
+                        "model": result.get("model", self.model),
+                        "requested_model": stage_model or payload.get("model", self.model)}
                     if self.spend_limit is not None:
                         self.spend_limit.record(event)
                     self.events.append(event)
@@ -361,7 +412,28 @@ class Agent:
                 payload["tools"] = TOOLS + list(tools)
                 payload["max_tool_calls"] = max_calls
             conversation = [{"type": "message", "role": "user", "content": prompt}]
-        response = self.post(payload, stage)
+        requested_model = model or self.model
+        # The first request's size is estimated from its text; later rounds use the reported
+        # input size plus the items appended for the next round.
+        above_tier = False
+        guard = tier_guard_enabled()
+        if guard and tier_guard_first_request() and requested_model != self.model:
+            # The area source is preloaded as code, which tokenizes denser than prose: measured
+            # 1.27 characters per token on a Haiku audit prompt. A 1.5 divisor plus a 1.15
+            # margin switches only when the request would clearly cross Haiku's tier.
+            chars = len(payload.get("instructions") or "") + len(prompt)
+            first_estimate = int(chars / 1.5)
+            payload["model"] = tier_guard_model(requested_model, self.model, first_estimate, margin=1.15)
+            above_tier = payload["model"] != requested_model
+        sent_items = len(conversation)
+        response = self.post(payload, stage, requested_model)
+        # The Orchestrator reports the request's exact input size. A tool round that would cross
+        # the discovery model's price tier moves to the main model; the first request uses the
+        # estimate above because its size is not known until it returns.
+        last_input = _input_tokens(response)
+        # Tokenizers count the same text differently (the same prompt measured 1.6x more tokens
+        # on Haiku than on Luna), so once this pass has moved to the main model it stays there
+        # instead of switching back on the main model's smaller count.
         for _ in range(max_calls):
             calls = [item for item in response.get("output", []) if item.get("type") == "function_call"]
             if not calls:
@@ -384,7 +456,23 @@ class Agent:
             # needs. trim_history drops only the former, keeping tool continuity intact. Default off so
             # live behaviour is unchanged until a run opts in.
             payload["input"] = prune_tool_history(conversation) if trim_history else conversation
-            response = self.post(payload, stage)
+            if above_tier:
+                payload["model"] = tier_guard_model(requested_model, self.model, 1e12)
+            elif last_input is not None:
+                # The next input repeats the last one and adds this round's items; estimate those
+                # at 4 characters per token (the API reports the exact size after the request).
+                added = conversation[sent_items:]
+                estimate = last_input + max(0, len(json.dumps(added, ensure_ascii=False)) // 4)
+                guarded = tier_guard_model(requested_model, self.model, estimate) if guard else requested_model
+                payload["model"] = guarded
+                above_tier = guarded != requested_model
+            response = self.post(payload, stage, requested_model)
+            sent_items = len(conversation)
+            tokens = _input_tokens(response)
+            if tokens is not None:
+                if guard and tokens > float((model_prices.rates(requested_model) or {}).get("threshold") or float("inf")) * TIER_GUARD_FRACTION:
+                    above_tier = True
+                last_input = tokens
         if any(item.get("type") == "function_call" for item in response.get("output", [])):
             raise RuntimeError("Agent exhausted local tool round budget")
         return parse_answer(response)

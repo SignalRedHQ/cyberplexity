@@ -125,6 +125,94 @@ class AgentBackendTests(unittest.TestCase):
         self.assertIn("task", payload["instructions"])
         self.assertEqual(payload["input"], "Carry out the task in your instructions and return the required JSON.")
 
+    def test_tier_guard_switches_only_when_the_price_tier_would_bind(self):
+        # Haiku's tier starts at 100k; the guard switches to the main model shortly before it.
+        self.assertEqual(deep_audit.tier_guard_model("anthropic/claude-haiku-5-5", "openai/gpt-6-luna", 50_000),
+            "anthropic/claude-haiku-5-5")
+        self.assertEqual(deep_audit.tier_guard_model("anthropic/claude-haiku-5-5", "openai/gpt-6-luna", 94_000),
+            "anthropic/claude-haiku-5-5")
+        self.assertEqual(deep_audit.tier_guard_model("anthropic/claude-haiku-5-5", "openai/gpt-6-luna", 98_000),
+            "openai/gpt-6-luna")
+        # gpt-6-luna's tier starts at 272k: no switch around Haiku's threshold.
+        self.assertEqual(deep_audit.tier_guard_model("openai/gpt-6-luna", "openai/gpt-6-luna", 200_000),
+            "openai/gpt-6-luna")
+        # An unknown fallback leaves the requested model; a fallback with a higher tier is used.
+        self.assertEqual(deep_audit.tier_guard_model("anthropic/claude-haiku-5-5", "unknown/model", 98_000),
+            "anthropic/claude-haiku-5-5")
+        self.assertEqual(deep_audit.tier_guard_model("anthropic/claude-haiku-5-5", "openai/gpt-6.1-sol", 98_000),
+            "openai/gpt-6.1-sol")
+        # A fallback whose tier is no higher than the requested model's adds nothing.
+        self.assertEqual(deep_audit.tier_guard_model("openai/gpt-6-luna", "anthropic/claude-haiku-5-5", 300_000),
+            "openai/gpt-6-luna")
+        # A character estimate errs toward switching: a 1.15 margin crosses earlier.
+        self.assertEqual(deep_audit.tier_guard_model("anthropic/claude-haiku-5-5", "openai/gpt-6-luna", 88_000),
+            "anthropic/claude-haiku-5-5")
+        self.assertEqual(deep_audit.tier_guard_model("anthropic/claude-haiku-5-5", "openai/gpt-6-luna", 88_000,
+            margin=1.15), "openai/gpt-6-luna")
+
+    def test_tier_guard_switches_the_tool_round_even_when_the_first_round_was_over_the_tier(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "a.py").write_text("x = 1\n")
+            inspector = deep_audit.Inspector(root, ["a.py"], 4)
+            agent = deep_audit.Agent("key", "openai/gpt-6-luna", float("inf"), backend="orchestrator")
+            call = {"type": "function_call", "id": "fc_1", "status": "completed", "call_id": "c1",
+                "name": "read_project_code", "arguments": json.dumps({"path": "a.py", "start_line": 1, "line_count": 1})}
+            response = {"model": "anthropic/claude-haiku-5-5", "output": [call],
+                "usage": {"input_tokens": 99_000, "output_tokens": 5,
+                    "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}}}
+            # Three requests: the first round crosses the tier only by its reported size; the
+            # following rounds must stay on the main model (no oscillation back to the scout).
+            final = {"model": "openai/gpt-6-luna", "output": [{"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "{\"ok\": true}"}]}],
+                "usage": {"input_tokens": 99_100, "output_tokens": 5,
+                    "input_tokens_details": {"cached_tokens": 98_000, "cache_write_tokens": 0}}}
+            with patch.object(deep_audit.request, "urlopen", side_effect=[self.reply(response), self.reply(final)]) as opened:
+                deep_audit.Agent.run(agent, "task", self.schema, "audit:area", inspector, max_calls=3,
+                    model="anthropic/claude-haiku-5-5", instructions="Stable rules", cache_prompt=True)
+        second = json.loads(opened.call_args_list[1].args[0].data)
+        self.assertEqual(second["model"], "openai/gpt-6-luna")
+
+    def test_tier_guard_can_be_turned_off_for_measurement(self):
+        with patch.dict(os.environ, {"CYBERPLEXITY_TIER_GUARD": "0"}):
+            self.assertFalse(deep_audit.tier_guard_enabled())
+        with patch.dict(os.environ, {"CYBERPLEXITY_TIER_GUARD": "1"}):
+            self.assertTrue(deep_audit.tier_guard_enabled())
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CYBERPLEXITY_TIER_GUARD", None)
+            self.assertTrue(deep_audit.tier_guard_enabled())
+        with patch.dict(os.environ, {"CYBERPLEXITY_TIER_GUARD_FIRST": "0"}):
+            self.assertFalse(deep_audit.tier_guard_first_request())
+        with patch.dict(os.environ, {"CYBERPLEXITY_TIER_GUARD_FIRST": "1"}):
+            self.assertTrue(deep_audit.tier_guard_first_request())
+
+    def test_tool_round_crossing_the_tier_switches_to_the_main_model(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "a.py").write_text("x = 1\n")
+            inspector = deep_audit.Inspector(root, ["a.py"], 4)
+            agent = deep_audit.Agent("key", "openai/gpt-6-luna", float("inf"), backend="orchestrator")
+            call = {"type": "function_call", "id": "fc_1", "status": "completed", "call_id": "c1",
+                "name": "read_project_code", "arguments": json.dumps({"path": "a.py", "start_line": 1, "line_count": 1})}
+            responses = [
+                {"model": "anthropic/claude-haiku-5-5", "output": [call],
+                 "usage": {"input_tokens": 99_000, "output_tokens": 10,
+                     "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}}},
+                {"model": "openai/gpt-6-luna", "output": [{"type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "{\"ok\": true}"}]}],
+                 "usage": {"input_tokens": 99_100, "output_tokens": 5,
+                     "input_tokens_details": {"cached_tokens": 98_000, "cache_write_tokens": 0}}}]
+            with patch.object(deep_audit.request, "urlopen", side_effect=[self.reply(row) for row in responses]) as opened:
+                deep_audit.Agent.run(agent, "task", self.schema, "audit:area", inspector, max_calls=2,
+                    model="anthropic/claude-haiku-5-5", instructions="Stable rules", cache_prompt=True)
+        first = json.loads(opened.call_args_list[0].args[0].data)
+        second = json.loads(opened.call_args_list[1].args[0].data)
+        self.assertEqual(first["model"], "anthropic/claude-haiku-5-5")
+        self.assertEqual(second["model"], "openai/gpt-6-luna")
+        # The event keeps the stage's requested model and the model that actually answered.
+        self.assertEqual(agent.events[1]["requested_model"], "anthropic/claude-haiku-5-5")
+        self.assertEqual(agent.events[1]["model"], "openai/gpt-6-luna")
+
     def test_unknown_backend_is_rejected(self):
         with self.assertRaises(ValueError):
             deep_audit.Agent("key", "model", float("inf"), backend="telepathy")
