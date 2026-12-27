@@ -716,6 +716,18 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual((result["cache_read_share"], result["discovery_models"]), (0.6, {"scout": 2, "deep": 1}))
         self.assertEqual(result["usd_per_supported_candidate"], 0.703)
 
+    def test_impact_counts_the_model_that_answered_each_discovery_request(self):
+        # A price-tier switch sends a discovery request to the main model; the summary should
+        # show that rather than only the stage's configured model.
+        events = [{"stage": "audit:app/orders", "model": "anthropic/claude-haiku-5-5"},
+                  {"stage": "audit:app/orders", "model": "openai/gpt-6-luna"},
+                  {"stage": "audit:app/other", "model": "openai/gpt-6-luna"}]
+        state = {"api_events": events, "source_supported_candidates": [], "unresolved_hypotheses": [],
+                 "rejected_candidates": [], "areas": [{"model": "anthropic/claude-haiku-5-5"}]}
+        result = audit_context.impact(state, [])
+        self.assertEqual(result["discovery_models"],
+            {"anthropic/claude-haiku-5-5": 1, "openai/gpt-6-luna": 2})
+
 
 class NotebookSourceTest(unittest.TestCase):
     def _nb(self):

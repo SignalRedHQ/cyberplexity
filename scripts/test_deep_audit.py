@@ -210,7 +210,7 @@ class AgentBackendTests(unittest.TestCase):
         self.assertEqual(first["model"], "anthropic/claude-haiku-5-5")
         self.assertEqual(second["model"], "openai/gpt-6-luna")
         # The event keeps the stage's requested model and the model that actually answered.
-        self.assertEqual(agent.events[1]["requested_model"], "anthropic/claude-haiku-5-5")
+        self.assertEqual(agent.events[1]["stage_model"], "anthropic/claude-haiku-5-5")
         self.assertEqual(agent.events[1]["model"], "openai/gpt-6-luna")
 
     def test_unknown_backend_is_rejected(self):

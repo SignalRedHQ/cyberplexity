@@ -351,7 +351,7 @@ class Agent:
                     event = {"stage": stage, "status": resp.status,
                         "elapsed_ms": int((time.monotonic()-started)*1000), "usage": usage,
                         "model": result.get("model", self.model),
-                        "requested_model": stage_model or payload.get("model", self.model)}
+                        "stage_model": stage_model or payload.get("model", self.model)}
                     if self.spend_limit is not None:
                         self.spend_limit.record(event)
                     self.events.append(event)

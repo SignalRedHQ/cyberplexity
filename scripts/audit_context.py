@@ -2061,9 +2061,15 @@ def impact(state, features):
     challenged = sum(1 for case in everything if case.get("verification") and not (case.get("triage") or {}).get("screened_out"))
     per_challenge = challenges["usd"] / challenged if challenged else 0.0
     models = {}
-    for area in state.get("areas", []):
-        if area.get("model"):
-            models[area["model"]] = models.get(area["model"], 0) + 1
+    for event in state.get("api_events", []):
+        # The actual answering model, so a discovery request that the price-tier guard moved
+        # to the main model is counted where it ran rather than under the stage's model.
+        if str(event.get("stage") or "").startswith("audit:") and event.get("model"):
+            models[event["model"]] = models.get(event["model"], 0) + 1
+    if not models:
+        for area in state.get("areas", []):
+            if area.get("model"):
+                models[area["model"]] = models.get(area["model"], 0) + 1
     total = round(sum(row["usd"] for row in spend.values()), 6)
     return {"features": sorted(features), "spend_usd": total, "spend_by_tool": spend,
         "supported_candidates": len(supported),
