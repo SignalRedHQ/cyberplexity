@@ -478,6 +478,14 @@ class Agent:
         return parse_answer(response)
 
 
+def resolve_challenge_model(args):
+    """Model for the challenge/verification pass. Defaults to the main audit model, so the
+    challenger is unchanged unless a run opts into a separate (e.g. calibrated, less strict)
+    model with --challenge-model. Decouples the challenger from the wave model, which matters
+    because a stronger wave model otherwise also becomes a stricter promoter."""
+    return getattr(args, "challenge_model", None) or args.model
+
+
 def area_research_budget(previous):
     """Research calls allowed in an area review. The first review of an area gets the
     budget; revisits see the area source and the leads already gathered, so they get none."""
@@ -1018,6 +1026,7 @@ def audit(args):
     agent = Agent(key, args.model, time.monotonic()+args.max_minutes*60,
         getattr(args, "max_requests", 0), getattr(args, "spend_limit", None))
     agent.trim_history = getattr(args, "trim_history", False)
+    challenge_model = resolve_challenge_model(args)
     toolkit = getattr(args, "toolkit", None)
     if toolkit is None and getattr(args, "perplexity_tools", "none") != "none":
         import audit_context
@@ -1325,13 +1334,14 @@ def audit(args):
                     if toolkit:
                         challenge, schema = challenge_request(group, toolkit, verifier)
                         answer = agent.run(challenge, schema, "challenge:"+prefix, verifier, verifier.max_calls,
+                            model=challenge_model,
                             tools=[tool for tool in extra_tools if tool["name"] != "research_public_sources"],
                             cache_key=toolkit.cache_key, cache_prompt=cached)
                         rows = answer.get("verdicts") if isinstance(answer, dict) else None
                         verdicts = {row.get("id"): row for row in rows or [] if isinstance(row, dict)}
                     else:
                         verdicts = {group[0]["id"]: agent.run(LEGACY_CHALLENGE + f"Candidate: {json.dumps(group[0], ensure_ascii=False)}",
-                            VERIFY_SCHEMA, "challenge:"+prefix, verifier, verifier.max_calls)}
+                            VERIFY_SCHEMA, "challenge:"+prefix, verifier, verifier.max_calls, model=challenge_model)}
                 except (RuntimeError, ValueError, TimeoutError) as exc:
                     for case in group:
                         if toolkit:
@@ -1417,6 +1427,7 @@ def main():
     parser.add_argument("--perplexity-tools", default="all",
         help="Context tools for each wave: all, none, or a comma list (embeddings, docs, search, research, semgrep, decisions, routing, cache)")
     parser.add_argument("--scout-model", help="Cheaper model for discovery passes; the main model challenges and reviews")
+    parser.add_argument("--challenge-model", help="Model for the challenge/verification pass; defaults to --model")
     parser.add_argument("--trim-history", action="store_true", help="Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs (on a fixed budget the cheaper rounds buy more coverage; measured: higher recall, not lower total cost)")
     args = parser.parse_args()
     if (not 1 <= args.max_areas <= 100 or not 1 <= args.max_minutes <= 240

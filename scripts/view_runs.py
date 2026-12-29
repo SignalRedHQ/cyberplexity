@@ -77,6 +77,8 @@ OPTIONS = [
        "Discovery passes run on this model. Defaults to anthropic/claude-haiku-5-5; a request that would cross Haiku's 100k price tier switches to the main model.", modes=FULL),
     _o("audit-final-model", "text", "Final-review model", AUDIT,
        "Last significance review; defaults to --audit-model.", modes=FULL),
+    _o("audit-challenge-model", "text", "Challenge/verification model", AUDIT,
+       "Challenge pass that promotes or rejects candidates; defaults to --audit-model. A separate, less strict model here avoids a strong wave model also over-rejecting.", modes=FULL),
     _o("audit-trim-history", "bool", "Trim tool-loop history", AUDIT,
        "Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs. On a fixed budget the cheaper rounds buy more coverage; measured: higher recall, not lower total cost.", modes=FULL),
     _o("audit-focus-prefix", "list", "Focus on paths", AUDIT,

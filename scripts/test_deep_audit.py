@@ -499,5 +499,20 @@ class AuditEvidenceTests(unittest.TestCase):
         self.assertEqual(final_blocks[0]["public_pages_about_this_behavior"], [{"url": "https://e.example"}])
 
 
+
+import types as _types
+class ChallengeModelTests(unittest.TestCase):
+    def test_defaults_to_main_model_when_unset(self):
+        self.assertEqual(deep_audit.resolve_challenge_model(_types.SimpleNamespace(model="openai/gpt-6-luna")),
+                         "openai/gpt-6-luna")
+    def test_uses_challenge_model_when_set(self):
+        self.assertEqual(deep_audit.resolve_challenge_model(
+            _types.SimpleNamespace(model="openai/gpt-6-luna", challenge_model="anthropic/claude-haiku-5-5")),
+            "anthropic/claude-haiku-5-5")
+    def test_blank_challenge_model_falls_back(self):
+        self.assertEqual(deep_audit.resolve_challenge_model(
+            _types.SimpleNamespace(model="m", challenge_model=None)), "m")
+
+
 if __name__ == "__main__":
     unittest.main()

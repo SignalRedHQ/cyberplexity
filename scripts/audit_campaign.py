@@ -880,6 +880,7 @@ def run(args):
                 audit_lens=review_lens(lens), max_requests=remaining_requests,
                 toolkit=toolkit, perplexity_tools="none", spend_limit=budget,
                 trim_history=getattr(args, "trim_history", False),
+                challenge_model=getattr(args, "challenge_model", None),
                 known_candidates=[case for family in ("source_supported_candidates", "unresolved_hypotheses",
                     "rejected_candidates") for case in state[family] if stands(case, state)])
             print(f"  [{position}/{len(chosen)}] {area['prefix']}", file=sys.stderr, flush=True)
@@ -1034,6 +1035,7 @@ def main():
         help="Context tools for each wave: all, none, or a comma list (" + ", ".join(audit_context.FEATURES) + "); prefix '-' to remove one")
     parser.add_argument("--scout-model", help="Cheaper model for discovery passes; the main model challenges and reviews")
     parser.add_argument("--final-model", help="Model for the last significance review; defaults to --model")
+    parser.add_argument("--challenge-model", help="Model for the challenge/verification pass; defaults to --model")
     parser.add_argument("--trim-history", action="store_true", help="Drop re-billed assistant reasoning/text from each tool-loop round, keeping tool calls and outputs (on a fixed budget the cheaper rounds buy more coverage; measured: higher recall, not lower total cost)")
     parser.add_argument("--parallel-areas", type=int, default=4, help="Areas audited at once within a wave")
     parser.add_argument("--tool-cache", type=Path,

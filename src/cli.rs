@@ -138,6 +138,9 @@ pub struct Cli {
     /// Model for the final significance review; defaults to the source-audit model
     #[arg(long, requires = "full", value_name = "MODEL")]
     pub audit_final_model: Option<String>,
+    /// Model for the challenge/verification pass; defaults to the source-audit model
+    #[arg(long, requires = "full", value_name = "MODEL")]
+    pub audit_challenge_model: Option<String>,
     /// Drop re-billed assistant reasoning/text from each tool-loop round (on a fixed budget the cheaper rounds buy more coverage; measured: higher recall, not lower total cost)
     #[arg(long, requires = "full")]
     pub audit_trim_history: bool,
