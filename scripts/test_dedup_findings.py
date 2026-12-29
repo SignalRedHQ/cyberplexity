@@ -58,6 +58,40 @@ class DedupTests(unittest.TestCase):
         findings, _ = D.dedup_candidates(a, b)
         self.assertEqual(len(findings), 2)
 
+    def test_valid_partition(self):
+        self.assertTrue(D._valid_partition([[0, 1], [2]], 3))
+        self.assertFalse(D._valid_partition([[0, 1]], 3))          # missing index
+        self.assertFalse(D._valid_partition([[0, 0, 1, 2]], 3))    # index twice
+        self.assertFalse(D._valid_partition("nope", 3))
+
+    def test_finalizer_applied_when_partition_valid(self):
+        a = [self._c("s1", "high", "Bug alpha one two three", [("a.py", 1)])]
+        b = [self._c("u1", "low", "Bug beta four five six", [("b.py", 9)])]
+        # heuristic leaves these as 2; a finalizer that merges them (valid partition) is honored
+        findings, _ = D.dedup_candidates(a, b, finalizer=lambda pool, cl: [[0, 1]])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["severity"], "high")
+
+    def test_finalizer_ignored_when_partition_invalid(self):
+        a = [self._c("s1", "high", "Bug alpha one two three", [("a.py", 1)])]
+        b = [self._c("u1", "low", "Bug beta four five six", [("b.py", 9)])]
+        # finalizer returns a bad partition (drops an index) -> heuristic result stands (2)
+        findings, _ = D.dedup_candidates(a, b, finalizer=lambda pool, cl: [[0]])
+        self.assertEqual(len(findings), 2)
+
+    def test_skill_loader_maps_fields(self):
+        import json, tempfile, os
+        rec = {"findings": [{"id": "F1", "severity": "high", "title": "T", "file": "x.py",
+            "line": 5, "missing_control": "no check", "impact": "rce"}]}
+        fd, path = tempfile.mkstemp(suffix=".json"); os.write(fd, json.dumps(rec).encode()); os.close(fd)
+        try:
+            pool = D.load_skill_candidates(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(len(pool), 1)
+        self.assertEqual(pool[0]["references"], [{"path": "x.py", "line": 5}])
+        self.assertEqual(pool[0]["violating_condition"], "no check")
+
     def test_empty(self):
         findings, tally = D.dedup_candidates([], [])
         self.assertEqual(findings, [])

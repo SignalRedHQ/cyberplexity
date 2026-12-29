@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 
@@ -106,17 +107,9 @@ def _same_issue(a, b):
     return False
 
 
-def dedup_candidates(supported, unresolved):
-    """Union supported + unresolved and merge duplicates. Returns the finding list (one entry
-    per distinct issue, highest severity kept) and a severity tally."""
-    pool = [dict(c, _family="supported") for c in supported] + \
-           [dict(c, _family="unresolved") for c in unresolved]
+def _heuristic_clusters(pool):
+    """Union-find clustering of pool indices by the deterministic _same_issue rule."""
     n = len(pool)
-    for c in pool:
-        c["_refs"] = _ref_buckets(c)
-        c["_title"] = _title_tokens(c)
-        c["_rich"] = _rich_tokens(c)
-        c["_mech"] = _mechanisms(c["_rich"])
     parent = list(range(n))
 
     def find(x):
@@ -129,13 +122,36 @@ def dedup_candidates(supported, unresolved):
         for j in range(i + 1, n):
             if find(i) != find(j) and _same_issue(pool[i], pool[j]):
                 parent[find(i)] = find(j)
-
-    clusters = {}
+    groups = {}
     for i in range(n):
-        clusters.setdefault(find(i), []).append(i)
+        groups.setdefault(find(i), []).append(i)
+    return list(groups.values())
+
+
+def dedup_candidates(supported, unresolved, finalizer=None):
+    """Union supported + unresolved and merge duplicates. Returns the finding list (one entry
+    per distinct issue, highest severity kept) and a severity tally.
+
+    finalizer, when given, is called as finalizer(pool, clusters) and returns a refined cluster
+    list (e.g. a model that splits over-merges and merges residual duplicates); it must return a
+    partition covering every index exactly once, or its result is ignored and the heuristic stands.
+    """
+    pool = [dict(c, _family="supported") for c in supported] + \
+           [dict(c, _family="unresolved") for c in unresolved]
+    n = len(pool)
+    for c in pool:
+        c["_refs"] = _ref_buckets(c)
+        c["_title"] = _title_tokens(c)
+        c["_rich"] = _rich_tokens(c)
+        c["_mech"] = _mechanisms(c["_rich"])
+    clusters = _heuristic_clusters(pool)
+    if finalizer is not None:
+        refined = finalizer(pool, clusters)
+        if _valid_partition(refined, n):
+            clusters = refined
 
     findings = []
-    for members in clusters.values():
+    for members in clusters:
         # representative: highest severity, then a supported member, then the longest title
         rep = max(members, key=lambda i: (_sev(pool[i]), pool[i]["_family"] == "supported",
             len(pool[i].get("title") or "")))
@@ -156,12 +172,74 @@ def dedup_candidates(supported, unresolved):
     return findings, tally
 
 
-def dedup_report(path):
+def _valid_partition(clusters, n):
+    """True when clusters is a list of index lists covering 0..n-1 exactly once."""
+    if not isinstance(clusters, list):
+        return False
+    seen = []
+    for g in clusters:
+        if not isinstance(g, list):
+            return False
+        seen += g
+    return sorted(seen) == list(range(n))
+
+
+def load_skill_candidates(path):
+    """Read a Cloudflare-skill final.json into the candidate shape. The skill reports one flat
+    findings list with a confidence field (no supported/unresolved split), so all of them go in
+    one pool; file/line become a single reference and impact/missing_control feed the richer text."""
+    d = json.loads(Path(path).read_text())
+    out = []
+    for f in d.get("findings", []) or []:
+        refs = []
+        if isinstance(f.get("file"), str) and isinstance(f.get("line"), int):
+            refs = [{"path": f["file"], "line": f["line"]}]
+        out.append({"id": f.get("id"), "title": f.get("title"), "severity": f.get("severity"),
+            "area": f.get("file"), "references": refs,
+            "violating_condition": f.get("missing_control"), "invariant": f.get("impact")})
+    return out
+
+
+def model_finalizer(model, key, deadline_s=180):
+    """A finalizer that asks a model to split over-merged clusters and merge residual duplicates.
+    Operates only on short finding text (title/area/detail), never source, so it is one cheap
+    bounded call. Any error or an invalid partition leaves the heuristic clustering untouched."""
+    def finalize(pool, clusters):
+        import time
+        import deep_audit
+        items = [{"i": i, "title": (pool[i].get("title") or "")[:160], "area": pool[i].get("area"),
+            "detail": (str(pool[i].get("violating_condition") or pool[i].get("invariant") or ""))[:200]}
+            for i in range(len(pool))]
+        prompt = ("Below are vulnerability findings and a tentative grouping of duplicates. Return the final "
+            "grouping of item indices into distinct underlying bugs. Two findings are the SAME bug only when "
+            "they describe the same root cause and fix, even if worded differently or at nearby lines; keep "
+            "DISTINCT bugs separate even when they share a file or function (e.g. an authorization gap and a SQL "
+            "injection in one handler are two bugs). Every index must appear exactly once across the groups.\n"
+            + json.dumps({"items": items, "tentative_groups": [sorted(g) for g in clusters]}, ensure_ascii=False))
+        schema = {"type": "object", "additionalProperties": False, "required": ["groups"],
+            "properties": {"groups": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}}}}
+        try:
+            agent = deep_audit.Agent(key, model, time.monotonic() + deadline_s)
+            ans = agent.run(prompt, schema, "dedup-finalize")
+            groups = ans.get("groups") if isinstance(ans, dict) else None
+            return groups
+        except Exception:  # any API/parse failure: keep the heuristic clustering
+            return None
+    return finalize
+
+
+def dedup_report(path, skill=False, finalizer=None):
+    if skill:
+        pool = load_skill_candidates(path)
+        findings, tally = dedup_candidates(pool, [], finalizer=finalizer)
+        raw = len(pool)
+        return {"supported_in": raw, "unresolved_in": 0, "raw_in": raw,
+            "deduped": len(findings), "by_severity": tally, "findings": findings}
     d = json.loads(Path(path).read_text())
     pa = d.get("security_review", {}).get("perplexity_audit", {})
     sup = pa.get("source_supported_candidates", []) or []
     unr = pa.get("unresolved_hypotheses", []) or []
-    findings, tally = dedup_candidates(sup, unr)
+    findings, tally = dedup_candidates(sup, unr, finalizer=finalizer)
     return {"supported_in": len(sup), "unresolved_in": len(unr), "raw_in": len(sup) + len(unr),
         "deduped": len(findings), "by_severity": tally, "findings": findings}
 
@@ -172,11 +250,24 @@ def main():
     ap.add_argument("--write", action="store_true",
         help="Store the deduped list back in each report under perplexity_audit.deduped_findings")
     ap.add_argument("--list", action="store_true", help="Print each deduped finding")
+    ap.add_argument("--skill", action="store_true", help="Inputs are Cloudflare-skill final.json files")
+    ap.add_argument("--model", help="Finalize the heuristic clustering with this model (needs a key)")
+    ap.add_argument("--perplexity-env-file", type=Path, help="File with PERPLEXITY_API_KEY for --model")
     args = ap.parse_args()
+    finalizer = None
+    if args.model:
+        if args.perplexity_env_file and args.perplexity_env_file.is_file():
+            for line in args.perplexity_env_file.read_text().splitlines():
+                if line.startswith("PERPLEXITY_API_KEY="):
+                    os.environ["PERPLEXITY_API_KEY"] = line.split("=", 1)[1].strip()
+        key = os.environ.get("PERPLEXITY_API_KEY")
+        if not key:
+            ap.error("--model needs PERPLEXITY_API_KEY (in the shell or --perplexity-env-file)")
+        finalizer = model_finalizer(args.model, key)
     grand = {"raw": 0, "deduped": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0}
     print(f"{'report':34}{'sup+unr':>9}{'deduped':>9}{'C':>4}{'H':>4}{'M':>5}{'L':>6}")
     for rp in args.reports:
-        r = dedup_report(rp)
+        r = dedup_report(rp, skill=args.skill, finalizer=finalizer)
         t = r["by_severity"]
         name = str(rp).replace("reports/", "").replace("target/", "")[:33]
         print(f"{name:34}{r['raw_in']:>9}{r['deduped']:>9}{t['critical']:>4}{t['high']:>4}{t['medium']:>5}{t['low']:>6}")
@@ -189,7 +280,10 @@ def main():
                 print(f"    [{f['severity']}] x{f['merged']}{tag} {str(f['title'])[:96]}")
         if args.write:
             d = json.loads(rp.read_text())
-            d["security_review"]["perplexity_audit"]["deduped_findings"] = r["findings"]
+            if args.skill:
+                d["deduped_findings"] = r["findings"]
+            else:
+                d["security_review"]["perplexity_audit"]["deduped_findings"] = r["findings"]
             rp.write_text(json.dumps(d, ensure_ascii=False, indent=2))
     print(f"{'TOTAL':34}{grand['raw']:>9}{grand['deduped']:>9}{grand['critical']:>4}"
           f"{grand['high']:>4}{grand['medium']:>5}{grand['low']:>6}")
