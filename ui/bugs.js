@@ -219,24 +219,29 @@ function showSecurityBugs(){
   $('#content').insertAdjacentHTML('beforeend',panel('Runtime findings',runtimeItems(review)));
  if(related)
   $('#content').insertAdjacentHTML('beforeend',panel(relatedHeading(review),runtimeItems(review,true)));
- if(sourceFindings.length){
+ // Source-supported and unresolved are both static hypotheses that still need external
+ // validation; "supported" is a review-confidence tier, not a validation outcome. Show both,
+ // tagged by confidence, so no real finding is hidden behind that internal distinction.
+ const allLeads=[...sourceFindings.map(f=>({...f,_confidence:'source-supported'})),
+  ...unresolved.map(f=>({...f,_confidence:'unresolved lead'}))];
+ if(allLeads.length){
   const rank=f=>{const words=(String(f.severity||'').toLowerCase().split('(')[0].match(/critical|high|medium|low|info/g)||[]);return Math.min(...words.map(word=>({critical:0,high:1,medium:2,low:3,info:4})[word]),5);};
   const priorityIds=(review.next_actions||[]).map(action=>/^Validate ([A-Za-z0-9-]+):/.exec(action)?.[1]).filter(Boolean);
   const priority=f=>{const index=priorityIds.indexOf(f.id);return index<0?priorityIds.length:index;};
-  const rows=sourceFindings.sort((a,b)=>priority(a)-priority(b)||rank(a)-rank(b)||String(a.title||'').localeCompare(String(b.title||''))).map(f=>{
+  const rows=allLeads.sort((a,b)=>priority(a)-priority(b)||rank(a)-rank(b)||String(a.title||'').localeCompare(String(b.title||''))).map(f=>{
    const match=(review.breachloom_validation?.findings||[]).find(row=>[...(row.case_ids||[]),...(row.signal_ids||[])].includes(f.id));
    const ambiguous=f._recordNumber&&match;
    const runtime=ambiguous?null:match;
    const entry=candidateEntryPath(f);
    const probe=f.local_validation,observed=readableProbe(typeof probe==='string'?probe:[probe?.static,probe?.dynamic].filter(Boolean).join(' '));
    const probeDetail=observed?`<details><summary>Local source probe</summary><p>${esc(observed)}</p>${probe?.not_run?`<p><b>Not checked:</b> ${esc(probe.not_run)}</p>`:''}</details>`:'';
-   return reportItem('source',f,ambiguous?'Ambiguous ID':runtime?.status||'Source only',[
+   return reportItem('source',f,ambiguous?'Ambiguous ID':runtime?.status||f._confidence||'Source only',[
     ['Runtime association',ambiguous?'Several saved records share this ID. The runtime status cannot be assigned to a specific record.':''],
     ['Source path',entry],['Description',f.description],['Impact',f.impact],
     ['Runtime verdict basis',runtime?.verdict_reason],['Next check',f.validation_step||f.next_test||f.next_validation||'Design a controlled regression test'],
     ['Remediation',f.remediation]],probeDetail);
   });
-  $('#content').insertAdjacentHTML('beforeend',panel('Source leads and runtime outcome','<p class="sub">Risk reflects the source rating. Status reflects deployment validation.</p>'+rows.join('')));
+  $('#content').insertAdjacentHTML('beforeend',panel('Source findings (all, by confidence)','<p class="sub">Every source hypothesis is listed. The status badge is review confidence (source-supported vs unresolved lead), not a validation outcome — none is dynamically confirmed until a runtime check or Breachloom says so.</p>'+rows.join('')));
  }
  const ownerItems=[...sourceFindings,...unresolved];
  const counts=new Map();
