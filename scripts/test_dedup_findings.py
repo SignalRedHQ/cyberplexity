@@ -42,6 +42,22 @@ class DedupTests(unittest.TestCase):
         findings, _ = D.dedup_candidates(a, b)
         self.assertEqual(len(findings), 1)
 
+    def test_conflicting_mechanisms_do_not_merge_at_same_location(self):
+        # same file+line, shared domain words, but different vuln mechanisms => stay separate
+        a = [self._c("s1", "medium", "Model userId gives no ownership check so a caller reads another user's rows", [("tool.py", 40)])]
+        b = [self._c("u1", "medium", "Model userId is interpolated into SQL via f-string enabling injection", [("tool.py", 41)])]
+        findings, _ = D.dedup_candidates(a, b)
+        self.assertEqual(len(findings), 2)
+
+    def test_richer_text_separates_colocated_distinct_bugs(self):
+        # same vault lines + shared vocab, but a disclosure bug vs a concurrency race
+        a = [dict(self._c("s1", "medium", "Process-wide Vault lets one request recover another request anonymized PII",
+            [("vault.py", 31)]), violating_condition="Deanonymize reads entries from other requests with no caller scope")]
+        b = [dict(self._c("u1", "medium", "Concurrent Anonymize scans assign the same placeholder to different PII values",
+            [("vault.py", 32)]), violating_condition="placeholder allocation is a non-atomic check-then-append race")]
+        findings, _ = D.dedup_candidates(a, b)
+        self.assertEqual(len(findings), 2)
+
     def test_empty(self):
         findings, tally = D.dedup_candidates([], [])
         self.assertEqual(findings, [])

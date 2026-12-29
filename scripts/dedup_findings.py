@@ -23,7 +23,25 @@ SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0, "": 0
 SEV_NAME = {4: "critical", 3: "high", 2: "medium", 1: "low", 0: "unknown"}
 _STOP = {"the", "a", "an", "of", "to", "in", "on", "for", "and", "or", "is", "are", "be",
     "by", "with", "that", "this", "its", "it", "as", "at", "can", "from", "into", "when",
-    "so", "any", "every", "each", "one", "only", "all", "other", "before", "after", "not"}
+    "so", "any", "every", "each", "one", "only", "all", "other", "before", "after", "not",
+    "via", "their", "them", "than", "then", "does", "no"}
+
+# Broad vulnerability-mechanism families. Two candidates whose dominant mechanisms are both
+# known and disjoint are different bugs even when they cite the same code and share domain
+# vocabulary (e.g. an authorization gap vs a SQL injection in the same function). Kept
+# deliberately coarse and general — it is a merge veto, not a classifier.
+_MECH = {
+    "concurrency": {"concurrent", "concurrently", "race", "races", "toctou", "atomic",
+        "atomically", "lock", "locked", "unlocked", "simultaneous", "interleave", "nonatomic"},
+    "injection": {"injection", "inject", "injected", "sql", "sqli", "xss", "command",
+        "latex", "tex", "interpolate", "interpolated", "interpolates"},
+    "ssrf": {"ssrf", "forgery", "reachability", "reachable"},
+    "dos": {"dos", "denial", "exhaust", "exhausted", "exhaustion", "unbounded", "quadratic",
+        "backtracking", "amplify", "amplification", "recursion", "slowloris", "oom"},
+    "authbypass": {"failopen", "bypass", "bypasses", "unauthenticated", "spoof", "spoofing", "spoofed"},
+    "authz": {"authorization", "ownership", "permission", "permissions", "privilege", "readonlyhint"},
+    "logging": {"logged", "telemetry", "metrics"},
+}
 
 
 def _sev(cand):
@@ -42,9 +60,22 @@ def _ref_buckets(cand, window=6):
     return out
 
 
+def _tokens(text):
+    return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if w not in _STOP and len(w) > 2}
+
+
 def _title_tokens(cand):
-    words = re.findall(r"[a-z0-9_]+", (cand.get("title") or "").lower())
-    return {w for w in words if w not in _STOP and len(w) > 2}
+    return _tokens(cand.get("title"))
+
+
+def _rich_tokens(cand):
+    """Title plus the fields that distinguish bugs sharing a location: a reworded duplicate
+    keeps a high overlap here, while two different bugs in the same function diverge."""
+    return _tokens(" ".join(str(cand.get(k) or "") for k in ("title", "violating_condition", "invariant")))
+
+
+def _mechanisms(rich_tokens):
+    return {fam for fam, kws in _MECH.items() if rich_tokens & kws}
 
 
 def _jaccard(a, b):
@@ -53,8 +84,8 @@ def _jaccard(a, b):
     return len(a & b) / len(a | b)
 
 
-def _same_issue(a, b, a_refs, b_refs, a_tok, b_tok):
-    # 1) the tool already linked them
+def _same_issue(a, b):
+    # explicit tool link always wins
     aid, bid = a.get("id"), b.get("id")
     if a.get("duplicate_of") and a.get("duplicate_of") == bid:
         return True
@@ -62,11 +93,15 @@ def _same_issue(a, b, a_refs, b_refs, a_tok, b_tok):
         return True
     if a.get("duplicate_of") and a.get("duplicate_of") == b.get("duplicate_of"):
         return True
-    # 2) same source location and some topical overlap
-    if (a_refs & b_refs) and _jaccard(a_tok, b_tok) >= 0.25:
+    # different known mechanisms => different bug, even at the same location
+    ma, mb = a["_mech"], b["_mech"]
+    if ma and mb and not (ma & mb):
+        return False
+    # same source location and solid topical overlap (richer text separates co-located bugs)
+    if (a["_refs"] & b["_refs"]) and _jaccard(a["_rich"], b["_rich"]) >= 0.40:
         return True
-    # 3) near-identical titles (same issue reworded, possibly different line)
-    if _jaccard(a_tok, b_tok) >= 0.6:
+    # near-identical titles (same issue reworded, possibly a different line)
+    if _jaccard(a["_title"], b["_title"]) >= 0.60:
         return True
     return False
 
@@ -77,8 +112,11 @@ def dedup_candidates(supported, unresolved):
     pool = [dict(c, _family="supported") for c in supported] + \
            [dict(c, _family="unresolved") for c in unresolved]
     n = len(pool)
-    refs = [_ref_buckets(c) for c in pool]
-    toks = [_title_tokens(c) for c in pool]
+    for c in pool:
+        c["_refs"] = _ref_buckets(c)
+        c["_title"] = _title_tokens(c)
+        c["_rich"] = _rich_tokens(c)
+        c["_mech"] = _mechanisms(c["_rich"])
     parent = list(range(n))
 
     def find(x):
@@ -89,7 +127,7 @@ def dedup_candidates(supported, unresolved):
 
     for i in range(n):
         for j in range(i + 1, n):
-            if find(i) != find(j) and _same_issue(pool[i], pool[j], refs[i], refs[j], toks[i], toks[j]):
+            if find(i) != find(j) and _same_issue(pool[i], pool[j]):
                 parent[find(i)] = find(j)
 
     clusters = {}
